@@ -119,7 +119,12 @@
 
     const recent = state.logs.slice(-24).reverse();
     stepStream.innerHTML = recent.length
-      ? recent.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
+      ? recent
+          .map(
+            (l, i) =>
+              `<div class="stream-item ${escHtml(l.kind)}${i === 0 ? " latest" : ""}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`
+          )
+          .join("")
       : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
 
     const filtered = state.logs.filter((l) => state.logFilter === "all" || l.kind === state.logFilter).slice().reverse();
