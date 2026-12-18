@@ -14,7 +14,7 @@ pub struct AudioConfig {
     pub vad_rms_threshold: f32,
     /// Continuous silence duration (ms) required to emit `VadEvent::SpeechEnd` (default: 400).
     pub endpoint_silence_ms: u32,
-    /// Continuous speech duration (ms) required during Thinking/Acting to emit `VadEvent::BargeIn` (default: 200).
+    /// Continuous speech duration (ms) required during Thinking/Acting to emit `VadEvent::BargeIn` (default: 380).
     pub barge_in_speech_ms: u32,
 }
 
@@ -23,9 +23,9 @@ impl Default for AudioConfig {
         Self {
             sample_rate_hz: 16_000,
             frame_ms: 20,
-            vad_rms_threshold: 0.015,
+            vad_rms_threshold: 0.025,
             endpoint_silence_ms: 400,
-            barge_in_speech_ms: 200,
+            barge_in_speech_ms: 380,
         }
     }
 }
@@ -615,17 +615,17 @@ mod tests {
     }
 
     #[test]
-    fn vad_ignores_brief_noise_spikes_below_200ms() {
+    fn vad_ignores_brief_noise_spikes_below_380ms() {
         let cfg = AudioConfig::default();
         let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
         let mut vad = NoiseGateVad::new(cfg);
 
-        // 5 frames * 20ms = 100ms (< 200ms) of loud noise during Thinking.
-        for _ in 0..5 {
+        // 10 frames * 20ms = 200ms (< 380ms) of loud noise during Thinking.
+        for _ in 0..10 {
             let events = vad.process_frame(&make_frame(8_000, frame_samples), VoiceState::Thinking);
             assert!(
                 !events.contains(&VadEvent::BargeIn),
-                "brief spike < 200ms must not trigger BargeIn"
+                "brief spike < 380ms must not trigger BargeIn"
             );
         }
 
@@ -633,33 +633,33 @@ mod tests {
         let events = vad.process_frame(&make_frame(0, frame_samples), VoiceState::Thinking);
         assert!(events.is_empty());
 
-        // Another 100ms spike still must not trigger BargeIn.
-        for _ in 0..5 {
+        // Another 200ms spike still must not trigger BargeIn.
+        for _ in 0..10 {
             let events = vad.process_frame(&make_frame(8_000, frame_samples), VoiceState::Acting);
             assert!(!events.contains(&VadEvent::BargeIn));
         }
     }
 
     #[test]
-    fn vad_triggers_barge_in_on_at_least_200ms_speech() {
+    fn vad_triggers_barge_in_on_at_least_380ms_speech() {
         let cfg = AudioConfig::default();
         let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
         let mut vad = NoiseGateVad::new(cfg);
 
         let mut saw_barge_in = false;
-        // 10 frames * 20ms = 200ms of continuous speech during Acting.
-        for i in 0..10 {
+        // 19 frames * 20ms = 380ms of continuous speech during Acting.
+        for i in 0..19 {
             let events = vad.process_frame(&make_frame(6_000, frame_samples), VoiceState::Acting);
-            if i < 9 {
+            if i < 18 {
                 assert!(
                     !events.contains(&VadEvent::BargeIn),
-                    "BargeIn should not fire before 200ms (frame {i})"
+                    "BargeIn should not fire before 380ms (frame {i})"
                 );
             } else {
                 saw_barge_in = events.contains(&VadEvent::BargeIn);
             }
         }
-        assert!(saw_barge_in, "expected BargeIn at 200ms continuous speech");
+        assert!(saw_barge_in, "expected BargeIn at 380ms continuous speech");
     }
 
     #[test]

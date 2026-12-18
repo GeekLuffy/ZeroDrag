@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{RwLock, mpsc};
@@ -16,6 +16,35 @@ use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
 const MAX_AGENT_STEPS: usize = 20;
 const MIN_VOICE_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
+const POST_ACTION_COOLDOWN_MS: u64 = 650;
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn is_noise_transcript(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_punctuation() || c.is_whitespace())
+    {
+        return true;
+    }
+    let mut words = trimmed.split_whitespace();
+    if let (Some(first), None) = (words.next(), words.next()) {
+        let clean = first.trim_matches(|c: char| c.is_ascii_punctuation());
+        if clean.chars().count() <= 2 {
+            return true;
+        }
+    }
+    false
+}
 
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -107,6 +136,8 @@ pub fn spawn_runtime_workers(
     let voice_goal_tx = goal_tx.clone();
     let voice_safety = Arc::clone(&safety_state);
     let voice_ui_tx = ui_tx.clone();
+    let last_action_ms = Arc::new(AtomicU64::new(0));
+    let voice_last_action_ms = Arc::clone(&last_action_ms);
 
     std::thread::Builder::new()
         .name("zerodrag-agent-runtime".into())
@@ -138,9 +169,17 @@ pub fn spawn_runtime_workers(
                         } else {
                             VoiceState::Listening
                         };
+                        let in_post_action_cooldown = || {
+                            let last = voice_last_action_ms.load(Ordering::SeqCst);
+                            last != 0
+                                && now_epoch_ms().saturating_sub(last) < POST_ACTION_COOLDOWN_MS
+                        };
                         for ev in vad.process_frame(&samples, vstate) {
                             match ev {
                                 VadEvent::SpeechStart => {
+                                    if in_post_action_cooldown() {
+                                        continue;
+                                    }
                                     in_speech = true;
                                     speech_buf.clear();
                                     let _ = voice_ui_tx.send(UiEvent::Status {
@@ -153,6 +192,9 @@ pub fn spawn_runtime_workers(
                                     }
                                 }
                                 VadEvent::BargeIn => {
+                                    if in_post_action_cooldown() {
+                                        continue;
+                                    }
                                     voice_safety.aborted.store(true, Ordering::SeqCst);
                                     let _ = voice_ui_tx.send(UiEvent::Status {
                                         message: "Barge-in: interrupted current action.".to_string(),
@@ -176,7 +218,7 @@ pub fn spawn_runtime_workers(
                                         message: "Transcribing voice command...".to_string(),
                                     });
                                     match crate::planner::transcribe_pcm16(&key, &utterance).await {
-                                        Ok(goal) if goal.trim().is_empty() => {
+                                        Ok(goal) if is_noise_transcript(&goal) => {
                                             let _ = voice_ui_tx.send(UiEvent::Status {
                                                 message: "Listening...".to_string(),
                                             });
@@ -262,6 +304,9 @@ pub fn spawn_runtime_workers(
                                     }
                                 }
                                 AgentEvent::ExecutedAction { line } => {
+                                    if mode == AgentMode::Drive {
+                                        last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
+                                    }
                                     append_log("EXEC", &line);
                                     let _ = ui_tx.send(UiEvent::Executed { line });
                                 }
@@ -327,5 +372,18 @@ mod tests {
         assert_eq!(parse_agent_mode("DryRun"), AgentMode::DryRun);
         assert_eq!(parse_agent_mode("Drive"), AgentMode::Drive);
         assert_eq!(parse_agent_mode("unknown"), AgentMode::Guide);
+    }
+
+    #[test]
+    fn filters_short_and_punctuation_noise_transcripts() {
+        assert!(is_noise_transcript(""));
+        assert!(is_noise_transcript("   "));
+        assert!(is_noise_transcript("..."));
+        assert!(is_noise_transcript("?!"));
+        assert!(is_noise_transcript("a"));
+        assert!(is_noise_transcript("uh"));
+        assert!(is_noise_transcript("I."));
+        assert!(!is_noise_transcript("copy"));
+        assert!(!is_noise_transcript("open notepad"));
     }
 }
