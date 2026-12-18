@@ -4,6 +4,7 @@ members = [
     "crates/zerodrag-core",
     "crates/zerodrag-llm",
     "crates/zerodrag-win",
+    "crates/zerodrag-ui",
     "crates/zerodrag-app",
     "crates/zerodrag-test-fixture",
 ]
