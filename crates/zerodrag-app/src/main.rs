@@ -1,7 +1,8 @@
 mod planner;
+mod runtime;
 
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -16,11 +17,8 @@ use zerodrag_ui::gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, px, size,
 };
-use zerodrag_win::capture::DxgiScreenCapture;
 use zerodrag_win::hooks::{HookHandle, SafetyHookState};
 use zerodrag_win::init_dpi_awareness;
-use zerodrag_win::input::WinInputInjector;
-use zerodrag_win::uia::WinUiaProvider;
 use zerodrag_win::vault::{self, VaultError};
 
 /// Execution mode selected via CLI flags.
@@ -58,7 +56,7 @@ fn main() {
                     None
                 }
             };
-            run_gui(initial_state);
+            run_gui(initial_state, safety_state);
         }
     }
 }
@@ -144,43 +142,30 @@ async fn run_headless_demo(
     Ok(())
 }
 
-/// Constructs a live [`AgentLoop`] backed by DXGI capture, STA UIA, Gemini, and `SendInput`.
-#[allow(dead_code)]
-fn build_live_agent(
-    mode: AgentMode,
-    api_key: &str,
-    safety_state: Arc<SafetyHookState>,
-    events: mpsc::Sender<AgentEvent>,
-) -> Result<
-    AgentLoop<DxgiScreenCapture, WinUiaProvider, planner::GeminiPlanner, WinInputInjector>,
-    String,
-> {
-    let planner = planner::GeminiPlanner::from_api_key(api_key)?;
-    let screen = DxgiScreenCapture::new(0);
-    let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
-    let injector = WinInputInjector::new(Arc::clone(&safety_state));
+fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>) {
+    let voice_enabled = Arc::new(AtomicBool::new(true));
+    let active_mode = Arc::new(Mutex::new(initial_state.active_mode.clone()));
+    let (goal_tx, _capture_guard) = runtime::spawn_runtime_workers(
+        safety_state,
+        Arc::clone(&voice_enabled),
+        Arc::clone(&active_mode),
+    );
 
-    Ok(AgentLoop {
-        mode,
-        screen,
-        uia,
-        planner,
-        injector,
-        gate: SafetyGate,
-        abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
-        events,
-    })
-}
+    if voice_enabled.load(Ordering::SeqCst) {
+        let _ = initial_state.set_voice_state("Listening");
+        initial_state.status_message =
+            "Listening — speak or type a command (e.g. open YouTube).".to_string();
+    }
 
-fn run_gui(initial_state: DashboardState) {
     let app = gpui_platform::application();
     app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(860.0), px(540.0)), cx);
+        let bounds = Bounds::centered(None, size(px(740.0), px(380.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_background: WindowBackgroundAppearance::Blurred,
             titlebar: Some(TitlebarOptions {
                 title: Some("ZeroDrag".into()),
+                appears_transparent: true,
                 ..Default::default()
             }),
             focus: true,
@@ -190,8 +175,22 @@ fn run_gui(initial_state: DashboardState) {
         cx.open_window(options, move |window, cx| {
             apply_mica_if_available(window, initial_state.theme_mode);
             let state = initial_state;
+            let goal_tx_submit = goal_tx.clone();
+            let mode_for_submit = Arc::clone(&active_mode);
+            let voice_toggle_flag = Arc::clone(&voice_enabled);
+
             cx.new(|_| {
-                ZeroDragDashboard::new(state).with_verify_gemini(Arc::new(verify_and_save_gemini))
+                ZeroDragDashboard::new(state)
+                    .with_verify_gemini(Arc::new(verify_and_save_gemini))
+                    .with_submit_goal(Arc::new(move |goal, mode| {
+                        if let Ok(mut guard) = mode_for_submit.lock() {
+                            *guard = mode.to_string();
+                        }
+                        let _ = goal_tx_submit.send((goal.to_string(), mode.to_string()));
+                    }))
+                    .with_toggle_voice(Arc::new(move |listening| {
+                        voice_toggle_flag.store(listening, Ordering::SeqCst);
+                    }))
             })
         })
         .detach_and_log_err(cx);
@@ -326,13 +325,5 @@ mod tests {
         let configured = build_initial_dashboard_state(true, false);
         assert!(configured.gemini_key_configured);
         assert!(!configured.esc_armed);
-    }
-
-    #[test]
-    fn build_live_agent_rejects_empty_api_key() {
-        let (tx, _rx) = mpsc::channel(4);
-        let state = SafetyHookState::new();
-        let res = build_live_agent(AgentMode::Guide, "   ", state, tx);
-        assert!(res.is_err());
     }
 }

@@ -56,6 +56,68 @@ impl GeminiPlanner {
             .map(ToOwned::to_owned)
             .ok_or_else(|| "Gemini returned an empty action response".to_string())
     }
+
+    /// Transcribes a 16 kHz mono PCM16 voice utterance into a concise user goal via Gemini.
+    pub async fn transcribe_pcm16(
+        &self,
+        samples: &[i16],
+        sample_rate: u32,
+    ) -> Result<String, String> {
+        let wav = encode_pcm16_wav(samples, sample_rate);
+        let req = GenerateContentRequest {
+            contents: vec![Content::user(vec![
+                Part::text(
+                    "Transcribe the user's spoken desktop command concisely. Return only the command text, or EMPTY if unintelligible.",
+                ),
+                Part::wav(&wav),
+            ])],
+            system_instruction: None,
+            generation_config: Some(GenerationConfig {
+                temperature: Some(0.0),
+                max_output_tokens: Some(64),
+            }),
+        };
+
+        let mut stream = self
+            .client
+            .stream_generate(&req)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut text = String::new();
+        while let Some(chunk) = stream.next().await {
+            text.push_str(&chunk.map_err(|e| e.to_string())?);
+        }
+        let cleaned = text.trim().to_string();
+        if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("EMPTY") {
+            Err("No intelligible speech detected".to_string())
+        } else {
+            Ok(cleaned)
+        }
+    }
+}
+
+/// Encodes mono PCM16 samples into a standard 44-byte RIFF/WAV container.
+pub fn encode_pcm16_wav(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let riff_len = 36 + data_len;
+    let byte_rate = sample_rate * 2;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&riff_len.to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
 }
 
 #[async_trait]
@@ -112,5 +174,13 @@ mod tests {
             GeminiPlanner::extract_first_command_line(raw).unwrap(),
             "click 120 340"
         );
+    }
+
+    #[test]
+    fn encodes_valid_44_byte_wav_header() {
+        let wav = encode_pcm16_wav(&[100, -100, 0], 16_000);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + 6);
     }
 }

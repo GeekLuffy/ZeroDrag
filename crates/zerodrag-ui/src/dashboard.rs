@@ -1,10 +1,10 @@
-//! Glassmorphic GPUI dashboard view and state model for ZeroDrag.
+//! Glassmorphic GPUI Command Bar + Dock view and state model for ZeroDrag.
 
 use std::sync::Arc;
 
 use gpui::{
-    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    Context, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 
 use crate::backdrop::{ThemeMode, ThemeTokens};
@@ -40,6 +40,8 @@ pub struct DashboardState {
     pub esc_armed: bool,
     /// Whether a Gemini BYOK (`AIza...`) API key is configured.
     pub gemini_key_configured: bool,
+    /// Current typed command text in the primary Command Input Bar.
+    pub input_text: String,
     /// Exact planned DSL action line staged for preview before execution.
     pub preview_action: Option<String>,
     /// Risk tier label associated with the staged preview action (e.g. `"Low"`, `"Medium"`, `"High"`).
@@ -59,9 +61,10 @@ impl Default for DashboardState {
             uipi_elevated: false,
             esc_armed: true,
             gemini_key_configured: false,
+            input_text: String::new(),
             preview_action: None,
             preview_risk: None,
-            status_message: "Ready — awaiting voice or text instruction.".to_string(),
+            status_message: "Ready — type a command or press Mic.".to_string(),
         }
     }
 }
@@ -70,6 +73,21 @@ impl DashboardState {
     /// Creates a new [`DashboardState`] with default values.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Appends a single character to `input_text`.
+    pub fn push_input_char(&mut self, ch: char) {
+        self.input_text.push(ch);
+    }
+
+    /// Removes and returns the last character from `input_text`, if any.
+    pub fn pop_input_char(&mut self) -> Option<char> {
+        self.input_text.pop()
+    }
+
+    /// Takes `input_text`, leaving an empty string in its place.
+    pub fn take_input_text(&mut self) -> String {
+        std::mem::take(&mut self.input_text)
     }
 
     /// Transitions `active_mode` if `mode` is one of `"Guide"`, `"Dry-Run"`, or `"Drive"`.
@@ -121,12 +139,24 @@ impl DashboardState {
 /// Callback type for verifying a pasted Gemini API key without storing it in UI state.
 pub type VerifyGeminiCallback = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
-/// Top-level GPUI glass dashboard view for ZeroDrag.
+/// Callback type invoked when the user submits a goal from the command bar: `(goal, active_mode)`.
+pub type SubmitGoalCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// Callback type invoked when the user toggles voice listening: `(listening)`.
+pub type ToggleVoiceCallback = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// Top-level GPUI glass Command Bar + Dock view for ZeroDrag.
 pub struct ZeroDragDashboard {
     /// Current reactive dashboard state.
     pub state: DashboardState,
     /// Optional callback invoked when the user clicks `"Paste & Verify Key"`.
     pub on_verify_gemini: Option<VerifyGeminiCallback>,
+    /// Optional callback invoked when the user submits a command via Enter or Run.
+    pub on_submit_goal: Option<SubmitGoalCallback>,
+    /// Optional callback invoked when the user toggles voice listening.
+    pub on_toggle_voice: Option<ToggleVoiceCallback>,
+    /// Lazily created focus handle for keyboard input on the command bar.
+    focus_handle: Option<FocusHandle>,
 }
 
 impl ZeroDragDashboard {
@@ -135,6 +165,9 @@ impl ZeroDragDashboard {
         Self {
             state,
             on_verify_gemini: None,
+            on_submit_goal: None,
+            on_toggle_voice: None,
+            focus_handle: None,
         }
     }
 
@@ -142,6 +175,49 @@ impl ZeroDragDashboard {
     pub fn with_verify_gemini(mut self, callback: VerifyGeminiCallback) -> Self {
         self.on_verify_gemini = Some(callback);
         self
+    }
+
+    /// Attaches a goal submission callback `(goal, active_mode)` to the dashboard.
+    pub fn with_submit_goal(mut self, callback: SubmitGoalCallback) -> Self {
+        self.on_submit_goal = Some(callback);
+        self
+    }
+
+    /// Attaches a voice toggle callback `(listening)` to the dashboard.
+    pub fn with_toggle_voice(mut self, callback: ToggleVoiceCallback) -> Self {
+        self.on_toggle_voice = Some(callback);
+        self
+    }
+
+    /// Submits `state.input_text` to `on_submit_goal` if non-empty, updates `status_message`,
+    /// and clears `input_text`.
+    fn submit_current_goal(&mut self) {
+        let raw = self.state.take_input_text();
+        let goal = raw.trim();
+        if goal.is_empty() {
+            return;
+        }
+
+        self.state.status_message = format!("Running ({}) — {}", self.state.active_mode, goal);
+        if let Some(cb) = self.on_submit_goal.as_ref() {
+            cb(goal, &self.state.active_mode);
+        }
+    }
+
+    /// Toggles `voice_state` between `"Idle"` and `"Listening"` and notifies `on_toggle_voice`.
+    fn toggle_voice(&mut self) {
+        let listening = self.state.voice_state == "Idle";
+        let next = if listening { "Listening" } else { "Idle" };
+        if self.state.set_voice_state(next).is_ok() {
+            self.state.status_message = if listening {
+                "Listening for voice command...".to_string()
+            } else {
+                "Voice input paused.".to_string()
+            };
+            if let Some(cb) = self.on_toggle_voice.as_ref() {
+                cb(listening);
+            }
+        }
     }
 
     /// Runs the configured Gemini verification hook against a transient key candidate,
@@ -170,49 +246,85 @@ impl ZeroDragDashboard {
         }
     }
 
-    fn render_top_status_bar(
-        &self,
-        tokens: &ThemeTokens,
+    /// Handles keyboard input for the command bar (`ctrl+v`, `backspace`, `enter`, printable chars).
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let surface_elevated = tokens.surface_elevated.to_gpui_rgba();
+    ) {
+        let keystroke = &event.keystroke;
+        let mods = &keystroke.modifiers;
+
+        if mods.control && keystroke.key.eq_ignore_ascii_case("v") {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                for ch in text.chars() {
+                    if !ch.is_control() {
+                        self.state.push_input_char(ch);
+                    }
+                }
+                cx.notify();
+            }
+            return;
+        }
+
+        if keystroke.key == "backspace" {
+            self.state.pop_input_char();
+            cx.notify();
+            return;
+        }
+
+        if keystroke.key == "enter" {
+            self.submit_current_goal();
+            cx.notify();
+            return;
+        }
+
+        if !mods.control && !mods.alt && !mods.platform {
+            if let Some(text) = keystroke.key_char.as_deref() {
+                let mut pushed = false;
+                for ch in text.chars() {
+                    if !ch.is_control() {
+                        self.state.push_input_char(ch);
+                        pushed = true;
+                    }
+                }
+                if pushed {
+                    cx.notify();
+                }
+            } else if keystroke.key == "space" {
+                self.state.push_input_char(' ');
+                cx.notify();
+            }
+        }
+    }
+
+    fn render_header(&self, tokens: &ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
         let border_subtle = tokens.border_subtle.to_gpui_rgba();
         let text_primary = tokens.text_primary.to_gpui_rgba();
         let text_secondary = tokens.text_secondary.to_gpui_rgba();
         let accent = tokens.accent.to_gpui_rgba();
-        let confirm = tokens.confirm.to_gpui_rgba();
         let danger = tokens.danger.to_gpui_rgba();
 
-        let uipi_label = if self.state.uipi_elevated {
-            "UIPI: Elevated"
-        } else {
-            "UIPI: Standard"
-        };
-        let uipi_dot = if self.state.uipi_elevated {
-            danger
-        } else {
-            confirm
-        };
-
         let esc_label = if self.state.esc_armed {
-            "Esc×2 Armed"
+            "Esc×2"
         } else {
-            "Esc×2 Standby"
+            "Esc×2 Off"
         };
         let esc_bg = if self.state.esc_armed {
-            rgba(0xdc354533)
+            rgba(0xdc354524)
         } else {
-            rgba(0xffffff12)
+            rgba(0xffffff0e)
         };
-        let esc_text = if self.state.esc_armed {
+        let esc_fg = if self.state.esc_armed {
             danger
         } else {
             text_secondary
         };
 
         let theme_label = match self.state.theme_mode {
-            ThemeMode::Dark => "Theme: Dark",
-            ThemeMode::Light => "Theme: Light",
+            ThemeMode::Dark => "Dark",
+            ThemeMode::Light => "Light",
         };
 
         div()
@@ -221,12 +333,7 @@ impl ZeroDragDashboard {
             .items_center()
             .justify_between()
             .w_full()
-            .px(px(16.0))
-            .py(px(10.0))
-            .bg(surface_elevated)
-            .border_1()
-            .border_color(border_subtle)
-            .rounded(px(tokens.corner_radius_px))
+            .px(px(4.0))
             .child(
                 div()
                     .flex()
@@ -238,15 +345,18 @@ impl ZeroDragDashboard {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(text_primary)
-                            .child(self.state.active_provider.clone()),
+                            .child("ZeroDrag"),
                     )
                     .child(
                         div()
                             .px(px(8.0))
                             .py(px(2.0))
-                            .rounded(px(6.0))
-                            .bg(rgba(0x60a5fa26))
+                            .rounded(px(999.0))
+                            .bg(rgba(0x60a5fa1e))
+                            .border_1()
+                            .border_color(border_subtle)
                             .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(accent)
                             .child(self.state.active_model.clone()),
                     ),
@@ -256,19 +366,121 @@ impl ZeroDragDashboard {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .px(px(10.0))
-                            .py(px(4.0))
+                            .px(px(8.0))
+                            .py(px(3.0))
                             .rounded(px(999.0))
-                            .bg(rgba(0x60a5fa26))
+                            .bg(esc_bg)
+                            .border_1()
+                            .border_color(border_subtle)
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(esc_fg)
+                            .child(esc_label),
+                    )
+                    .child(
+                        div()
+                            .id("theme-toggle")
+                            .cursor_pointer()
+                            .px(px(9.0))
+                            .py(px(3.0))
+                            .rounded(px(999.0))
+                            .bg(rgba(0xffffff10))
                             .border_1()
                             .border_color(border_subtle)
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(accent)
-                            .child(format!("Mode: {}", self.state.active_mode)),
+                            .text_color(text_secondary)
+                            .child(theme_label)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.state.toggle_theme();
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn render_command_bar(
+        &self,
+        tokens: &ThemeTokens,
+        focus_handle: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let surface_elevated = tokens.surface_elevated.to_gpui_rgba();
+        let border_subtle = tokens.border_subtle.to_gpui_rgba();
+        let text_primary = tokens.text_primary.to_gpui_rgba();
+        let text_secondary = tokens.text_secondary.to_gpui_rgba();
+        let accent = tokens.accent.to_gpui_rgba();
+        let confirm = tokens.confirm.to_gpui_rgba();
+
+        let specular_rim = match self.state.theme_mode {
+            ThemeMode::Dark => rgba(0xffffff26),
+            ThemeMode::Light => rgba(0xffffffb0),
+        };
+
+        let is_listening = self.state.voice_state == "Listening";
+        let mic_bg = if is_listening {
+            rgba(0x22c55e2e)
+        } else {
+            rgba(0xffffff10)
+        };
+        let mic_fg = if is_listening {
+            confirm
+        } else {
+            text_secondary
+        };
+        let mic_label = if is_listening { "Listening" } else { "Mic" };
+
+        let has_input = !self.state.input_text.is_empty();
+        let focus_for_click = focus_handle.clone();
+
+        div()
+            .id("command-bar")
+            .flex()
+            .flex_col()
+            .w_full()
+            .bg(surface_elevated)
+            .border_1()
+            .border_color(border_subtle)
+            .rounded(px(tokens.corner_radius_px))
+            .overflow_hidden()
+            .on_click(cx.listener(move |_this, _event, window, cx| {
+                window.focus(&focus_for_click, cx);
+            }))
+            .child(div().w_full().h(px(1.0)).bg(specular_rim))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(if has_input {
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(text_primary)
+                                    .child(self.state.input_text.clone())
+                            } else {
+                                div()
+                                    .text_base()
+                                    .text_color(text_secondary)
+                                    .child("Ask ZeroDrag to do anything (e.g. open YouTube)...")
+                            })
+                            .child(div().w(px(2.0)).h(px(18.0)).rounded(px(1.0)).bg(accent)),
                     )
                     .child(
                         div()
@@ -276,53 +488,49 @@ impl ZeroDragDashboard {
                             .flex_row()
                             .items_center()
                             .gap(px(6.0))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(999.0))
-                            .bg(rgba(0xffffff10))
-                            .border_1()
-                            .border_color(border_subtle)
-                            .text_xs()
-                            .text_color(text_primary)
-                            .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(uipi_dot))
-                            .child(uipi_label),
-                    )
-                    .child(
-                        div()
-                            .id("theme-toggle")
-                            .cursor_pointer()
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(999.0))
-                            .bg(rgba(0xffffff10))
-                            .border_1()
-                            .border_color(border_subtle)
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(text_primary)
-                            .child(theme_label)
-                            .on_click(cx.listener(|this, _event, _window, cx| {
-                                this.state.toggle_theme();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(999.0))
-                            .bg(esc_bg)
-                            .border_1()
-                            .border_color(border_subtle)
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(esc_text)
-                            .child(esc_label),
+                            .child(
+                                div()
+                                    .id("mic-toggle")
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(8.0))
+                                    .bg(mic_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(mic_fg)
+                                    .child(mic_label)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.toggle_voice();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("run-command")
+                                    .cursor_pointer()
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba(0x60a5fa33))
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(accent)
+                                    .child("Run")
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.submit_current_goal();
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
     }
 
-    fn render_center_cards(
+    fn render_status_and_preview(
         &self,
         tokens: &ThemeTokens,
         cx: &mut Context<Self>,
@@ -334,35 +542,23 @@ impl ZeroDragDashboard {
         let accent = tokens.accent.to_gpui_rgba();
         let confirm = tokens.confirm.to_gpui_rgba();
 
-        let planned_dsl = self.state.preview_action.clone().unwrap_or_else(|| {
-            "No action staged — dry-run or guide preview will appear here.".to_string()
-        });
-        let risk_tier = self
-            .state
-            .preview_risk
-            .clone()
-            .unwrap_or_else(|| "None".to_string());
+        let mut container = div().flex().flex_col().w_full().gap(px(8.0));
 
-        let (key_status_text, key_badge_bg, key_badge_text) = if self.state.gemini_key_configured {
-            ("Configured (AIza••••)", rgba(0x22c55e28), confirm)
-        } else {
-            ("Missing AIza... Key", rgba(0x60a5fa24), accent)
-        };
+        if let Some(planned_dsl) = self.state.preview_action.as_ref() {
+            let risk_tier = self
+                .state
+                .preview_risk
+                .clone()
+                .unwrap_or_else(|| "Low".to_string());
 
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .w_full()
-            .gap(px(12.0))
-            .child(
-                // Action Preview Card
+            container = container.child(
                 div()
                     .flex()
                     .flex_col()
                     .w_full()
-                    .p(px(16.0))
-                    .gap(px(10.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .gap(px(8.0))
                     .bg(surface_elevated)
                     .border_1()
                     .border_color(border_subtle)
@@ -375,35 +571,21 @@ impl ZeroDragDashboard {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(text_primary)
                                     .child("Action Preview"),
                             )
                             .child(
                                 div()
-                                    .px(px(10.0))
-                                    .py(px(3.0))
+                                    .px(px(8.0))
+                                    .py(px(2.0))
                                     .rounded(px(999.0))
-                                    .bg(rgba(0xffffff14))
+                                    .bg(rgba(0xffffff12))
                                     .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(text_secondary)
-                                    .child(format!("Risk Tier: {risk_tier}")),
+                                    .child(format!("Risk: {risk_tier}")),
                             ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(12.0))
-                            .py(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(rgba(0x00000038))
-                            .border_1()
-                            .border_color(border_subtle)
-                            .text_sm()
-                            .text_color(text_primary)
-                            .child(planned_dsl),
                     )
                     .child(
                         div()
@@ -414,28 +596,32 @@ impl ZeroDragDashboard {
                             .gap(px(8.0))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgba(0x00000028))
                                     .text_xs()
-                                    .text_color(text_secondary)
-                                    .child(self.state.status_message.clone()),
+                                    .text_color(text_primary)
+                                    .child(planned_dsl.clone()),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .id("preview-clear")
                                             .cursor_pointer()
-                                            .px(px(10.0))
+                                            .px(px(9.0))
                                             .py(px(4.0))
-                                            .rounded(px(8.0))
-                                            .bg(rgba(0xffffff12))
+                                            .rounded(px(6.0))
+                                            .bg(rgba(0xffffff10))
                                             .border_1()
                                             .border_color(border_subtle)
                                             .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(text_secondary)
                                             .child("Clear")
                                             .on_click(cx.listener(|this, _event, _window, cx| {
@@ -449,9 +635,9 @@ impl ZeroDragDashboard {
                                         div()
                                             .id("preview-approve")
                                             .cursor_pointer()
-                                            .px(px(10.0))
+                                            .px(px(9.0))
                                             .py(px(4.0))
-                                            .rounded(px(8.0))
+                                            .rounded(px(6.0))
                                             .bg(rgba(0x22c55e28))
                                             .border_1()
                                             .border_color(border_subtle)
@@ -460,101 +646,63 @@ impl ZeroDragDashboard {
                                             .text_color(confirm)
                                             .child("Approve")
                                             .on_click(cx.listener(|this, _event, _window, cx| {
-                                                this.state.status_message = if this
-                                                    .state
-                                                    .preview_action
-                                                    .is_some()
-                                                {
-                                                    "Action approved for execution.".to_string()
-                                                } else {
-                                                    "No staged action to approve.".to_string()
-                                                };
+                                                this.state.status_message =
+                                                    if this.state.preview_action.is_some() {
+                                                        "Action approved for execution.".to_string()
+                                                    } else {
+                                                        "No staged action to approve.".to_string()
+                                                    };
                                                 cx.notify();
                                             })),
                                     ),
                             ),
                     ),
-            )
+            );
+        }
+
+        let mut status_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .px(px(4.0))
+            .gap(px(8.0))
             .child(
-                // Gemini BYOK Quick-Setup Card
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .p(px(14.0))
-                    .bg(surface_elevated)
+                    .text_xs()
+                    .text_color(text_secondary)
+                    .child(self.state.status_message.clone()),
+            );
+
+        if !self.state.gemini_key_configured {
+            status_row = status_row.child(
+                div()
+                    .id("paste-verify-gemini-key")
+                    .cursor_pointer()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(999.0))
+                    .bg(rgba(0x60a5fa24))
                     .border_1()
                     .border_color(border_subtle)
-                    .rounded(px(tokens.corner_radius_px))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(text_primary)
-                                    .child("Gemini BYOK Quick-Setup"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(text_secondary)
-                                    .child("Bring your own Google AI Studio key (AIza...) for direct multimodal inference."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id("paste-verify-gemini-key")
-                                    .cursor_pointer()
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(8.0))
-                                    .bg(rgba(0x60a5fa28))
-                                    .border_1()
-                                    .border_color(border_subtle)
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(accent)
-                                    .child("Paste & Verify Key")
-                                    .on_click(cx.listener(|this, _event, _window, cx| {
-                                        if let Some(text) =
-                                            cx.read_from_clipboard().and_then(|item| item.text())
-                                        {
-                                            this.apply_gemini_verification(&text);
-                                        } else {
-                                            this.state.status_message =
-                                                "Clipboard is empty — copy your Gemini API key first."
-                                                    .to_string();
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(8.0))
-                                    .bg(key_badge_bg)
-                                    .border_1()
-                                    .border_color(border_subtle)
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(key_badge_text)
-                                    .child(key_status_text),
-                            ),
-                    ),
-            )
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child("Paste & Verify Key")
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                            this.apply_gemini_verification(&text);
+                        } else {
+                            this.state.status_message =
+                                "Clipboard is empty — copy your Gemini API key first.".to_string();
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+
+        container.child(status_row)
     }
 
     fn render_bottom_dock(&self, tokens: &ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
@@ -567,9 +715,9 @@ impl ZeroDragDashboard {
         let mode_pill = |label: &'static str| {
             let is_active = self.state.active_mode == label;
             let bg = if is_active {
-                rgba(0x60a5fa38)
+                rgba(0x60a5fa33)
             } else {
-                rgba(0xffffff0e)
+                rgba(0xffffff0c)
             };
             let fg = if is_active { accent } else { text_secondary };
 
@@ -577,7 +725,7 @@ impl ZeroDragDashboard {
                 .id(label)
                 .cursor_pointer()
                 .px(px(14.0))
-                .py(px(7.0))
+                .py(px(6.0))
                 .rounded(px(999.0))
                 .bg(bg)
                 .border_1()
@@ -599,9 +747,9 @@ impl ZeroDragDashboard {
 
         let voice_active = self.state.voice_state != "Idle";
         let voice_bg = if voice_active {
-            rgba(0x22c55e30)
+            rgba(0x22c55e2e)
         } else {
-            rgba(0xffffff0e)
+            rgba(0xffffff0c)
         };
         let voice_fg = if voice_active {
             text_primary
@@ -614,9 +762,9 @@ impl ZeroDragDashboard {
             .flex_row()
             .items_center()
             .justify_center()
-            .gap(px(10.0))
-            .px(px(14.0))
-            .py(px(8.0))
+            .gap(px(8.0))
+            .px(px(10.0))
+            .py(px(6.0))
             .bg(surface_elevated)
             .border_1()
             .border_color(border_subtle)
@@ -629,7 +777,7 @@ impl ZeroDragDashboard {
                     .id("voice-toggle")
                     .cursor_pointer()
                     .px(px(14.0))
-                    .py(px(7.0))
+                    .py(px(6.0))
                     .rounded(px(999.0))
                     .bg(voice_bg)
                     .border_1()
@@ -637,16 +785,10 @@ impl ZeroDragDashboard {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(voice_fg)
-                    .child(format!("Voice: {}", self.state.voice_state))
+                    .child("Voice")
                     .on_click(cx.listener(|this, _event, _window, cx| {
-                        let next = if this.state.voice_state == "Idle" {
-                            "Listening"
-                        } else {
-                            "Idle"
-                        };
-                        if this.state.set_voice_state(next).is_ok() {
-                            cx.notify();
-                        }
+                        this.toggle_voice();
+                        cx.notify();
                     })),
             )
     }
@@ -659,21 +801,40 @@ impl Default for ZeroDragDashboard {
 }
 
 impl Render for ZeroDragDashboard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = ThemeTokens::for_mode(self.state.theme_mode);
+        let focus_handle = match self.focus_handle.as_ref() {
+            Some(handle) => handle.clone(),
+            None => {
+                let handle = cx.focus_handle();
+                window.focus(&handle, cx);
+                self.focus_handle = Some(handle.clone());
+                handle
+            }
+        };
 
         div()
+            .track_focus(&focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
             .flex()
             .flex_col()
             .items_center()
             .justify_between()
             .size_full()
-            .p(px(16.0))
+            .p(px(18.0))
             .gap(px(14.0))
             .bg(tokens.surface_tint.to_gpui_rgba())
             .text_color(tokens.text_primary.to_gpui_rgba())
-            .child(self.render_top_status_bar(&tokens, cx))
-            .child(self.render_center_cards(&tokens, cx))
+            .child(self.render_header(&tokens, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap(px(10.0))
+                    .child(self.render_command_bar(&tokens, &focus_handle, cx))
+                    .child(self.render_status_and_preview(&tokens, cx)),
+            )
             .child(self.render_bottom_dock(&tokens, cx))
     }
 }
@@ -694,6 +855,7 @@ mod tests {
         assert!(!state.uipi_elevated);
         assert!(state.esc_armed);
         assert!(!state.gemini_key_configured);
+        assert!(state.input_text.is_empty());
         assert_eq!(state.preview_action, None);
         assert_eq!(state.preview_risk, None);
         assert!(!state.status_message.is_empty());
@@ -749,6 +911,69 @@ mod tests {
 
         state.set_gemini_key_configured(true);
         assert!(state.gemini_key_configured);
+    }
+
+    #[test]
+    fn input_text_helpers_push_pop_and_take() {
+        let mut state = DashboardState::new();
+
+        state.push_input_char('h');
+        state.push_input_char('i');
+        state.push_input_char('!');
+        assert_eq!(state.input_text, "hi!");
+
+        assert_eq!(state.pop_input_char(), Some('!'));
+        assert_eq!(state.input_text, "hi");
+
+        assert_eq!(state.take_input_text(), "hi");
+        assert!(state.input_text.is_empty());
+        assert_eq!(state.pop_input_char(), None);
+    }
+
+    #[test]
+    fn submit_goal_and_toggle_voice_callbacks_fire_with_expected_args() {
+        use std::sync::Mutex;
+
+        let submitted: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let voice_events: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let submitted_clone = Arc::clone(&submitted);
+        let voice_clone = Arc::clone(&voice_events);
+
+        let mut dashboard = ZeroDragDashboard::new(DashboardState::new())
+            .with_submit_goal(Arc::new(move |goal, mode| {
+                submitted_clone
+                    .lock()
+                    .unwrap()
+                    .push((goal.to_string(), mode.to_string()));
+            }))
+            .with_toggle_voice(Arc::new(move |listening| {
+                voice_clone.lock().unwrap().push(listening);
+            }));
+
+        // Empty or whitespace-only input should not trigger callback.
+        dashboard.state.input_text = "   ".to_string();
+        dashboard.submit_current_goal();
+        assert!(submitted.lock().unwrap().is_empty());
+        assert!(dashboard.state.input_text.is_empty());
+
+        // Non-empty goal submits with active mode and clears input.
+        dashboard.state.set_mode("Dry-Run").unwrap();
+        dashboard.state.input_text = "open YouTube".to_string();
+        dashboard.submit_current_goal();
+        assert!(dashboard.state.input_text.is_empty());
+        assert_eq!(
+            *submitted.lock().unwrap(),
+            vec![("open YouTube".to_string(), "Dry-Run".to_string())]
+        );
+        assert!(dashboard.state.status_message.contains("open YouTube"));
+
+        // Toggling voice flips Idle -> Listening (true) -> Idle (false).
+        dashboard.toggle_voice();
+        assert_eq!(dashboard.state.voice_state, "Listening");
+        dashboard.toggle_voice();
+        assert_eq!(dashboard.state.voice_state, "Idle");
+        assert_eq!(*voice_events.lock().unwrap(), vec![true, false]);
     }
 
     #[test]
