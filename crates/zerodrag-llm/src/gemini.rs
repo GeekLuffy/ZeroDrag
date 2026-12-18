@@ -15,8 +15,24 @@ use tokio_tungstenite::{
 use crate::{ModelProvider, ProviderError, ProviderKind};
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
-pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
+pub const SUPPORTED_GEMINI_MODELS: [&str; 4] = [
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+];
 pub const GEMINI_LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
+/// Maps deprecated legacy model IDs to current supported Gemini models.
+pub fn normalize_gemini_model(model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.is_empty() || trimmed == "gemini-2.5-flash" || trimmed == "gemini-2.0-flash" {
+        DEFAULT_GEMINI_MODEL.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 const API_KEY_HEADER: &str = "x-goog-api-key";
 
@@ -239,8 +255,12 @@ impl GeminiClient {
             http,
             api_key,
             base_url: DEFAULT_GEMINI_BASE_URL.to_string(),
-            model: model.into(),
+            model: normalize_gemini_model(&model.into()),
         })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
@@ -303,6 +323,59 @@ impl GeminiClient {
         let byte_stream = response.bytes_stream();
         let text_stream = SseLineStream::new(byte_stream, api_key);
         Ok(Box::pin(text_stream))
+    }
+
+    pub fn interactions_endpoint_url(&self) -> String {
+        format!("{}/interactions", self.base_url)
+    }
+
+    pub fn build_interaction_request(
+        &self,
+        payload: &CreateInteractionRequest,
+    ) -> Result<reqwest::Request, ProviderError> {
+        let url = self.interactions_endpoint_url();
+        let mut headers = HeaderMap::new();
+        let key_val = HeaderValue::from_str(&self.api_key)
+            .map_err(|_| ProviderError::Transport("invalid API key header value".to_string()))?;
+        headers.insert(HeaderName::from_static(API_KEY_HEADER), key_val);
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+
+        self.http
+            .post(&url)
+            .headers(headers)
+            .json(payload)
+            .build()
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))
+    }
+
+    /// Calls Google's unified Interactions API (`POST /v1beta/interactions`).
+    pub async fn create_interaction(
+        &self,
+        payload: &CreateInteractionRequest,
+    ) -> Result<String, ProviderError> {
+        let request = self.build_interaction_request(payload)?;
+        let api_key = self.api_key.clone();
+
+        let response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        if !status.is_success() {
+            return Err(ProviderError::Transport(format!(
+                "Gemini HTTP {status}: {}",
+                sanitize_error(&body, &api_key)
+            )));
+        }
+
+        parse_interaction_output_text(&body, &api_key)
     }
 
     pub fn models_endpoint_url(&self) -> String {
@@ -891,7 +964,7 @@ mod tests {
     #[test]
     fn uses_x_goog_api_key_header_and_never_query_param() {
         let secret = "AIzaSyTestSecretKey1234567890abcd";
-        let client = GeminiClient::new(secret, "gemini-2.5-flash").unwrap();
+        let client = GeminiClient::new(secret, DEFAULT_GEMINI_MODEL).unwrap();
         let req = GenerateContentRequest {
             contents: vec![Content::user(vec![Part::text("hello")])],
             system_instruction: None,
@@ -900,7 +973,7 @@ mod tests {
 
         let built = client.build_stream_request(&req).unwrap();
         let url_str = built.url().as_str();
-        assert!(url_str.ends_with("/models/gemini-2.5-flash:streamGenerateContent?alt=sse"));
+        assert!(url_str.ends_with("/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"));
         assert!(!url_str.contains(secret));
         assert!(!url_str.contains("key="));
 
@@ -1041,11 +1114,120 @@ mod tests {
 
     #[test]
     fn parses_models_list_json_names() {
-        let body =
-            r#"{"models":[{"name":"models/gemini-2.5-flash"},{"name":"models/gemini-2.5-pro"}]}"#;
+        let body = r#"{"models":[{"name":"models/gemini-3.5-flash-lite"},{"name":"models/gemini-4-hydrogen"}]}"#;
         let models = parse_models_list_json(body, "k").unwrap();
-        assert_eq!(models, vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
+        assert_eq!(models, vec!["gemini-3.5-flash-lite", "gemini-4-hydrogen"]);
     }
+
+    #[test]
+    fn builds_interactions_api_request_and_parses_output() {
+        let secret = "AIzaSyTestSecretKey1234567890abcd";
+        let client = GeminiClient::new(secret, DEFAULT_GEMINI_MODEL).unwrap();
+        let req = CreateInteractionRequest {
+            model: DEFAULT_GEMINI_MODEL.to_string(),
+            input: vec![InteractionInput::text("Open YouTube")],
+            system_instruction: Some("Return one DSL line.".to_string()),
+            store: Some(false),
+            generation_config: Some(InteractionGenerationConfig {
+                thinking_level: Some("MINIMAL".to_string()),
+                max_output_tokens: Some(128),
+            }),
+        };
+
+        let built = client.build_interaction_request(&req).unwrap();
+        assert_eq!(
+            built.url().as_str(),
+            "https://generativelanguage.googleapis.com/v1beta/interactions"
+        );
+        assert_eq!(built.headers().get("x-goog-api-key").unwrap(), secret);
+
+        let sample_resp = r#"{"id":"int_123","outputs":[{"type":"text","text":"invoke \"YouTube\""}]}"#;
+        let text = parse_interaction_output_text(sample_resp, secret).unwrap();
+        assert_eq!(text, "invoke \"YouTube\"");
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateInteractionRequest {
+    pub model: String,
+    pub input: Vec<InteractionInput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_instruction: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub store: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_config: Option<InteractionGenerationConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InteractionInput {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        mime_type: String,
+    },
+    Audio {
+        data: String,
+        mime_type: String,
+    },
+}
+
+impl InteractionInput {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+
+    pub fn jpeg(bytes: &[u8]) -> Self {
+        Self::Image {
+            data: BASE64.encode(bytes),
+            mime_type: "image/jpeg".to_string(),
+        }
+    }
+
+    pub fn wav(bytes: &[u8]) -> Self {
+        Self::Audio {
+            data: BASE64.encode(bytes),
+            mime_type: "audio/wav".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InteractionGenerationConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InteractionResponse {
+    #[serde(default)]
+    outputs: Vec<InteractionOutput>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InteractionOutput {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+pub fn parse_interaction_output_text(body: &str, api_key: &str) -> Result<String, ProviderError> {
+    let parsed: InteractionResponse = serde_json::from_str(body)
+        .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
+    let text = parsed
+        .outputs
+        .into_iter()
+        .filter(|o| o.kind.is_empty() || o.kind == "text" || o.kind == "model_output")
+        .filter_map(|o| o.text)
+        .collect::<Vec<_>>()
+        .join("");
+    Ok(text)
 }
 
 #[derive(Debug, Deserialize)]
