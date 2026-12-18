@@ -128,7 +128,9 @@ where
             sections.push(format!("<open_windows>\n{win_list}\n</open_windows>"));
         }
         if !ui_list.is_empty() {
-            sections.push(format!("<foreground_elements>\n{ui_list}\n</foreground_elements>"));
+            sections.push(format!(
+                "<foreground_elements>\n{ui_list}\n</foreground_elements>"
+            ));
         }
         let ui_summary = sections.join("\n\n");
 

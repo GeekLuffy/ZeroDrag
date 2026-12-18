@@ -15,9 +15,9 @@ use zerodrag_core::{
 use zerodrag_llm::gemini::{DEFAULT_GEMINI_MODEL, GeminiClient};
 use zerodrag_llm::{ProviderKind, default_presets};
 use zerodrag_win::audio::WasapiCaptureHandle;
-use zerodrag_win::hooks::SafetyHookState;
 #[cfg(windows)]
 use zerodrag_win::hooks::HookHandle;
+use zerodrag_win::hooks::SafetyHookState;
 use zerodrag_win::input::WinInputInjector;
 use zerodrag_win::uia::{WinUiaProvider, enumerate_visible_windows, focus_window_by_query};
 use zerodrag_win::vault;
@@ -136,7 +136,9 @@ struct AppState {
 }
 
 #[tauri::command]
-async fn get_bootstrap_state(state: tauri::State<'_, AppState>) -> Result<BootstrapStateDto, String> {
+async fn get_bootstrap_state(
+    state: tauri::State<'_, AppState>,
+) -> Result<BootstrapStateDto, String> {
     let mode = state
         .active_mode
         .lock()
@@ -238,7 +240,8 @@ async fn save_provider_key(
         return Err("API key cannot be empty".into());
     }
     if kind == ProviderKind::Gemini {
-        let client = GeminiClient::new(&trimmed, DEFAULT_GEMINI_MODEL).map_err(|e| e.to_string())?;
+        let client =
+            GeminiClient::new(&trimmed, DEFAULT_GEMINI_MODEL).map_err(|e| e.to_string())?;
         client.verify_key().await.map_err(|e| e.to_string())?;
     }
     vault::write_secret(provider_vault_id(&kind), "default", &trimmed)

@@ -95,15 +95,15 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::{HWND, LPARAM, RECT};
-        use windows::core::{BOOL, PWSTR};
         use windows::Win32::System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
-            GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+            EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId, IsWindowVisible,
         };
+        use windows::core::{BOOL, PWSTR};
 
         struct EnumCtx {
             fg: HWND,
@@ -124,7 +124,9 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
                 if copied <= 0 {
                     return BOOL(1);
                 }
-                let title = String::from_utf16_lossy(&buf[..copied as usize]).trim().to_string();
+                let title = String::from_utf16_lossy(&buf[..copied as usize])
+                    .trim()
+                    .to_string();
                 if title.is_empty() || title == "Program Manager" {
                     return BOOL(1);
                 }
@@ -141,7 +143,8 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
                 GetWindowThreadProcessId(hwnd, Some(&mut pid));
                 let mut process_name = String::new();
                 if pid != 0
-                    && let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                    && let Ok(proc_handle) =
+                        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
                 {
                     let mut pbuf = [0u16; 260];
                     let mut plen = pbuf.len() as u32;
@@ -154,11 +157,7 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
                     .is_ok()
                     {
                         let full = String::from_utf16_lossy(&pbuf[..plen as usize]);
-                        process_name = full
-                            .rsplit('\\')
-                            .next()
-                            .unwrap_or(&full)
-                            .to_string();
+                        process_name = full.rsplit('\\').next().unwrap_or(&full).to_string();
                     }
                     let _ = windows::Win32::Foundation::CloseHandle(proc_handle);
                 }

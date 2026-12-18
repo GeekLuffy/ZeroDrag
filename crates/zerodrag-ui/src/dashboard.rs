@@ -513,7 +513,11 @@ impl ZeroDragDashboard {
                     .border_color(border_subtle)
                     .child(tab_pill("tab-cmd", "Command", WorkbenchTab::Command))
                     .child(tab_pill("tab-logs", "Logs", WorkbenchTab::Logs))
-                    .child(tab_pill("tab-settings", "BYOK & Settings", WorkbenchTab::Settings)),
+                    .child(tab_pill(
+                        "tab-settings",
+                        "BYOK & Settings",
+                        WorkbenchTab::Settings,
+                    )),
             )
             .child(
                 div()
@@ -855,7 +859,10 @@ impl ZeroDragDashboard {
 
         let is_error = {
             let lower = self.state.status_message.to_ascii_lowercase();
-            lower.contains("error") || lower.contains("failed") || lower.contains("404") || lower.contains("401")
+            lower.contains("error")
+                || lower.contains("failed")
+                || lower.contains("404")
+                || lower.contains("401")
         };
         let status_bg = if is_error {
             rgba(0xdc35451a)
@@ -921,15 +928,18 @@ impl ZeroDragDashboard {
             .gap(px(6.0))
             .w_full()
             .overflow_hidden()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(text_secondary)
-                    .child("Quick:"),
-            )
+            .child(div().text_xs().text_color(text_secondary).child("Quick:"))
             .child(quick_chip("qa-youtube", "Open YouTube", "open YouTube"))
-            .child(quick_chip("qa-terminal", "Focus Terminal", "focus Windows Terminal"))
-            .child(quick_chip("qa-summarize", "Describe Screen", "describe what is on my screen"));
+            .child(quick_chip(
+                "qa-terminal",
+                "Focus Terminal",
+                "focus Windows Terminal",
+            ))
+            .child(quick_chip(
+                "qa-summarize",
+                "Describe Screen",
+                "describe what is on my screen",
+            ));
 
         let mut out = container.child(status_row).child(quick_row);
 
@@ -1068,11 +1078,19 @@ impl ZeroDragDashboard {
                 .px(px(9.0))
                 .py(px(3.0))
                 .rounded(px(6.0))
-                .bg(if active { rgba(0x10b98122) } else { rgba(0xffffff0a) })
+                .bg(if active {
+                    rgba(0x10b98122)
+                } else {
+                    rgba(0xffffff0a)
+                })
                 .border_1()
                 .border_color(border_subtle)
                 .text_xs()
-                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .text_color(if active { accent } else { text_secondary })
                 .child(label)
                 .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -1103,7 +1121,10 @@ impl ZeroDragDashboard {
             .filter(|line| {
                 if self.state.log_filter == LogFilter::Warnings {
                     let l = line.to_ascii_lowercase();
-                    l.contains("error") || l.contains("warn") || l.contains("failed") || l.contains("abort")
+                    l.contains("error")
+                        || l.contains("warn")
+                        || l.contains("failed")
+                        || l.contains("abort")
                 } else {
                     true
                 }
@@ -1204,19 +1225,18 @@ impl ZeroDragDashboard {
             )
     }
 
-    fn render_settings_tab(&self, tokens: &ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_tab(
+        &self,
+        tokens: &ThemeTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let surface_elevated = tokens.surface_elevated.to_gpui_rgba();
         let border_subtle = tokens.border_subtle.to_gpui_rgba();
         let text_primary = tokens.text_primary.to_gpui_rgba();
         let text_secondary = tokens.text_secondary.to_gpui_rgba();
         let accent = tokens.accent.to_gpui_rgba();
 
-        let mut provider_row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.0))
-            .w_full();
+        let mut provider_row = div().flex().flex_row().flex_wrap().gap(px(6.0)).w_full();
 
         for provider in BYOK_PROVIDERS {
             let active = self.state.active_provider == provider;
@@ -1228,11 +1248,23 @@ impl ZeroDragDashboard {
                     .px(px(9.0))
                     .py(px(4.0))
                     .rounded(px(6.0))
-                    .bg(if active { rgba(0x10b98122) } else { rgba(0xffffff0a) })
+                    .bg(if active {
+                        rgba(0x10b98122)
+                    } else {
+                        rgba(0xffffff0a)
+                    })
                     .border_1()
-                    .border_color(if active { rgba(0x10b98155) } else { border_subtle })
+                    .border_color(if active {
+                        rgba(0x10b98155)
+                    } else {
+                        border_subtle
+                    })
                     .text_xs()
-                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(if active { accent } else { text_secondary })
                     .child(short)
                     .on_click(cx.listener(move |this, _event, _window, cx| {
@@ -1243,12 +1275,7 @@ impl ZeroDragDashboard {
             );
         }
 
-        let mut model_row = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(6.0))
-            .w_full();
+        let mut model_row = div().flex().flex_row().flex_wrap().gap(px(6.0)).w_full();
 
         for model in SELECTABLE_MODELS {
             let active = self.state.active_model == model;
@@ -1259,11 +1286,23 @@ impl ZeroDragDashboard {
                     .px(px(9.0))
                     .py(px(4.0))
                     .rounded(px(6.0))
-                    .bg(if active { rgba(0x10b98122) } else { rgba(0xffffff0a) })
+                    .bg(if active {
+                        rgba(0x10b98122)
+                    } else {
+                        rgba(0xffffff0a)
+                    })
                     .border_1()
-                    .border_color(if active { rgba(0x10b98155) } else { border_subtle })
+                    .border_color(if active {
+                        rgba(0x10b98155)
+                    } else {
+                        border_subtle
+                    })
                     .text_xs()
-                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(if active { accent } else { text_secondary })
                     .child(model)
                     .on_click(cx.listener(move |this, _event, _window, cx| {

@@ -21,10 +21,18 @@ const MIN_VOICE_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UiEvent {
-    Status { message: String },
-    Executed { line: String },
-    Error { message: String },
-    Aborted { message: String },
+    Status {
+        message: String,
+    },
+    Executed {
+        line: String,
+    },
+    Error {
+        message: String,
+    },
+    Aborted {
+        message: String,
+    },
     Confirm {
         line: String,
         reason: String,

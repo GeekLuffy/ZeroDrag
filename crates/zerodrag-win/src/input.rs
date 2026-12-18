@@ -14,7 +14,9 @@ const WHEEL_DELTA: i32 = 120;
 /// Parses a `+`-separated key combination (e.g. `"ctrl+l"`, `"win+r"`, `"enter"`)
 /// into a sequence of Windows Virtual-Key (`VK_*`) codes.
 pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
-    let trimmed = combo.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
+    let trimmed = combo
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '`');
     if trimmed.is_empty() {
         return Err("empty key combo".into());
     }
@@ -454,7 +456,10 @@ fn shell_open(target: &str) -> Result<(), String> {
             )
         };
         if (res.0 as isize) <= 32 {
-            return Err(format!("ShellExecuteW failed for \"{target}\" (code {})", res.0 as isize));
+            return Err(format!(
+                "ShellExecuteW failed for \"{target}\" (code {})",
+                res.0 as isize
+            ));
         }
         Ok(())
     }
@@ -512,7 +517,9 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
         use windows::Win32::System::DataExchange::{
             CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
         };
-        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+        use windows::Win32::System::Memory::{
+            GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+        };
 
         const CF_UNICODETEXT: u32 = 13;
         let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();

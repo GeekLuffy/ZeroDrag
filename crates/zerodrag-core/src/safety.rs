@@ -134,8 +134,21 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
                 );
             }
             let safe_apps = [
-                "calc", "calculator", "notepad", "mspaint", "paint", "explorer", "spotify",
-                "telegram", "chrome", "msedge", "edge", "firefox", "code", "vscode", "vlc",
+                "calc",
+                "calculator",
+                "notepad",
+                "mspaint",
+                "paint",
+                "explorer",
+                "spotify",
+                "telegram",
+                "chrome",
+                "msedge",
+                "edge",
+                "firefox",
+                "code",
+                "vscode",
+                "vlc",
                 "discord",
             ];
             let base = lower.strip_suffix(".exe").unwrap_or(&lower).trim();
@@ -144,9 +157,7 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
             }
             (RiskTier::Tier2High, format!("Launch application: {target}"))
         }
-        ActionCommand::ClipboardRead => {
-            (RiskTier::Tier0ReadOnly, "Read system clipboard".into())
-        }
+        ActionCommand::ClipboardRead => (RiskTier::Tier0ReadOnly, "Read system clipboard".into()),
         ActionCommand::ClipboardWrite { .. } => {
             (RiskTier::Tier1Low, "Write text to clipboard".into())
         }

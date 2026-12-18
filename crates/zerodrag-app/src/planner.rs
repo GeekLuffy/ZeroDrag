@@ -255,9 +255,8 @@ impl PlannerBackend for MultiProviderPlanner {
                     .map_err(|e| e.to_string())?
             }
             other => {
-                let mut client =
-                    OpenAiCompatClient::new(other, cfg.api_key.clone(), &cfg.model)
-                        .map_err(|e| e.to_string())?;
+                let mut client = OpenAiCompatClient::new(other, cfg.api_key.clone(), &cfg.model)
+                    .map_err(|e| e.to_string())?;
                 if let Some(ref url) = cfg.base_url
                     && !url.trim().is_empty()
                 {

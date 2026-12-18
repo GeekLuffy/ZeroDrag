@@ -1141,7 +1141,8 @@ mod tests {
         );
         assert_eq!(built.headers().get("x-goog-api-key").unwrap(), secret);
 
-        let sample_resp = r#"{"id":"int_123","outputs":[{"type":"text","text":"invoke \"YouTube\""}]}"#;
+        let sample_resp =
+            r#"{"id":"int_123","outputs":[{"type":"text","text":"invoke \"YouTube\""}]}"#;
         let text = parse_interaction_output_text(sample_resp, secret).unwrap();
         assert_eq!(text, "invoke \"YouTube\"");
     }
@@ -1162,17 +1163,9 @@ pub struct CreateInteractionRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InteractionInput {
-    Text {
-        text: String,
-    },
-    Image {
-        data: String,
-        mime_type: String,
-    },
-    Audio {
-        data: String,
-        mime_type: String,
-    },
+    Text { text: String },
+    Image { data: String, mime_type: String },
+    Audio { data: String, mime_type: String },
 }
 
 impl InteractionInput {
