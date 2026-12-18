@@ -133,6 +133,15 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
                     format!("Privileged/shell executable launch: {target}"),
                 );
             }
+            let safe_apps = [
+                "calc", "calculator", "notepad", "mspaint", "paint", "explorer", "spotify",
+                "telegram", "chrome", "msedge", "edge", "firefox", "code", "vscode", "vlc",
+                "discord",
+            ];
+            let base = lower.strip_suffix(".exe").unwrap_or(&lower).trim();
+            if safe_apps.contains(&base) {
+                return (RiskTier::Tier1Low, format!("Launch app: {target}"));
+            }
             (RiskTier::Tier2High, format!("Launch application: {target}"))
         }
         ActionCommand::ClipboardRead => {

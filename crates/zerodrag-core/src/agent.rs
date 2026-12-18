@@ -160,7 +160,18 @@ where
 
         match decision {
             SafetyDecision::Allow => {
-                if matches!(cmd, crate::ActionCommand::Done { .. }) {
+                if let crate::ActionCommand::Done { summary } = &cmd {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!("Done: {summary}")))
+                        .await;
+                    return Ok(false);
+                }
+                if let crate::ActionCommand::AskUser { question } = &cmd {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!("Ask: {question}")))
+                        .await;
                     return Ok(false);
                 }
                 self.execute_command(&cmd, &elements).await?;
