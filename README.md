@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/zerodrag-logo.svg" alt="ZeroDrag logo" width="88" height="88" />
+
 # ZeroDrag
 
 **Open-source, Windows-native voice-and-screen computer-use agent built in Pure Rust.**

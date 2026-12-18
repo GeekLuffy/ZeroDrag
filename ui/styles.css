@@ -99,13 +99,9 @@ html, body {
 .brand-mark {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-emerald));
-  color: #fff;
-  font-weight: 700;
-  font-size: 11px;
-  display: grid;
-  place-items: center;
+  border-radius: 6px;
+  display: block;
+  flex-shrink: 0;
 }
 
 .brand-name {
