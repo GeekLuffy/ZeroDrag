@@ -1,17 +1,13 @@
 <div align="center">
 
-<img src="assets/zerodrag-logo.svg" alt="ZeroDrag logo" width="88" height="88" />
+<img src="assets/zerodrag-hero.svg" alt="ZeroDrag — Windows-native voice and screen agent" width="100%" />
 
-# ZeroDrag
+<br />
 
-**Open-source, Windows-native voice-and-screen computer-use agent built in Pure Rust.**
-
-[![Rust](https://img.shields.io/badge/Rust-2024_Edition-000000?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Windows_11-0078D4?style=flat-square&logo=windows)](https://www.microsoft.com/windows)
-[![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
-[![Runtime Deps](https://img.shields.io/badge/Runtime_Deps-Zero-3B82F6?style=flat-square)](#why-zerodrag)
-
-ZeroDrag is a lightweight, single-binary desktop agent for Windows 11. Speak naturally or type commands—ZeroDrag perceives your live screen and UI Automation tree, guides you with non-blocking overlays, or drives mouse and keyboard actions safely across Windows applications and browsers.
+[![Rust](https://img.shields.io/badge/Rust-2024_Edition-101010?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows_11-161616?style=flat-square&logo=windows)](https://www.microsoft.com/windows)
+[![License: MIT](https://img.shields.io/badge/License-MIT-161616?style=flat-square)](LICENSE)
+[![Runtime Deps](https://img.shields.io/badge/Runtime_Deps-Zero-161616?style=flat-square)](#why-zerodrag)
 
 [Why ZeroDrag](#why-zerodrag) · [Architecture](#architecture) · [Providers & BYOK](#supported-model-providers--byok-vault) · [Quick Start](#quick-start) · [MCP Server](#mcp-server-mode---mcp) · [Shortcuts](#keyboard-shortcuts) · [Community](#community--contributing)
 
@@ -26,11 +22,12 @@ Most desktop agents bundle heavy Python runtimes, browser containers, or multi-p
 ### Core Capabilities
 
 - **Pure Rust, Windows-Native Stack** — Built directly on `DXGI Desktop Duplication`, `Windows.Graphics.Capture`, `DirectComposition` / `Direct2D`, `IUIAutomation` (dedicated STA thread), `SendInput`, `WASAPI`, and `Windows Credential Manager (DPAPI)`.
-- **Guide, Dry-Run & Drive Modes**
-  - **Guide** *(default at launch)*: `InputInjector` is a no-op; highlights targets and explains next steps via non-blocking overlays.
+- **Drive, Dry-Run & Guide Modes**
+  - **Drive** *(default at launch)*: Executes actions via semantic UIA patterns (`InvokePattern`, `ValuePattern`) and Tier 2 `PostMessageW` before falling back to paced `SendInput`, with automatic abort on double-`Esc` or physical user takeover.
   - **Dry-Run**: Plans each step, highlights the exact UIA/screen target and Risk Tier, and waits for your approval.
-  - **Drive**: Executes actions via semantic UIA patterns (`InvokePattern`, `ValuePattern`) before falling back to paced `SendInput`, with automatic revert on double-`Esc`, user takeover, or 60 s idle.
-- **Compact Persistent HUD (`Ctrl+H`)** — Pin ZeroDrag as an always-on-top mini command and voice bar while working in other apps. Click-through `DirectComposition` overlays (`WM_NCHITTEST` + `WDA_EXCLUDEFROMCAPTURE`) stay out of your way and out of screen captures.
+  - **Guide**: `InputInjector` is a no-op; highlights targets and explains next steps via non-blocking overlays.
+- **Dynamic Island Floating Pill & System Tray** — Closing the main window (`✕` or `Alt+F4`) hides ZeroDrag to the Windows system tray while keeping voice wake active in the background. When hidden or unfocused, a subtle top-center **Dynamic Island pill** pops in during listening/acting and auto-hides when idle. Press **`Ctrl+H`** anytime to toggle the compact capsule HUD.
+- **Vesper Dark & Light Themes + Built-in Update Checker** — Softened matte-carbon Vesper dark palette and crisp frosted Light theme, plus automatic **GitHub Releases** update checks inside **Windows & Safety** and zero-recompile customization via `%APPDATA%\ZeroDrag\config.json`.
 - **Live Voice + Text Dual Input** — Low-latency `WASAPI` capture (`cpal`), 16 kHz mono resampling (`rubato`), and Silero VAD (`ort`) gate silence so only active speech is streamed or transcribed alongside typed commands.
 - **Defense-in-Depth Safety**
   - **Double-`Esc` Kill Switch**: Dedicated `WH_KEYBOARD_LL` hook thread aborts execution and releases held modifiers if `Esc` is pressed twice within 400 ms.
@@ -42,6 +39,10 @@ Most desktop agents bundle heavy Python runtimes, browser containers, or multi-p
 ---
 
 ## Architecture
+
+<p align="center">
+  <img src="assets/zerodrag-pipeline.svg" alt="ZeroDrag execution pipeline: Voice/Text to Local Fast-Path to SafetyGate to Windows Native executor with automatic Gemini/BYOK fallback" width="100%" />
+</p>
 
 ZeroDrag runs as a single process (`zerodrag.exe`) organized into a clean, 6-crate Cargo workspace:
 

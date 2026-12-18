@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 190" width="880" height="190" fill="none" role="img" aria-label="ZeroDrag execution pipeline animation">
+  <style>
+    .bg { fill: #101010; stroke: #242424; stroke-width: 1; }
+    .node { fill: #161616; stroke: #2b2b2b; stroke-width: 1; }
+    .node-accent { fill: #1a1816; stroke: #5a4636; stroke-width: 1; }
+    .label { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #d4d4d4; }
+    .meta { font: 500 11px "Cascadia Code", "Consolas", monospace; fill: #8f8f8f; }
+    .meta-mint { font: 500 11px "Cascadia Code", "Consolas", monospace; fill: #8fd3bf; }
+    .meta-sand { font: 500 11px "Cascadia Code", "Consolas", monospace; fill: #e8b892; }
+    .wire { stroke: #333333; stroke-width: 1.5; stroke-dasharray: 5 5; animation: dash 1.4s linear infinite; }
+    .wire-soft { stroke: #2b2b2b; stroke-width: 1.2; stroke-dasharray: 4 6; animation: dash 2.2s linear infinite; }
+    .pulse-dot { fill: #8fd3bf; animation: travel 2.8s ease-in-out infinite; }
+
+    @keyframes dash {
+      to { stroke-dashoffset: -20; }
+    }
+    @keyframes travel {
+      0% { transform: translateX(0); opacity: 0; }
+      10% { opacity: 1; }
+      90% { opacity: 1; }
+      100% { transform: translateX(656px); opacity: 0; }
+    }
+  </style>
+
+  <rect x="0.5" y="0.5" width="879" height="189" rx="14" class="bg"/>
+
+  <!-- Main horizontal pipeline connectors -->
+  <line x1="176" y1="74" x2="226" y2="74" class="wire"/>
+  <line x1="406" y1="74" x2="456" y2="74" class="wire"/>
+  <line x1="636" y1="74" x2="686" y2="74" class="wire"/>
+
+  <!-- Fallback arc to Cloud Planner -->
+  <path d="M 316 108 L 316 146 L 546 146 L 546 108" class="wire-soft" fill="none"/>
+  <text x="431" y="164" text-anchor="middle" class="meta-sand">Auto fallback on ambiguity / failure -> Gemini / BYOK Planner</text>
+
+  <!-- Animated signal dot -->
+  <circle cx="106" cy="74" r="3.5" class="pulse-dot"/>
+
+  <!-- Node 1: Input -->
+  <rect x="26" y="40" width="150" height="68" rx="10" class="node"/>
+  <text x="101" y="68" text-anchor="middle" class="label">Voice / Text</text>
+  <text x="101" y="88" text-anchor="middle" class="meta">WASAPI · VAD · HUD</text>
+
+  <!-- Node 2: Fast-Path -->
+  <rect x="226" y="40" width="180" height="68" rx="10" class="node-accent"/>
+  <text x="316" y="68" text-anchor="middle" class="label">Local Fast-Path</text>
+  <text x="316" y="88" text-anchor="middle" class="meta-sand">&lt;50ms · 0 API calls</text>
+
+  <!-- Node 3: SafetyGate -->
+  <rect x="456" y="40" width="180" height="68" rx="10" class="node"/>
+  <text x="546" y="68" text-anchor="middle" class="label">SafetyGate (0-3)</text>
+  <text x="546" y="88" text-anchor="middle" class="meta">Esc×2 · DPAPI · Redact</text>
+
+  <!-- Node 4: Native Executor -->
+  <rect x="686" y="40" width="168" height="68" rx="10" class="node"/>
+  <text x="770" y="68" text-anchor="middle" class="label">Windows Native</text>
+  <text x="770" y="88" text-anchor="middle" class="meta-mint">UIA · PostMsg · Input</text>
+</svg>

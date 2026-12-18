@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 260" width="880" height="260" fill="none" role="img" aria-label="ZeroDrag animated hero banner">
+  <style>
+    .bg { fill: #101010; }
+    .card { fill: #161616; stroke: #262626; stroke-width: 1; }
+    .pill { fill: #1c1c1c; stroke: #2e2e2e; stroke-width: 1; }
+    .title { font: 600 44px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #d4d4d4; letter-spacing: -1px; }
+    .sub { font: 400 16px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #8f8f8f; }
+    .mono { font: 500 12.5px "Cascadia Code", "Consolas", monospace; }
+    .wing-top { fill: #eaeaea; animation: floatTop 4s ease-in-out infinite; transform-origin: 120px 112px; }
+    .wing-bot { fill: #8f8f8f; animation: floatBot 4s ease-in-out infinite; transform-origin: 120px 112px; }
+    .dot { fill: #8fd3bf; animation: pulse 1.8s ease-in-out infinite; }
+    .step1 { animation: show1 7.5s infinite; opacity: 1; }
+    .step2 { animation: show2 7.5s infinite; opacity: 0; }
+    .step3 { animation: show3 7.5s infinite; opacity: 0; }
+    .bar { fill: #e8b892; animation: sweep 3.2s ease-in-out infinite; }
+
+    @keyframes floatTop {
+      0%, 100% { transform: translate(0, 0); }
+      50% { transform: translate(2px, -2px); }
+    }
+    @keyframes floatBot {
+      0%, 100% { transform: translate(0, 0); }
+      50% { transform: translate(-2px, 2px); }
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.7; }
+      50% { opacity: 1; }
+    }
+    @keyframes sweep {
+      0% { transform: translateX(-200px); opacity: 0; }
+      20% { opacity: 0.45; }
+      80% { opacity: 0.45; }
+      100% { transform: translateX(900px); opacity: 0; }
+    }
+    @keyframes show1 {
+      0%, 28% { opacity: 1; }
+      33%, 95% { opacity: 0; }
+      100% { opacity: 1; }
+    }
+    @keyframes show2 {
+      0%, 30% { opacity: 0; }
+      35%, 62% { opacity: 1; }
+      67%, 100% { opacity: 0; }
+    }
+    @keyframes show3 {
+      0%, 64% { opacity: 0; }
+      69%, 94% { opacity: 1; }
+      99%, 100% { opacity: 0; }
+    }
+  </style>
+
+  <defs>
+    <clipPath id="frame">
+      <rect x="0.5" y="0.5" width="879" height="259" rx="18"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="880" height="260" rx="18" class="bg"/>
+    <rect x="0.5" y="0.5" width="879" height="259" rx="18" fill="none" stroke="#262626"/>
+
+    <!-- Subtle top slipstream hairline sweep -->
+    <rect x="0" y="0" width="180" height="1.5" class="bar"/>
+
+    <!-- Logo Mark Container -->
+    <rect x="54" y="48" width="128" height="128" rx="28" class="card"/>
+    <g transform="translate(54, 48) scale(0.5)">
+      <path class="wing-top" d="M47 57H189L101 145H61L117 89H47V57Z"/>
+      <path class="wing-bot" d="M209 199H67L155 111H195L139 167H209V199Z"/>
+    </g>
+
+    <!-- Title & Subtitle -->
+    <text x="218" y="106" class="title">ZeroDrag</text>
+    <text x="218" y="138" class="sub">Windows-native voice &amp; screen agent in Pure Rust.</text>
+    <text x="218" y="162" class="mono" fill="#666666">0-API Local Fast-Path · UIA Delta Snapshots · DPAPI Vault · MCP Server</text>
+
+    <!-- Dynamic Island Live Preview Pill -->
+    <rect x="54" y="198" width="772" height="38" rx="19" class="pill"/>
+    <circle cx="78" cy="217" r="4.5" class="dot"/>
+    <text x="94" y="221" class="mono step1" fill="#d4d4d4">Listening... "Open Calculator and do 2 + 2"</text>
+    <text x="94" y="221" class="mono step2" fill="#e8b892">Fast-Path (&lt;50ms): launch "Calculator" -&gt; type "2+2="</text>
+    <text x="94" y="221" class="mono step3" fill="#8fd3bf">Done (local): Calculated 2+2 in Calculator · 0 API calls</text>
+    <rect x="758" y="206" width="54" height="22" rx="11" fill="#1c1c1c" stroke="#343434"/>
+    <text x="785" y="221" text-anchor="middle" class="mono" fill="#8f8f8f" font-size="11">Drive</text>
+  </g>
+</svg>
