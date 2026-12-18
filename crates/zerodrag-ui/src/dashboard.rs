@@ -259,11 +259,9 @@ impl ZeroDragDashboard {
         let accent = tokens.accent.to_gpui_rgba();
         let confirm = tokens.confirm.to_gpui_rgba();
 
-        let planned_dsl = self
-            .state
-            .preview_action
-            .clone()
-            .unwrap_or_else(|| "No action staged — dry-run or guide preview will appear here.".to_string());
+        let planned_dsl = self.state.preview_action.clone().unwrap_or_else(|| {
+            "No action staged — dry-run or guide preview will appear here.".to_string()
+        });
         let risk_tier = self
             .state
             .preview_risk

@@ -26,7 +26,10 @@ pub struct SafetyGate;
 
 impl SafetyGate {
     pub fn evaluate(&self, mode: AgentMode, cmd: &ActionCommand) -> SafetyDecision {
-        if matches!(cmd, ActionCommand::AskUser { .. } | ActionCommand::Done { .. } | ActionCommand::Wait { .. }) {
+        if matches!(
+            cmd,
+            ActionCommand::AskUser { .. } | ActionCommand::Done { .. } | ActionCommand::Wait { .. }
+        ) {
             return SafetyDecision::Allow;
         }
 
@@ -96,8 +99,14 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         }
         ActionCommand::FocusWindow { title } => {
             let lower = title.to_ascii_lowercase();
-            if lower.contains("powershell") || lower.contains("command prompt") || lower.contains("terminal") {
-                return (RiskTier::Tier2High, format!("Focus terminal window: {title}"));
+            if lower.contains("powershell")
+                || lower.contains("command prompt")
+                || lower.contains("terminal")
+            {
+                return (
+                    RiskTier::Tier2High,
+                    format!("Focus terminal window: {title}"),
+                );
             }
             (RiskTier::Tier1Low, format!("Focus window: {title}"))
         }

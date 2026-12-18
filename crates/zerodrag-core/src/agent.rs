@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
 use crate::{
-    AgentMode, CapturedFrame, InputInjector, SafetyDecision, SafetyGate, ScreenSource,
-    UiaProvider, parse_action_line,
+    AgentMode, CapturedFrame, InputInjector, SafetyDecision, SafetyGate, ScreenSource, UiaProvider,
+    parse_action_line,
 };
 
 /// Events emitted by the agent loop to the UI / tray / overlay.
@@ -12,8 +12,13 @@ use crate::{
 pub enum AgentEvent {
     ModeChanged(AgentMode),
     Status(String),
-    PlannedAction { line: String, decision: SafetyDecision },
-    ExecutedAction { line: String },
+    PlannedAction {
+        line: String,
+        decision: SafetyDecision,
+    },
+    ExecutedAction {
+        line: String,
+    },
     Aborted(String),
     Error(String),
 }
@@ -65,14 +70,14 @@ where
         }
 
         let frame = self.screen.next_frame().await?;
-        if let Some(ref f) = frame {
-            if f.secure_desktop_active {
-                let _ = self
-                    .events
-                    .send(AgentEvent::Status("Paused: Secure Desktop active".into()))
-                    .await;
-                return Ok(true);
-            }
+        if let Some(ref f) = frame
+            && f.secure_desktop_active
+        {
+            let _ = self
+                .events
+                .send(AgentEvent::Status("Paused: Secure Desktop active".into()))
+                .await;
+            return Ok(true);
         }
 
         let elements = self.uia.snapshot_foreground().await.unwrap_or_default();

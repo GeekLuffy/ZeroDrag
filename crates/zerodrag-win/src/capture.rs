@@ -70,9 +70,7 @@ pub fn should_emit_frame(
         return true;
     }
 
-    dirty_rects
-        .iter()
-        .any(|r| r[2] > r[0] && r[3] > r[1])
+    dirty_rects.iter().any(|r| r[2] > r[0] && r[3] > r[1])
 }
 
 /// Converts a BGRA8888 buffer into tightly packed BGR888 for WIC JPEG encoding.
@@ -80,7 +78,7 @@ pub fn should_emit_frame(
 fn bgra_to_bgr(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
     let pixel_count = (width as usize) * (height as usize);
     let mut bgr = Vec::with_capacity(pixel_count * 3);
-    for px in bgra.chunks_exact(4).take(pixel_count) {
+    for px in bgra.as_chunks::<4>().0.iter().take(pixel_count) {
         bgr.push(px[0]);
         bgr.push(px[1]);
         bgr.push(px[2]);
@@ -160,14 +158,14 @@ impl DxgiScreenCapture {
             return Ok(());
         }
 
-        use windows::core::Interface;
         use windows::Win32::Graphics::Direct3D::{
             D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0,
         };
         use windows::Win32::Graphics::Direct3D11::{
-            D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
         };
         use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGIOutput1};
+        use windows::core::Interface;
 
         unsafe {
             let mut device = None;
@@ -185,7 +183,8 @@ impl DxgiScreenCapture {
             )
             .map_err(|e| format!("D3D11CreateDevice failed: {e}"))?;
 
-            let device = device.ok_or_else(|| "D3D11CreateDevice returned no device".to_string())?;
+            let device =
+                device.ok_or_else(|| "D3D11CreateDevice returned no device".to_string())?;
             let context =
                 context.ok_or_else(|| "D3D11CreateDevice returned no context".to_string())?;
 
@@ -222,17 +221,19 @@ impl DxgiScreenCapture {
 
     #[cfg(windows)]
     fn capture_once(&mut self) -> Result<Option<CapturedFrame>, String> {
-        use windows::core::Interface;
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Direct3D11::{
-            D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ,
-            D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, ID3D11Texture2D,
+            D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_STAGING, ID3D11Texture2D,
         };
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
         use windows::Win32::Graphics::Dxgi::{
             DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
             DXGI_OUTDUPL_MOVE_RECT,
         };
+        use windows::core::Interface;
 
         self.ensure_initialized()?;
 

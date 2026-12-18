@@ -9,8 +9,16 @@ name = "zerodrag"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace = true
+gpui_platform = "0.3.0"
+raw-window-handle = "0.6"
+serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zerodrag-core = { path = "../zerodrag-core" }
 zerodrag-llm = { path = "../zerodrag-llm" }
+zerodrag-ui = { path = "../zerodrag-ui" }
 zerodrag-win = { path = "../zerodrag-win" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation"] }

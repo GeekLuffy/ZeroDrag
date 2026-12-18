@@ -16,8 +16,7 @@ use crate::{ModelProvider, ProviderError, ProviderKind};
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
-pub const GEMINI_LIVE_WS_URL: &str =
-    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+pub const GEMINI_LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
 const API_KEY_HEADER: &str = "x-goog-api-key";
 
@@ -820,7 +819,10 @@ mod tests {
 
         let json = serde_json::to_value(&req).unwrap();
         assert_eq!(json["contents"][0]["role"], "user");
-        assert_eq!(json["contents"][0]["parts"][0]["text"], "Describe this screen");
+        assert_eq!(
+            json["contents"][0]["parts"][0]["text"],
+            "Describe this screen"
+        );
         assert_eq!(
             json["contents"][0]["parts"][1]["inlineData"]["mimeType"],
             "image/jpeg"
@@ -963,7 +965,8 @@ mod tests {
 
     #[test]
     fn parses_gemini_sse_data_line() {
-        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"Hello "},{"text":"world"}]}}]}"#;
+        let line =
+            r#"data: {"candidates":[{"content":{"parts":[{"text":"Hello "},{"text":"world"}]}}]}"#;
         let parsed = parse_gemini_sse_line(line, "k").unwrap();
         assert_eq!(parsed, Some("Hello world".to_string()));
     }

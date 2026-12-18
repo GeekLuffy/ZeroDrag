@@ -1,14 +1,264 @@
-use zerodrag_core::AgentMode;
-use zerodrag_llm::default_presets;
-use zerodrag_win::init_dpi_awareness;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
-#[tokio::main]
-async fn main() {
+use serde_json::json;
+use tokio::sync::mpsc;
+use zerodrag_core::{
+    ActionCommand, AgentEvent, AgentLoop, AgentMode, CapturedFrame, InputInjector, PlannerBackend,
+    SafetyGate, ScreenSource, UiElement, UiaProvider,
+};
+use zerodrag_llm::default_presets;
+use zerodrag_ui::ThemeMode;
+use zerodrag_ui::dashboard::{DashboardState, ZeroDragDashboard};
+use zerodrag_ui::gpui::{
+    App, AppContext, Bounds, TaskExt, TitlebarOptions, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowOptions, px, size,
+};
+use zerodrag_win::hooks::SafetyHookState;
+use zerodrag_win::init_dpi_awareness;
+use zerodrag_win::vault::{self, VaultError};
+
+/// Execution mode selected via CLI flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunMode {
+    Gui,
+    HeadlessDemo,
+}
+
+fn main() {
     init_dpi_awareness();
-    let mode = AgentMode::default();
+
+    let run_mode = parse_cli_args(std::env::args());
+    let safety_state = SafetyHookState::new();
+    let gemini_key_configured = check_gemini_key_configured();
+    let initial_state =
+        build_initial_dashboard_state(gemini_key_configured, !safety_state.is_aborted());
+
+    match run_mode {
+        RunMode::HeadlessDemo => {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("failed to create Tokio runtime for headless demo");
+            if let Err(err) = rt.block_on(run_headless_demo(&initial_state, &safety_state)) {
+                eprintln!("ZeroDrag headless demo failed: {err}");
+                std::process::exit(1);
+            }
+        }
+        RunMode::Gui => {
+            run_gui(initial_state);
+        }
+    }
+}
+
+/// Parses CLI arguments to choose between default GUI mode and `--demo` / `--headless` mode.
+fn parse_cli_args<I, S>(args: I) -> RunMode
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    for arg in args.into_iter().skip(1) {
+        match arg.as_ref() {
+            "--demo" | "--headless" => return RunMode::HeadlessDemo,
+            _ => {}
+        }
+    }
+    RunMode::Gui
+}
+
+/// Checks whether a Gemini BYOK secret is present in Windows Credential Manager.
+fn check_gemini_key_configured() -> bool {
+    match vault::read_secret("gemini", "default") {
+        Ok(secret) => !secret.trim().is_empty(),
+        Err(VaultError::NotFound(_)) | Err(_) => false,
+    }
+}
+
+/// Builds the initial [`DashboardState`] from runtime readiness probes.
+fn build_initial_dashboard_state(gemini_key_configured: bool, esc_armed: bool) -> DashboardState {
+    let mut state = DashboardState::new();
+    state.set_gemini_key_configured(gemini_key_configured);
+    state.esc_armed = esc_armed;
+    state
+}
+
+async fn run_headless_demo(
+    initial_state: &DashboardState,
+    safety_state: &Arc<SafetyHookState>,
+) -> Result<(), String> {
     let presets = default_presets();
+    let (tx, mut rx) = mpsc::channel(8);
+
+    let mut agent = AgentLoop {
+        mode: AgentMode::DryRun,
+        screen: DemoScreenSource,
+        uia: DemoUiaProvider,
+        planner: DemoPlanner,
+        injector: DemoInputInjector,
+        gate: SafetyGate,
+        abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
+        events: tx,
+    };
+
+    let cont = agent.run_step("Preview a safe demo click").await?;
+
+    let mut planned_action = None;
+    while let Ok(event) = rx.try_recv() {
+        if let AgentEvent::PlannedAction { line, decision } = event {
+            planned_action = Some(json!({
+                "line": line,
+                "decision": format!("{decision:?}"),
+            }));
+        }
+    }
+
+    let summary = json!({
+        "status": "ready",
+        "mode": "dry-run",
+        "providers_count": presets.len(),
+        "active_provider": initial_state.active_provider,
+        "active_model": initial_state.active_model,
+        "gemini_key_configured": initial_state.gemini_key_configured,
+        "esc_armed": initial_state.esc_armed,
+        "uipi_elevated": initial_state.uipi_elevated,
+        "dry_run_continued": cont,
+        "planned_action": planned_action,
+    });
+
     println!(
-        "ZeroDrag initialized (mode={mode:?}, providers={})",
-        presets.len()
+        "{}",
+        serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
     );
+    Ok(())
+}
+
+fn run_gui(initial_state: DashboardState) {
+    let app = gpui_platform::application();
+    app.run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(860.0), px(540.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_background: WindowBackgroundAppearance::Blurred,
+            titlebar: Some(TitlebarOptions {
+                title: Some("ZeroDrag".into()),
+                ..Default::default()
+            }),
+            focus: true,
+            ..Default::default()
+        };
+
+        cx.open_window(options, move |window, cx| {
+            apply_mica_if_available(window, initial_state.theme_mode);
+            let state = initial_state;
+            cx.new(|_| ZeroDragDashboard::new(state))
+        })
+        .detach_and_log_err(cx);
+    });
+}
+
+fn apply_mica_if_available(window: &mut Window, theme_mode: ThemeMode) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::Win32::Foundation::HWND;
+        use zerodrag_ui::{ThemeTokens, apply_glass_window_style};
+
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        {
+            let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
+            let tokens = ThemeTokens::for_mode(theme_mode);
+            if let Err(err) = apply_glass_window_style(hwnd, &tokens) {
+                tracing::warn!("Failed to apply Windows 11 Mica backdrop: {err}");
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, theme_mode);
+    }
+}
+
+struct DemoScreenSource;
+
+#[async_trait::async_trait]
+impl ScreenSource for DemoScreenSource {
+    async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+        Ok(None)
+    }
+}
+
+struct DemoUiaProvider;
+
+#[async_trait::async_trait]
+impl UiaProvider for DemoUiaProvider {
+    async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+        Ok(Vec::new())
+    }
+}
+
+struct DemoPlanner;
+
+#[async_trait::async_trait]
+impl PlannerBackend for DemoPlanner {
+    async fn plan_next_line(
+        &self,
+        _goal: &str,
+        _frame: Option<&CapturedFrame>,
+        _ui_summary: &str,
+    ) -> Result<String, String> {
+        Ok("click 100 100".to_string())
+    }
+}
+
+struct DemoInputInjector;
+
+#[async_trait::async_trait]
+impl InputInjector for DemoInputInjector {
+    async fn execute(&self, _cmd: &ActionCommand) -> Result<(), String> {
+        Err("DemoInputInjector must not execute in DryRun mode".to_string())
+    }
+
+    async fn release_all_modifiers(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_args_defaults_to_gui() {
+        assert_eq!(parse_cli_args(["zerodrag"]), RunMode::Gui);
+        assert_eq!(parse_cli_args(["zerodrag", "--unknown"]), RunMode::Gui);
+    }
+
+    #[test]
+    fn parse_cli_args_recognizes_demo_and_headless() {
+        assert_eq!(
+            parse_cli_args(["zerodrag", "--demo"]),
+            RunMode::HeadlessDemo
+        );
+        assert_eq!(
+            parse_cli_args(["zerodrag", "--headless"]),
+            RunMode::HeadlessDemo
+        );
+        assert_eq!(
+            parse_cli_args(["zerodrag", "--verbose", "--demo"]),
+            RunMode::HeadlessDemo
+        );
+    }
+
+    #[test]
+    fn build_initial_dashboard_state_reflects_key_and_esc_status() {
+        let missing_key = build_initial_dashboard_state(false, true);
+        assert!(!missing_key.gemini_key_configured);
+        assert!(missing_key.esc_armed);
+        assert_eq!(missing_key.active_mode, "Guide");
+
+        let configured = build_initial_dashboard_state(true, false);
+        assert!(configured.gemini_key_configured);
+        assert!(!configured.esc_armed);
+    }
 }

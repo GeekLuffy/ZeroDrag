@@ -51,9 +51,10 @@ impl WinUiaProvider {
                     while let Ok(cmd) = rx.recv() {
                         match cmd {
                             UiaCommand::SnapshotForeground(reply) => {
-                                let _ = reply.send(Err(
-                                    "UI Automation is only supported on Windows".to_string(),
-                                ));
+                                let _ =
+                                    reply
+                                        .send(Err("UI Automation is only supported on Windows"
+                                            .to_string()));
                             }
                         }
                     }
@@ -86,10 +87,7 @@ impl UiaProvider for WinUiaProvider {
 }
 
 #[cfg(windows)]
-fn run_uia_sta_loop(
-    rx: mpsc::Receiver<UiaCommand>,
-    init_tx: mpsc::SyncSender<Result<(), String>>,
-) {
+fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Result<(), String>>) {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
@@ -111,7 +109,8 @@ fn run_uia_sta_loop(
             match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
                 Ok(a) => a,
                 Err(e) => {
-                    let _ = init_tx.send(Err(format!("CoCreateInstance(CUIAutomation) failed: {e}")));
+                    let _ =
+                        init_tx.send(Err(format!("CoCreateInstance(CUIAutomation) failed: {e}")));
                     CoUninitialize();
                     return;
                 }

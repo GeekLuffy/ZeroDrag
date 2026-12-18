@@ -264,15 +264,15 @@ impl OpenAiCompatClient {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
         if let Some(key) = &self.api_key {
-            let auth_val = HeaderValue::from_str(&format!("Bearer {key}"))
-                .map_err(|_| ProviderError::Transport("invalid API key header value".to_string()))?;
+            let auth_val = HeaderValue::from_str(&format!("Bearer {key}")).map_err(|_| {
+                ProviderError::Transport("invalid API key header value".to_string())
+            })?;
             headers.insert(AUTHORIZATION, auth_val);
         }
 
         for (name, value) in &self.extra_headers {
-            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| {
-                ProviderError::Transport(format!("invalid header name: {name}"))
-            })?;
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| ProviderError::Transport(format!("invalid header name: {name}")))?;
             let header_val = HeaderValue::from_str(value).map_err(|_| {
                 ProviderError::Transport(format!("invalid header value for {name}"))
             })?;
@@ -292,8 +292,10 @@ impl OpenAiCompatClient {
     pub async fn stream_chat(
         &self,
         payload: &ChatCompletionRequest,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>, ProviderError>
-    {
+    ) -> Result<
+        Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
+        ProviderError,
+    > {
         let request = self.build_chat_request(payload)?;
         let api_key = self.api_key.clone();
 
@@ -492,16 +494,16 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(
-                req.headers()
-                    .get(AUTHORIZATION)
-                    .unwrap()
-                    .to_str()
-                    .unwrap(),
+                req.headers().get(AUTHORIZATION).unwrap().to_str().unwrap(),
                 "Bearer sk-test-123"
             );
         }
 
-        for local in [ProviderKind::Ollama, ProviderKind::LmStudio, ProviderKind::Vllm] {
+        for local in [
+            ProviderKind::Ollama,
+            ProviderKind::LmStudio,
+            ProviderKind::Vllm,
+        ] {
             let client = OpenAiCompatClient::new(local, None, "local-model").unwrap();
             let req = client
                 .build_chat_request(&ChatCompletionRequest {

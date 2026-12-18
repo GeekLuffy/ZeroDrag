@@ -59,7 +59,8 @@ pub fn default_presets() -> Vec<ProviderPreset> {
             requires_key: true,
             recommended: true,
             supports_live_chat: true,
-            note: "Recommended: fast, user-friendly, native Multimodal Live voice & screen chat".into(),
+            note: "Recommended: fast, user-friendly, native Multimodal Live voice & screen chat"
+                .into(),
         },
         ProviderPreset {
             kind: ProviderKind::OpenAi,
@@ -143,7 +144,10 @@ mod tests {
     #[test]
     fn gemini_is_recommended_with_live_chat() {
         let presets = default_presets();
-        let gemini = presets.iter().find(|p| p.kind == ProviderKind::Gemini).unwrap();
+        let gemini = presets
+            .iter()
+            .find(|p| p.kind == ProviderKind::Gemini)
+            .unwrap();
         assert!(gemini.recommended);
         assert!(gemini.supports_live_chat);
     }
@@ -154,6 +158,10 @@ mod tests {
         assert!(presets.iter().any(|p| p.kind == ProviderKind::OpenAi));
         assert!(presets.iter().any(|p| p.kind == ProviderKind::DeepSeek));
         assert!(presets.iter().any(|p| p.kind == ProviderKind::Qwen));
-        assert!(presets.iter().any(|p| p.kind == ProviderKind::Ollama && !p.requires_key));
+        assert!(
+            presets
+                .iter()
+                .any(|p| p.kind == ProviderKind::Ollama && !p.requires_key)
+        );
     }
 }

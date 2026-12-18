@@ -23,7 +23,11 @@ impl WinInputInjector {
         if self.safety.is_aborted() {
             return Err("aborted by double-Esc kill switch".into());
         }
-        if self.safety.user_takeover.load(std::sync::atomic::Ordering::SeqCst) {
+        if self
+            .safety
+            .user_takeover
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             return Err("paused due to physical user takeover".into());
         }
         Ok(())
@@ -76,10 +80,13 @@ impl InputInjector for WinInputInjector {
                                 },
                             },
                         ];
-                        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+                        let sent =
+                            unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
                         if sent == 0 {
                             let _ = self.release_all_modifiers().await;
-                            return Err("SendInput failed (target window may be elevated / UIPI)".into());
+                            return Err(
+                                "SendInput failed (target window may be elevated / UIPI)".into()
+                            );
                         }
                         tokio::time::sleep(Duration::from_millis(TYPE_PACING_MS)).await;
                     }
@@ -163,7 +170,9 @@ impl InputInjector for WinInputInjector {
                     Err("SendInput requires Windows".into())
                 }
             }
-            _ => Err(format!("command not yet implemented in WinInputInjector: {cmd:?}")),
+            _ => Err(format!(
+                "command not yet implemented in WinInputInjector: {cmd:?}"
+            )),
         }
     }
 
@@ -171,8 +180,8 @@ impl InputInjector for WinInputInjector {
         #[cfg(windows)]
         {
             use windows::Win32::UI::Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-                VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL,
+                VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
             };
 
             let vks = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
@@ -207,7 +216,9 @@ mod tests {
     #[tokio::test]
     async fn aborted_injector_refuses_execution() {
         let state = SafetyHookState::new();
-        state.aborted.store(true, std::sync::atomic::Ordering::SeqCst);
+        state
+            .aborted
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let injector = WinInputInjector::new(state);
         let err = injector
             .execute(&ActionCommand::Click { x: 100, y: 100 })

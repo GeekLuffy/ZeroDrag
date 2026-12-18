@@ -67,17 +67,17 @@ fn main() -> ExitCode {
 #[cfg(windows)]
 mod platform {
     use core::ffi::c_void;
-    use windows::core::{PCWSTR, w};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         ES_AUTOHSCROLL, ES_PASSWORD, GetMessageW, HMENU, IDC_ARROW, KillTimer, LoadCursorW, MSG,
-        PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_CREATE, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD,
-        WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+        PostQuitMessage, RegisterClassW, SetTimer, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+        WM_CREATE, WM_DESTROY, WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
+        WS_TABSTOP, WS_VISIBLE,
     };
+    use windows::core::{PCWSTR, w};
 
     const TIMER_AUTO_CLOSE: usize = 1;
     const ID_NAME_EDIT: isize = 1001;
@@ -86,12 +86,12 @@ mod platform {
 
     pub fn run_window(timeout_ms: Option<u32>) -> Result<(), String> {
         unsafe {
-            let instance = GetModuleHandleW(None)
-                .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+            let instance =
+                GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
             let class_name = w!("ZeroDragTestFixtureWindow");
 
-            let cursor = LoadCursorW(None, IDC_ARROW)
-                .map_err(|e| format!("LoadCursorW failed: {e}"))?;
+            let cursor =
+                LoadCursorW(None, IDC_ARROW).map_err(|e| format!("LoadCursorW failed: {e}"))?;
 
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
@@ -140,6 +140,7 @@ mod platform {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_child(
         parent: HWND,
         class_name: PCWSTR,
@@ -251,8 +252,12 @@ mod tests {
 
     #[test]
     fn parses_check_and_timeout_flags() {
-        let cfg = parse_args(["--check".to_string(), "--timeout-ms".to_string(), "250".to_string()])
-            .expect("valid flags");
+        let cfg = parse_args([
+            "--check".to_string(),
+            "--timeout-ms".to_string(),
+            "250".to_string(),
+        ])
+        .expect("valid flags");
         assert_eq!(
             cfg,
             FixtureConfig {

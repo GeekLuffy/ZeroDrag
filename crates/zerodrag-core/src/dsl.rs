@@ -65,7 +65,10 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         }),
         "press" => {
             if rest.is_empty() {
-                return Err(DslError::InvalidArgs("press".into(), "missing key combo".into()));
+                return Err(DslError::InvalidArgs(
+                    "press".into(),
+                    "missing key combo".into(),
+                ));
             }
             Ok(ActionCommand::Press {
                 combo: rest.to_string(),
@@ -73,7 +76,10 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         }
         "invoke" => {
             if rest.is_empty() {
-                return Err(DslError::InvalidArgs("invoke".into(), "missing element name".into()));
+                return Err(DslError::InvalidArgs(
+                    "invoke".into(),
+                    "missing element name".into(),
+                ));
             }
             Ok(ActionCommand::InvokeElement {
                 name: unquote(rest),
@@ -81,7 +87,10 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         }
         "focus" => {
             if rest.is_empty() {
-                return Err(DslError::InvalidArgs("focus".into(), "missing window title".into()));
+                return Err(DslError::InvalidArgs(
+                    "focus".into(),
+                    "missing window title".into(),
+                ));
             }
             Ok(ActionCommand::FocusWindow {
                 title: unquote(rest),

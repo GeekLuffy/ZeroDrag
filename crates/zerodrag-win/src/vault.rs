@@ -30,7 +30,10 @@ pub fn write_secret(provider_id: &str, profile_id: &str, secret: &str) -> Result
 
         let target = target_name(provider_id, profile_id);
         let mut target_wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut user_wide: Vec<u16> = profile_id.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut user_wide: Vec<u16> = profile_id
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let mut blob = secret.as_bytes().to_vec();
 
         let cred = CREDENTIALW {
@@ -59,7 +62,9 @@ pub fn write_secret(provider_id: &str, profile_id: &str, secret: &str) -> Result
     #[cfg(not(windows))]
     {
         let _ = (provider_id, profile_id);
-        Err(VaultError::Os("Windows Credential Manager requires Windows".into()))
+        Err(VaultError::Os(
+            "Windows Credential Manager requires Windows".into(),
+        ))
     }
 }
 
@@ -87,7 +92,12 @@ pub fn read_secret(provider_id: &str, profile_id: &str) -> Result<String, VaultE
         let mut raw_ptr: *mut CREDENTIALW = std::ptr::null_mut();
 
         unsafe {
-            if let Err(err) = CredReadW(PCWSTR(target_wide.as_ptr()), CRED_TYPE_GENERIC, None, &mut raw_ptr) {
+            if let Err(err) = CredReadW(
+                PCWSTR(target_wide.as_ptr()),
+                CRED_TYPE_GENERIC,
+                None,
+                &mut raw_ptr,
+            ) {
                 if err.code() == ERROR_NOT_FOUND.to_hresult() {
                     return Err(VaultError::NotFound(target));
                 }
@@ -110,7 +120,9 @@ pub fn read_secret(provider_id: &str, profile_id: &str) -> Result<String, VaultE
     #[cfg(not(windows))]
     {
         let _ = (provider_id, profile_id);
-        Err(VaultError::Os("Windows Credential Manager requires Windows".into()))
+        Err(VaultError::Os(
+            "Windows Credential Manager requires Windows".into(),
+        ))
     }
 }
 
@@ -138,7 +150,9 @@ pub fn delete_secret(provider_id: &str, profile_id: &str) -> Result<(), VaultErr
     #[cfg(not(windows))]
     {
         let _ = (provider_id, profile_id);
-        Err(VaultError::Os("Windows Credential Manager requires Windows".into()))
+        Err(VaultError::Os(
+            "Windows Credential Manager requires Windows".into(),
+        ))
     }
 }
 
@@ -157,7 +171,10 @@ mod tests {
     #[test]
     fn rejects_oversized_secret() {
         let big = "x".repeat(2561);
-        assert!(matches!(write_secret("openai", "test", &big), Err(VaultError::TooLarge)));
+        assert!(matches!(
+            write_secret("openai", "test", &big),
+            Err(VaultError::TooLarge)
+        ));
     }
 
     #[cfg(windows)]
@@ -169,6 +186,9 @@ mod tests {
         let read_back = read_secret("test", profile).expect("read credential");
         assert_eq!(read_back, "sk-test-12345");
         delete_secret("test", profile).expect("delete credential");
-        assert!(matches!(read_secret("test", profile), Err(VaultError::NotFound(_))));
+        assert!(matches!(
+            read_secret("test", profile),
+            Err(VaultError::NotFound(_))
+        ));
     }
 }

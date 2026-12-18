@@ -4,7 +4,9 @@ pub mod backdrop;
 pub mod dashboard;
 pub mod overlay;
 
-pub use backdrop::{BackdropError, BackdropKind, ColorRgba, CornerPreference, ThemeMode, ThemeTokens};
+pub use backdrop::{
+    BackdropError, BackdropKind, ColorRgba, CornerPreference, ThemeMode, ThemeTokens,
+};
 pub use gpui;
 pub use overlay::{HitTestRegion, HitTestResult, OverlayError, OverlayHighlight, ScreenRect};
 

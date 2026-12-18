@@ -190,15 +190,15 @@ mod win32 {
     use super::{BackdropError, BackdropKind, CornerPreference, ThemeMode, ThemeTokens};
     use std::mem::size_of;
     use windows::Win32::Foundation::HWND;
-    use windows_core::BOOL;
     use windows::Win32::Graphics::Dwm::{
         DWM_SYSTEMBACKDROP_TYPE, DWM_WINDOW_CORNER_PREFERENCE, DWMSBT_MAINWINDOW, DWMSBT_NONE,
         DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
         DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DEFAULT,
-        DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DwmExtendFrameIntoClientArea,
-        DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+        DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMWCP_ROUNDSMALL, DWMWINDOWATTRIBUTE,
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
     };
     use windows::Win32::UI::Controls::MARGINS;
+    use windows_core::BOOL;
 
     fn set_dwm_attribute<T>(
         hwnd: HWND,
@@ -282,10 +282,7 @@ mod win32 {
     }
 
     /// Applies the full Windows 11 glass window style from a `ThemeTokens` configuration.
-    pub fn apply_glass_window_style(
-        hwnd: HWND,
-        tokens: &ThemeTokens,
-    ) -> Result<(), BackdropError> {
+    pub fn apply_glass_window_style(hwnd: HWND, tokens: &ThemeTokens) -> Result<(), BackdropError> {
         apply_dark_mode(hwnd, tokens.mode == ThemeMode::Dark)?;
         apply_corner_preference(hwnd, tokens.corner_preference)?;
         extend_frame_into_client(hwnd)?;

@@ -165,17 +165,17 @@ mod win32 {
     use crate::backdrop::{ColorRgba, ThemeTokens};
     use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT};
     use windows::Win32::Graphics::Direct2D::Common::{
-        D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+        D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
     };
     use windows::Win32::Graphics::Direct2D::{
-        D2D1CreateFactory, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
-        D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
+        D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+        D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ROUNDED_RECT,
+        D2D1CreateFactory, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
         ID2D1SolidColorBrush,
     };
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, ID3D11Device,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
     };
     use windows::Win32::Graphics::DirectComposition::{
         DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
@@ -184,9 +184,9 @@ mod win32 {
         DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
     };
     use windows::Win32::Graphics::Dxgi::{
-        IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT,
-        DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+        DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter,
+        IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
     };
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -265,9 +265,10 @@ mod win32 {
             .map_err(map_err("D3D11CreateDevice"))?;
             let d3d_device = d3d_device.expect("D3D11CreateDevice succeeded with None device");
 
-            let dxgi_device: IDXGIDevice = d3d_device.cast().map_err(map_err("cast IDXGIDevice"))?;
-            let dxgi_adapter: IDXGIAdapter = unsafe { dxgi_device.GetAdapter() }
-                .map_err(map_err("IDXGIDevice::GetAdapter"))?;
+            let dxgi_device: IDXGIDevice =
+                d3d_device.cast().map_err(map_err("cast IDXGIDevice"))?;
+            let dxgi_adapter: IDXGIAdapter =
+                unsafe { dxgi_device.GetAdapter() }.map_err(map_err("IDXGIDevice::GetAdapter"))?;
             let dxgi_factory: IDXGIFactory2 =
                 unsafe { dxgi_adapter.GetParent() }.map_err(map_err("IDXGIAdapter::GetParent"))?;
 
@@ -346,8 +347,8 @@ mod win32 {
             d2d_context: &ID2D1DeviceContext,
             swap_chain: &IDXGISwapChain1,
         ) -> Result<ID2D1Bitmap1, OverlayError> {
-            let surface: IDXGISurface =
-                unsafe { swap_chain.GetBuffer(0) }.map_err(map_err("IDXGISwapChain1::GetBuffer"))?;
+            let surface: IDXGISurface = unsafe { swap_chain.GetBuffer(0) }
+                .map_err(map_err("IDXGISwapChain1::GetBuffer"))?;
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -484,7 +485,8 @@ mod win32 {
             unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)) }
                 .ok()
                 .map_err(map_err("IDXGISwapChain1::Present"))?;
-            unsafe { self.dcomp_device.Commit() }.map_err(map_err("IDCompositionDevice::Commit"))?;
+            unsafe { self.dcomp_device.Commit() }
+                .map_err(map_err("IDCompositionDevice::Commit"))?;
 
             Ok(())
         }

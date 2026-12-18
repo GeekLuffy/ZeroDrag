@@ -101,10 +101,7 @@ impl NoiseGateVad {
         let frame_ms = ((samples.len() as u64 * 1000) / sample_rate).max(1) as u32;
 
         let rms = compute_rms_i16(samples);
-        let adaptive_threshold = self
-            .config
-            .vad_rms_threshold
-            .max(self.noise_floor * 2.5);
+        let adaptive_threshold = self.config.vad_rms_threshold.max(self.noise_floor * 2.5);
         let is_speech = rms >= adaptive_threshold;
 
         if !is_speech && !self.in_speech {
@@ -388,8 +385,7 @@ mod windows_impl {
 
     const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
     const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
-    const KSDATAFORMAT_SUBTYPE_PCM: GUID =
-        GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
     const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
         GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
@@ -529,8 +525,7 @@ mod windows_impl {
                                 std::slice::from_raw_parts(data_ptr as *const i16, frames * ch)
                             };
                             for frame in slice.chunks_exact(ch) {
-                                let sum: f32 =
-                                    frame.iter().map(|&s| f32::from(s) / 32768.0).sum();
+                                let sum: f32 = frame.iter().map(|&s| f32::from(s) / 32768.0).sum();
                                 out.push(sum / ch as f32);
                             }
                         }
@@ -573,7 +568,9 @@ mod windows_impl {
         }
     }
 
-    unsafe fn parse_mix_format(fmt_ptr: *const WAVEFORMATEX) -> Result<(u32, u16, SampleFormat), String> {
+    unsafe fn parse_mix_format(
+        fmt_ptr: *const WAVEFORMATEX,
+    ) -> Result<(u32, u16, SampleFormat), String> {
         if fmt_ptr.is_null() {
             return Err("WASAPI GetMixFormat returned null".to_string());
         }
@@ -602,9 +599,7 @@ mod windows_impl {
                 ));
             }
         } else {
-            return Err(format!(
-                "unsupported WASAPI format: tag={tag}, bits={bits}"
-            ));
+            return Err(format!("unsupported WASAPI format: tag={tag}, bits={bits}"));
         };
 
         Ok((fmt.nSamplesPerSec, fmt.nChannels, sample_format))

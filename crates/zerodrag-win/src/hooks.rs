@@ -71,7 +71,7 @@ mod win_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-        LLMHF_INJECTED, MSLLHOOKSTRUCT, MSG, PostThreadMessageW, SetWindowsHookExW,
+        LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
         TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
         WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
     };
@@ -81,18 +81,16 @@ mod win_impl {
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            let injected = (kb.flags.0 & LLKHF_INJECTED.0) != 0
-                || kb.dwExtraInfo == ZERODRAG_EXTRA_INFO;
+            let injected =
+                (kb.flags.0 & LLKHF_INJECTED.0) != 0 || kb.dwExtraInfo == ZERODRAG_EXTRA_INFO;
 
-            if !injected {
-                if let Some(state) = HOOK_STATE.get() {
-                    let msg = wparam.0 as u32;
-                    if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                        if kb.vkCode == VK_ESCAPE.0 as u32 {
-                            state.record_physical_esc(now_epoch_ms());
-                        } else {
-                            state.record_physical_input();
-                        }
+            if !injected && let Some(state) = HOOK_STATE.get() {
+                let msg = wparam.0 as u32;
+                if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                    if kb.vkCode == VK_ESCAPE.0 as u32 {
+                        state.record_physical_esc(now_epoch_ms());
+                    } else {
+                        state.record_physical_input();
                     }
                 }
             }
@@ -103,15 +101,15 @@ mod win_impl {
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
             let ms = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            let injected = (ms.flags & LLMHF_INJECTED) != 0
-                || ms.dwExtraInfo == ZERODRAG_EXTRA_INFO;
+            let injected =
+                (ms.flags & LLMHF_INJECTED) != 0 || ms.dwExtraInfo == ZERODRAG_EXTRA_INFO;
 
             if !injected {
                 let msg = wparam.0 as u32;
-                if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN) {
-                    if let Some(state) = HOOK_STATE.get() {
-                        state.record_physical_input();
-                    }
+                if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN)
+                    && let Some(state) = HOOK_STATE.get()
+                {
+                    state.record_physical_input();
                 }
             }
         }
@@ -132,13 +130,14 @@ mod win_impl {
                 .name("zerodrag-ll-hooks".into())
                 .spawn(move || unsafe {
                     let tid = GetCurrentThreadId();
-                    let kb_hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0) {
-                        Ok(h) => h,
-                        Err(e) => {
-                            let _ = tx.send(Err(e.to_string()));
-                            return;
-                        }
-                    };
+                    let kb_hook =
+                        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0) {
+                            Ok(h) => h,
+                            Err(e) => {
+                                let _ = tx.send(Err(e.to_string()));
+                                return;
+                            }
+                        };
                     let ms_hook = match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) {
                         Ok(h) => h,
                         Err(e) => {
