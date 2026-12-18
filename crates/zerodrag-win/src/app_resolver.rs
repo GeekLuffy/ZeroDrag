@@ -47,6 +47,8 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
     let appdata = std::env::var("APPDATA").unwrap_or_default();
     let localappdata = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let programfiles = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let programfiles_x86 =
+        std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
 
     match lower {
         "calculator" | "calc" | "calc.exe" => Some(vec!["calc.exe".into()]),
@@ -54,6 +56,14 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
         "paint" | "mspaint" | "mspaint.exe" => Some(vec!["mspaint.exe".into()]),
         "terminal" | "windows terminal" | "wt" | "wt.exe" => Some(vec!["wt.exe".into()]),
         "explorer" | "file explorer" | "explorer.exe" => Some(vec!["explorer.exe".into()]),
+        "settings" | "windows settings" => Some(vec!["ms-settings:".into()]),
+        "task manager" | "taskmgr" | "taskmgr.exe" => Some(vec!["taskmgr.exe".into()]),
+        "snipping tool" | "snip" | "snippingtool" => Some(vec!["snippingtool.exe".into()]),
+        "steam" | "steam.exe" => Some(vec![
+            format!(r"{programfiles_x86}\Steam\steam.exe"),
+            format!(r"{programfiles}\Steam\steam.exe"),
+            "steam://".into(),
+        ]),
         "spotify" | "spotify.exe" => Some(vec![
             format!(r"{appdata}\Spotify\Spotify.exe"),
             "spotify:".into(),
@@ -66,11 +76,20 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
             format!(r"{localappdata}\Discord\Update.exe"),
             "discord:".into(),
         ]),
+        "whatsapp" | "whatsapp.exe" => Some(vec!["whatsapp:".into()]),
         "chrome" | "google chrome" | "chrome.exe" => Some(vec![
             "chrome.exe".into(),
             format!(r"{programfiles}\Google\Chrome\Application\chrome.exe"),
         ]),
         "edge" | "microsoft edge" | "msedge" | "msedge.exe" => Some(vec!["msedge.exe".into()]),
+        "firefox" | "mozilla firefox" | "firefox.exe" => Some(vec![
+            "firefox.exe".into(),
+            format!(r"{programfiles}\Mozilla Firefox\firefox.exe"),
+        ]),
+        "brave" | "brave.exe" => Some(vec![
+            "brave.exe".into(),
+            format!(r"{programfiles}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        ]),
         "code" | "vscode" | "vs code" | "visual studio code" => Some(vec![
             format!(r"{localappdata}\Programs\Microsoft VS Code\Code.exe"),
             "code".into(),
@@ -133,5 +152,11 @@ mod tests {
 
         let spotify = known_app_candidates("spotify").unwrap();
         assert!(spotify.iter().any(|c| c == "spotify:"));
+
+        let steam = known_app_candidates("steam").unwrap();
+        assert!(steam.iter().any(|c| c == "steam://"));
+
+        let settings = known_app_candidates("settings").unwrap();
+        assert!(settings.iter().any(|c| c == "ms-settings:"));
     }
 }

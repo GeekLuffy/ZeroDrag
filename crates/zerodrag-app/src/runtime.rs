@@ -239,7 +239,7 @@ pub fn spawn_runtime_workers(
                         }
                         match agent.run_step(&goal).await {
                             Ok(true) => {
-                                tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+                                tokio::time::sleep(std::time::Duration::from_millis(180)).await;
                             }
                             Ok(false) => break,
                             Err(err) => {

@@ -35,8 +35,8 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
 
 Rules:
 - Never repeat the exact same action twice in a row. Check <recent_steps> first.
-- To open an app (Calculator, Telegram, Spotify, Notepad, Chrome, Terminal), use launch \"AppName\".
-- For Calculator math (e.g. 2 + 2): once Calculator is open/focused, you can type \"2+2=\" or click #ID buttons, then verify the result on screen and emit done \"...\".
+- To open an app (Calculator, Steam, Spotify, Telegram, Discord, Notepad, Chrome, Edge, Terminal, Settings, Task Manager), use launch \"AppName\". Never maximize apps unless the user asks.
+- For Calculator math (e.g. 2 + 2): once Calculator is open/focused, immediately emit type \"2+2=\" (faster than clicking digit buttons one by one), then verify the result on screen and emit done \"...\".
 - To open YouTube and search/play a video (e.g. Ed Sheeran Shape of You): use open_url \"https://www.youtube.com/results?search_query=Ed+Sheeran+Shape+of+You\", wait 2000 if still loading, then click #ID on the matching video [Link] in <foreground_elements> (never click the top search bar or filter chips). Verify the video page opened before emitting done \"...\".
 - For Spotify: use launch \"Spotify\", then click #ID or press \"ctrl+l\" and type the song name + {ENTER}, or press \"space\" to play/pause.
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
@@ -94,7 +94,7 @@ pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, St
             role: Some("user".to_string()),
             parts: vec![
                 Part::Text {
-                    text: "Transcribe this spoken Windows desktop command into plain text. Return only the spoken words, or empty string if only noise.".to_string(),
+                    text: "Transcribe this English spoken Windows desktop command into plain English text (Latin alphabet only). Return only the spoken words, or an empty string if only noise or silence.".to_string(),
                 },
                 Part::InlineData {
                     inline_data: InlineData {
