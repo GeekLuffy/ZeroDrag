@@ -17,13 +17,27 @@
   const syncScroll = () => {
     const y = window.scrollY;
     nav?.classList.toggle("scrolled", y > 8);
-    if (progressBar) {
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      progressBar.style.width = max > 0 ? `${Math.min(100, (y / max) * 100)}%` : "0%";
-    }
   };
   syncScroll();
   window.addEventListener("scroll", syncScroll, { passive: true });
+
+  // Active nav pill scroll-spy
+  const navAnchors = Array.from(document.querySelectorAll('.nav-links a[href^="#"]'));
+  const spyTargets = navAnchors
+    .map((a) => ({ a, el: document.querySelector(a.getAttribute("href")) }))
+    .filter((x) => x.el);
+  if (spyTargets.length) {
+    const updateSpy = () => {
+      const y = window.scrollY + 180;
+      let current = null;
+      for (const t of spyTargets) {
+        if (t.el.offsetTop <= y) current = t;
+      }
+      navAnchors.forEach((a) => a.classList.toggle("active", Boolean(current && current.a === a)));
+    };
+    updateSpy();
+    window.addEventListener("scroll", updateSpy, { passive: true });
+  }
 
   // Scroll-reveal via IntersectionObserver
   const reveals = document.querySelectorAll(".reveal");
@@ -246,6 +260,13 @@
   });
   sysFrame?.addEventListener("pointerenter", () => clearInterval(sysTimer));
   sysFrame?.addEventListener("pointerleave", startSysCycle);
+  window.zdSetSysStage = (idx) => {
+    const safeIdx = Math.max(0, Math.min(sysStages.length - 1, idx));
+    if (safeIdx !== sysIdx) {
+      clearInterval(sysTimer);
+      renderSysStage(safeIdx);
+    }
+  };
   renderSysStage(0);
   startSysCycle();
 
@@ -297,19 +318,31 @@
     }
   });
 
-  // Multi-step animated Hero desktop demos (Spotify, YouTube, Settings, Calculator)
-  const hdScene = document.getElementById("hdScene");
-  const hdCursor = document.getElementById("hdCursor");
-  const hdTimeline = document.getElementById("hdTimeline");
-  const hdLiveStatus = document.getElementById("hdLiveStatus");
-  const hdTabs = document.querySelectorAll(".hd-tab");
+  // Ultra-real Windows 11 Hero desktop demos (YouTube, Gmail, Spotify, Settings, Calculator)
+  const hdScene = document.getElementById('hdScene');
+  const hdCursor = document.getElementById('hdCursor');
+  const zdTrail = document.getElementById('zdTrail');
+  const hdTimeline = document.getElementById('hdTimeline');
+  const hdLiveStatus = document.getElementById('hdLiveStatus');
+  const hdElapsed = document.getElementById('hdElapsed');
+  const hdTabs = document.querySelectorAll('.hd-tab');
+  const heroShell = document.getElementById('heroAppWindow');
+  const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
   let hdIdx = 0;
   let hdTimer = null;
+  let clockTimer = null;
+  let startSec = 0;
   let stepTimers = [];
+  let cursorPos = { x: 24, y: 72 };
+  let isPaused = false;
+
+  const winCtrls = '<span class="w11-win-ctrls"><span class="w11-wc">&minus;</span><span class="w11-wc">&#9633;</span><span class="w11-wc close">&times;</span></span>';
 
   function clearStepTimers() {
     stepTimers.forEach((id) => clearTimeout(id));
     stepTimers = [];
+    clearInterval(clockTimer);
   }
 
   function later(fn, ms) {
@@ -317,425 +350,695 @@
     stepTimers.push(id);
   }
 
-  function setStatus(txt) {
+  function setStatus(txt, mode = 'working') {
     if (hdLiveStatus) hdLiveStatus.textContent = txt;
+    if (listenBtn) listenBtn.dataset.state = mode;
+    if (listenLabel && !listenBtn?.classList.contains('listening')) {
+      listenLabel.textContent = mode === 'done' ? 'Done' : mode === 'listen' ? 'Listening' : 'Working';
+    }
   }
 
-  function moveCursor(left, top, clickAfterMs = 0, onClick = null) {
-    if (!hdCursor || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  function startClock() {
+    startSec = 0;
+    if (hdElapsed) hdElapsed.textContent = '0:00';
+    clearInterval(clockTimer);
+    clockTimer = setInterval(() => {
+      startSec += 1;
+      if (hdElapsed) hdElapsed.textContent = '0:' + String(startSec).padStart(2, '0');
+    }, 1000);
+  }
+
+  function clearTrail() {
+    if (zdTrail) zdTrail.innerHTML = '';
+  }
+
+  function drawTrail(fromPct, toPct) {
+    if (!zdTrail || reduceMotion()) return;
+    const w = zdTrail.clientWidth || 640;
+    const h = zdTrail.clientHeight || 440;
+    const x0 = (fromPct.x / 100) * w;
+    const y0 = (fromPct.y / 100) * h;
+    const x2 = (toPct.x / 100) * w;
+    const y2 = (toPct.y / 100) * h;
+    const dx = x2 - x0;
+    const dy = y2 - y0;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 18) return;
+    const cx = (x0 + x2) / 2 - dy * 0.16;
+    const cy = (y0 + y2) / 2 + dx * 0.12;
+    const count = Math.min(13, Math.max(5, Math.round(dist / 26)));
+
+    clearTrail();
+    const NS = 'http://www.w3.org/2000/svg';
+    const circles = [];
+    for (let i = 1; i < count; i++) {
+      const t = i / count;
+      const mt = 1 - t;
+      const px = mt * mt * x0 + 2 * mt * t * cx + t * t * x2;
+      const py = mt * mt * y0 + 2 * mt * t * cy + t * t * y2;
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', px.toFixed(1));
+      c.setAttribute('cy', py.toFixed(1));
+      c.setAttribute('r', (1.4 + t * 1.9).toFixed(2));
+      c.setAttribute('fill', '#f06436');
+      c.style.opacity = '0';
+      c.style.transition = 'opacity 0.24s ease';
+      zdTrail.appendChild(c);
+      circles.push(c);
+      later(() => { c.style.opacity = (0.28 + t * 0.62).toFixed(2); }, i * 42);
+    }
+    later(() => {
+      circles.forEach((c, idx) => {
+        later(() => { c.style.opacity = '0'; }, idx * 24);
+      });
+    }, 640);
+  }
+
+  function moveCursor(leftPct, topPct, clickAfterMs = 0, onClick = null) {
+    const next = { x: parseFloat(leftPct), y: parseFloat(topPct) };
+    if (!hdCursor || reduceMotion()) {
+      cursorPos = next;
       if (onClick) onClick();
       return;
     }
-    hdCursor.classList.remove("clicked", "pressing");
-    hdCursor.style.left = left;
-    hdCursor.style.top = top;
+    drawTrail(cursorPos, next);
+    cursorPos = next;
+    hdCursor.classList.remove('clicked', 'pressing');
+    hdCursor.style.left = leftPct;
+    hdCursor.style.top = topPct;
     if (clickAfterMs > 0) {
       later(() => {
-        hdCursor.classList.add("pressing");
+        hdCursor.classList.add('pressing');
         later(() => {
-          hdCursor.classList.remove("pressing");
-          hdCursor.classList.add("clicked");
+          hdCursor.classList.remove('pressing');
+          hdCursor.classList.add('clicked');
           if (onClick) onClick();
-        }, 120);
+        }, 115);
       }, clickAfterMs);
     }
+  }
+
+  function streamVoice(phrase) {
+    if (!islandEl || listenBtn?.classList.contains('listening')) return;
+    if (reduceMotion()) {
+      islandEl.textContent = phrase;
+      return;
+    }
+    const words = phrase.split(' ');
+    islandEl.textContent = '';
+    words.forEach((w, i) => {
+      later(() => {
+        if (!listenBtn?.classList.contains('listening')) {
+          islandEl.textContent = words.slice(0, i + 1).join(' ');
+        }
+      }, i * 95);
+    });
   }
 
   function typeInto(elId, text, stepMs, done) {
     const el = document.getElementById(elId);
     if (!el) return;
-    el.classList.remove("sim-search-ph");
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    el.classList.remove('ph', 'sim-search-ph');
+    if (reduceMotion()) {
       el.textContent = text;
       if (done) done();
       return;
     }
-    el.textContent = "";
+    el.innerHTML = '<span class="zd-caret"></span>';
     for (let i = 1; i <= text.length; i++) {
       later(() => {
-        el.textContent = text.slice(0, i);
-        if (i === text.length && done) done();
+        const cur = document.getElementById(elId);
+        if (!cur) return;
+        cur.innerHTML = text.slice(0, i).replace(/</g, '&lt;') + '<span class="zd-caret"></span>';
+        if (i === text.length) {
+          later(() => {
+            const doneEl = document.getElementById(elId);
+            if (doneEl) doneEl.textContent = text;
+          }, 220);
+          if (done) done();
+        }
       }, i * stepMs);
     }
   }
 
-  function markStep(idx) {
+  function setStepState(activeIdx) {
     if (!hdTimeline) return;
-    hdTimeline.querySelectorAll(".hd-step").forEach((li, i) => {
-      li.classList.toggle("done", i <= idx);
-      li.classList.toggle("pending", i > idx);
-      const ic = li.querySelector("i");
-      if (ic) ic.innerHTML = i <= idx ? "&#10003;" : String(i + 1);
+    hdTimeline.querySelectorAll('.hd-step').forEach((li, i) => {
+      const done = i < activeIdx;
+      const now = i === activeIdx;
+      li.classList.toggle('done', done);
+      li.classList.toggle('now', now);
+      li.classList.toggle('pending', i > activeIdx);
+      const ic = li.querySelector('i');
+      if (ic) ic.innerHTML = done ? '&#10003;' : '';
+      const tm = li.querySelector('span:last-child');
+      if (tm) tm.textContent = done ? tm.dataset.done : '';
     });
   }
 
+  function finishAllSteps() {
+    if (!hdTimeline) return;
+    hdTimeline.querySelectorAll('.hd-step').forEach((li) => {
+      li.classList.add('done');
+      li.classList.remove('now', 'pending');
+      const ic = li.querySelector('i');
+      if (ic) ic.innerHTML = '&#10003;';
+      const tm = li.querySelector('span:last-child');
+      if (tm) tm.textContent = tm.dataset.done;
+    });
+    const stopBtn = document.querySelector('.dp-now-head .ui-stop-btn');
+    if (stopBtn) {
+      stopBtn.classList.add('is-done');
+      stopBtn.innerHTML = '&#8635; Replay';
+      stopBtn.onclick = () => renderHeroScenario(hdIdx);
+    }
+    clearInterval(clockTimer);
+  }
+
+  function pulseLoadBar(id) {
+    const bar = document.getElementById(id);
+    if (!bar) return;
+    bar.classList.remove('go');
+    void bar.offsetWidth;
+    bar.classList.add('go');
+    later(() => { bar.style.opacity = '0'; }, 620);
+    later(() => { bar.classList.remove('go'); bar.style.opacity = ''; }, 900);
+  }
+
   const heroScenarios = [
+    /* 0. YOUTUBE — Authentic White Chrome + Real 16:9 Thumbnails + Home -> Results -> Watch */
     {
-      island: '"Open Spotify and play Starboy"',
+      island: '\u201cFind lofi beats to study on YouTube\u201d',
+      duration: 8400,
       steps: [
-        { text: "Opened Spotify Desktop", time: "0.4 s" },
-        { text: 'Typed "Starboy" in search', time: "0.8 s" },
-        { text: "Clicked Play (verified artist)", time: "Done" },
+        { text: 'Opened youtube.com', time: '0.3 s' },
+        { text: 'Typed \u201clofi beats\u201d', time: '0.9 s' },
+        { text: 'Filtered search results', time: '0.6 s' },
+        { text: 'Started top video', time: 'Done' },
       ],
       html: `
-        <div class="real-win rw-spotify">
-          <div class="rw-chrome">
-            <span class="rw-brand"><img src="./assets/apps/spotify.svg" alt="Spotify" />Spotify</span>
-            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+        <div class="real-win rw-yt-real">
+          <div class="w11-br-tabs">
+            <span class="w11-br-tab on"><img src="./assets/apps/youtube.svg" alt="" />YouTube<span class="w11-br-tab-x">&times;</span></span>
+            <span class="w11-br-tab"><img src="./assets/apps/gmail.svg" alt="" />Inbox (3) &mdash; Gmail</span>
+            <span class="w11-br-new">+</span>
+            ${winCtrls}
           </div>
-          <div class="sp-3col">
-            <div class="sp-side">
-              <div class="sp-nav sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>Home</div>
-              <div class="sp-nav on sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>Search</div>
-              <div class="sp-nav sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M9 19V5M14 19l5-13"/></svg>Library</div>
-              <div class="sp-nav sp-nav-ico"><span class="sp-liked-dot"></span>Liked Songs</div>
-            </div>
-            <div class="sp-main">
-              <div class="sp-search" id="spSearch">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-                <span class="sim-search-ph" id="spText">What do you want to play?</span>
+          <div class="w11-br-omni">
+            <span class="w11-br-nav"><span>&larr;</span><span>&rarr;</span><span>&#8635;</span></span>
+            <span class="w11-br-url" id="ytOmni">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <span id="ytUrlTxt">youtube.com</span>
+            </span>
+            <span class="w11-br-avatar">Z</span>
+            <div class="w11-br-loadbar" id="ytLoad"></div>
+          </div>
+          <div class="ytr-body">
+            <div class="ytr-topbar">
+              <span class="ytr-brand"><img src="./assets/apps/youtube.svg" alt="" />YouTube</span>
+              <div class="ytr-search-wrap">
+                <div class="ytr-searchbox" id="ytSearchBox">
+                  <span class="ytr-search-in ph" id="ytText">Search</span>
+                  <span class="ytr-search-btn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span>
+                </div>
+                <span class="ytr-mic-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zm5-3a1 1 0 1 0-2 0 3 3 0 0 1-6 0 1 1 0 1 0-2 0 5 5 0 0 0 4 4.9V19H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-3.1A5 5 0 0 0 17 11z"/></svg></span>
               </div>
-              <div class="sp-label">Top result</div>
-              <div class="sp-row" id="spRes">
-                <div class="sp-cover">S</div>
-                <div class="sp-info">
-                  <strong>Starboy</strong>
+              <div class="ytr-actions">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              </div>
+            </div>
+            <div class="ytr-chips">
+              <span class="ytr-chip on">All</span>
+              <span class="ytr-chip">Music</span>
+              <span class="ytr-chip">Lo-fi</span>
+              <span class="ytr-chip">Live</span>
+              <span class="ytr-chip">Coding</span>
+              <span class="ytr-chip">Jazz</span>
+            </div>
+
+            <div class="ytr-view active" id="ytViewHome">
+              <div class="ytr-home-grid">
+                <div class="ytr-hcard">
+                  <div class="ytr-thumb"><img src="./assets/demos/yt-lofi.jpg" alt="" /><span class="ytr-dur live">LIVE</span></div>
+                  <div class="ytr-hmeta"><span class="ytr-chav g1">L</span><div><strong>lofi hip hop radio &mdash; beats to study to</strong><span>Lofi Girl &middot; 28K watching</span></div></div>
+                </div>
+                <div class="ytr-hcard">
+                  <div class="ytr-thumb"><img src="./assets/demos/yt-code.jpg" alt="" /><span class="ytr-dur">1:42:10</span></div>
+                  <div class="ytr-hmeta"><span class="ytr-chav g2">S</span><div><strong>Chill Beats to Code To &mdash; Deep Focus</strong><span>Study Beats &middot; 412K views</span></div></div>
+                </div>
+                <div class="ytr-hcard">
+                  <div class="ytr-thumb"><img src="./assets/demos/yt-tokyo.jpg" alt="" /><span class="ytr-dur">2:18:04</span></div>
+                  <div class="ytr-hmeta"><span class="ytr-chav g3">C</span><div><strong>Late Night Tokyo Jazz &amp; Rain</strong><span>Cafe Music &middot; 1.2M views</span></div></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ytr-view" id="ytViewRes">
+              <div class="ytr-res-list">
+                <div class="ytr-rrow" id="ytResRow1">
+                  <div class="ytr-thumb"><img src="./assets/demos/yt-lofi.jpg" alt="" /><span class="ytr-dur live">LIVE</span></div>
+                  <div class="ytr-rmeta">
+                    <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
+                    <span class="ytr-rstats">28K watching now &middot; Streaming live</span>
+                    <span class="ytr-rch"><span class="ytr-chav g1">L</span>Lofi Girl</span>
+                    <p class="ytr-rdesc">Warm analog beats, gentle rain ambience, and zero lyrics for deep focus sessions.</p>
+                  </div>
+                </div>
+                <div class="ytr-rrow">
+                  <div class="ytr-thumb"><img src="./assets/demos/yt-code.jpg" alt="" /><span class="ytr-dur">1:42:10</span></div>
+                  <div class="ytr-rmeta">
+                    <strong>Chill Beats to Code To (Minimalist Mix)</strong>
+                    <span class="ytr-rstats">412K views &middot; 2 weeks ago</span>
+                    <span class="ytr-rch"><span class="ytr-chav g2">S</span>Study Beats</span>
+                    <p class="ytr-rdesc">Smooth instrumental hip hop crafted for late-night programming and flow state.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ytr-view" id="ytViewWatch">
+              <div class="ytr-player">
+                <img src="./assets/demos/yt-lofi.jpg" alt="" />
+                <div class="ytr-poverlay">
+                  <div class="ytr-pbar"><i></i></div>
+                  <div class="ytr-pctrl">
+                    <span>&#10074;&#10074;&nbsp;&nbsp;LIVE &middot; 28,412 watching</span>
+                    <span>HD &middot; 1080p</span>
+                  </div>
+                </div>
+              </div>
+              <div class="ytr-pinfo">
+                <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
+                <span class="ytr-sub-pill">Subscribed</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `,
+      run: () => {
+        setStatus('Search YouTube', 'working');
+        setStepState(0);
+        later(() => {
+          setStepState(1);
+          moveCursor('46%', '25%', 680, () => {
+            document.getElementById('ytSearchBox')?.classList.add('focus');
+            document.getElementById('ytOmni')?.classList.add('editing');
+            typeInto('ytText', 'lofi beats', 68, () => {
+              pulseLoadBar('ytLoad');
+              document.getElementById('ytOmni')?.classList.remove('editing');
+              const u = document.getElementById('ytUrlTxt');
+              if (u) u.textContent = 'youtube.com/results?search_query=lofi+beats';
+              document.getElementById('ytViewHome')?.classList.remove('active');
+              document.getElementById('ytViewRes')?.classList.add('active');
+              setStepState(2);
+              later(() => {
+                moveCursor('27%', '54%', 760, () => {
+                  document.getElementById('ytResRow1')?.classList.add('hover');
+                  later(() => {
+                    pulseLoadBar('ytLoad');
+                    const u2 = document.getElementById('ytUrlTxt');
+                    if (u2) u2.textContent = 'youtube.com/watch?v=jfKfPfyJRdk';
+                    document.getElementById('ytViewRes')?.classList.remove('active');
+                    document.getElementById('ytViewWatch')?.classList.add('active');
+                    finishAllSteps();
+                    setStatus('Playing lofi beats', 'done');
+                  }, 320);
+                });
+              }, 420);
+            });
+          });
+        }, 280);
+      },
+    },
+
+    /* 1. GMAIL — Authentic Material You Inbox -> Open Thread -> Live Reply Draft */
+    {
+      island: '\u201cReply to Alex: Tuesday at 2 PM works\u201d',
+      duration: 8400,
+      steps: [
+        { text: 'Opened Gmail inbox', time: '0.3 s' },
+        { text: 'Opened Alex\u2019s message', time: '0.5 s' },
+        { text: 'Drafted reply text', time: '1.1 s' },
+        { text: 'Paused before Send', time: 'Safe' },
+      ],
+      html: `
+        <div class="real-win rw-gm-real">
+          <div class="w11-br-tabs">
+            <span class="w11-br-tab on"><img src="./assets/apps/gmail.svg" alt="" />Inbox (3) &mdash; Gmail<span class="w11-br-tab-x">&times;</span></span>
+            <span class="w11-br-tab"><img src="./assets/apps/youtube.svg" alt="" />YouTube</span>
+            <span class="w11-br-new">+</span>
+            ${winCtrls}
+          </div>
+          <div class="w11-br-omni">
+            <span class="w11-br-nav"><span>&larr;</span><span>&rarr;</span><span>&#8635;</span></span>
+            <span class="w11-br-url">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+              <span id="gmUrlTxt">mail.google.com/mail/u/0/#inbox</span>
+            </span>
+            <span class="w11-br-avatar">Z</span>
+            <div class="w11-br-loadbar" id="gmLoad"></div>
+          </div>
+          <div class="gmr-shell">
+            <aside class="gmr-side">
+              <div class="gmr-compose"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>Compose</div>
+              <div class="gmr-nav on"><span>Inbox</span><b>3</b></div>
+              <div class="gmr-nav"><span>Starred</span></div>
+              <div class="gmr-nav"><span>Sent</span></div>
+              <div class="gmr-nav"><span>Drafts</span><b>1</b></div>
+              <div class="gmr-nav"><span>More</span></div>
+            </aside>
+            <div class="gmr-main">
+              <div class="gmr-search">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                Search mail
+              </div>
+              <div class="gmr-sheet">
+                <div id="gmInboxView">
+                  <div class="gmr-tabs">
+                    <span class="gmr-tab on">Primary</span>
+                    <span class="gmr-tab">Updates</span>
+                    <span class="gmr-tab">Promotions</span>
+                  </div>
+                  <div class="gmr-list">
+                    <div class="gmr-row unread" id="gmRowAlex">
+                      <span class="gmr-chk"></span><span class="gmr-star on">&#9733;</span>
+                      <span>Alex Rivera</span>
+                      <span class="gmr-subj">Demo sync tomorrow &mdash; <em>can we move to 2 PM?</em></span>
+                      <span class="gmr-time">9:32 AM</span>
+                    </div>
+                    <div class="gmr-row unread">
+                      <span class="gmr-chk"></span><span class="gmr-star">&#9734;</span>
+                      <span>GitHub</span>
+                      <span class="gmr-subj">[ZeroDrag] v1.1.0 release CI passed <em>&mdash; all checks green</em></span>
+                      <span class="gmr-time">8:48 AM</span>
+                    </div>
+                    <div class="gmr-row unread">
+                      <span class="gmr-chk"></span><span class="gmr-star">&#9734;</span>
+                      <span>Linear</span>
+                      <span class="gmr-subj">Weekly digest <em>&mdash; 6 issues shipped this cycle</em></span>
+                      <span class="gmr-time">8:10 AM</span>
+                    </div>
+                    <div class="gmr-row">
+                      <span class="gmr-chk"></span><span class="gmr-star on">&#9733;</span>
+                      <span>Maya Patel</span>
+                      <span class="gmr-subj">Updated launch deck <em>&mdash; attached final PDF</em></span>
+                      <span class="gmr-time">Yesterday</span>
+                    </div>
+                    <div class="gmr-row">
+                      <span class="gmr-chk"></span><span class="gmr-star">&#9734;</span>
+                      <span>Cloudflare</span>
+                      <span class="gmr-subj">SSL certificate renewed <em>&mdash; zerodrag.pro</em></span>
+                      <span class="gmr-time">Dec 16</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="gmr-thread" id="gmThreadView" style="display:none">
+                  <div class="gmr-thread-h">Demo sync tomorrow</div>
+                  <div class="gmr-sender">
+                    <span class="gmr-av">AR</span>
+                    <div><strong>Alex Rivera &lt;alex@northwind.example&gt;</strong><span>to me &middot; 9:32 AM</span></div>
+                  </div>
+                  <p class="gmr-msg">Hey! Quick check &mdash; can we move tomorrow&rsquo;s Windows demo sync to 2:00 PM? Let me know if that works for you.</p>
+                  <div class="gmr-reply-box" id="gmReplyBox">
+                    <div class="gmr-reply-text" id="gmReplyTxt"></div>
+                    <div class="gmr-reply-foot">
+                      <span class="gmr-send-btn" id="gmSendBtn">Send</span>
+                      <span class="gmr-safe-note" id="gmSafeNote"></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `,
+      run: () => {
+        setStatus('Reply to Alex', 'working');
+        setStepState(0);
+        later(() => {
+          moveCursor('48%', '46%', 680, () => {
+            document.getElementById('gmRowAlex')?.classList.add('target');
+            setStepState(1);
+            later(() => {
+              pulseLoadBar('gmLoad');
+              const u = document.getElementById('gmUrlTxt');
+              if (u) u.textContent = 'mail.google.com/mail/u/0/#inbox/FMfcgz';
+              const inv = document.getElementById('gmInboxView');
+              const thr = document.getElementById('gmThreadView');
+              if (inv) inv.style.display = 'none';
+              if (thr) thr.style.display = 'flex';
+              setStepState(2);
+              moveCursor('48%', '70%', 520, () => {
+                document.getElementById('gmReplyBox')?.classList.add('focus');
+                typeInto('gmReplyTxt', 'Tuesday at 2 PM works great! I\u2019ll send the updated link shortly.', 42, () => {
+                  setStepState(3);
+                  moveCursor('32%', '81%', 600, () => {
+                    document.getElementById('gmSendBtn')?.classList.add('ready');
+                    const sn = document.getElementById('gmSafeNote');
+                    if (sn) sn.textContent = 'Ready for your review';
+                    finishAllSteps();
+                    setStatus('Ready to send', 'done');
+                  });
+                });
+              });
+            }, 300);
+          });
+        }, 280);
+      },
+    },
+
+    /* 2. SPOTIFY — Authentic #121212 Desktop + Real Album Covers */
+    {
+      island: '\u201cOpen Spotify and play Starboy\u201d',
+      duration: 7200,
+      steps: [
+        { text: 'Opened Spotify Desktop', time: '0.4 s' },
+        { text: 'Typed \u201cStarboy\u201d in search', time: '0.8 s' },
+        { text: 'Matched verified track', time: '0.2 s' },
+        { text: 'Clicked Play', time: 'Done' },
+      ],
+      html: `
+        <div class="real-win rw-sp-real">
+          <div class="spr-chrome">
+            <span class="rw-brand"><img src="./assets/apps/spotify.svg" alt="" width="15" height="15" />Spotify</span>
+            ${winCtrls}
+          </div>
+          <div class="spr-grid">
+            <aside class="spr-side">
+              <div class="spr-nav"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>Home</div>
+              <div class="spr-nav on"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>Search</div>
+              <div class="spr-nav"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M9 19V5M14 19l5-13"/></svg>Library</div>
+              <div class="spr-nav"><span class="sp-liked-dot"></span>Liked Songs</div>
+            </aside>
+            <div class="spr-main">
+              <div class="spr-search" id="spSearch">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                <span class="ph" id="spText">What do you want to play?</span>
+              </div>
+              <div class="spr-sec-lbl">Top result</div>
+              <div class="spr-top" id="spRes">
+                <img class="spr-cover" src="./assets/demos/sp-starboy.jpg" alt="" />
+                <div class="spr-tinfo">
+                  <strong>Starboy <span class="spr-eq" id="spEq"><i></i><i></i><i></i></span></strong>
                   <span id="spSub">The Weeknd, Daft Punk &middot; Song</span>
                 </div>
-                <span class="sp-dur">3:50</span>
-                <div class="sp-playbtn" id="spPlay" aria-label="Play">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <span class="spr-dur">3:50</span>
+                <div class="spr-play" id="spPlay">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                 </div>
               </div>
-              <div class="sp-list" id="spMore">
-                <div class="sp-mini-row">
-                  <div class="sp-m-art a1"></div>
-                  <div class="sp-m-meta"><strong>Blinding Lights</strong><span>The Weeknd &middot; After Hours</span></div>
-                  <span class="sp-dur">3:20</span>
+              <div class="spr-sec-lbl">Songs</div>
+              <div class="spr-songs">
+                <div class="spr-srow">
+                  <img src="./assets/demos/sp-afterhours.jpg" alt="" />
+                  <div class="spr-smeta"><strong>Blinding Lights</strong><span>The Weeknd &middot; After Hours</span></div>
+                  <span class="spr-dur">3:20</span>
                 </div>
-                <div class="sp-mini-row">
-                  <div class="sp-m-art a2"></div>
-                  <div class="sp-m-meta"><strong>Save Your Tears</strong><span>The Weeknd &middot; After Hours</span></div>
-                  <span class="sp-dur">3:35</span>
+                <div class="spr-srow">
+                  <img src="./assets/demos/sp-savetears.jpg" alt="" />
+                  <div class="spr-smeta"><strong>Save Your Tears</strong><span>The Weeknd &middot; After Hours</span></div>
+                  <span class="spr-dur">3:35</span>
                 </div>
               </div>
             </div>
-            <div class="sp-np">
-              <div class="sp-np-art">S</div>
+            <aside class="spr-np">
+              <span class="spr-np-title">Now playing</span>
+              <img src="./assets/demos/sp-starboy.jpg" alt="" />
               <div>
                 <strong>Starboy</strong>
-                <span>The Weeknd</span>
+                <span id="spNpSub">The Weeknd, Daft Punk</span>
               </div>
-              <span id="spNpState">Ready to play</span>
-            </div>
+            </aside>
           </div>
-          <div class="sp-now">
-            <span id="spNowLbl">Idle</span>
-            <div class="sp-ctrl" aria-hidden="true">
-              <span>&#9198;</span>
-              <span class="sp-pp" id="spFootPlay">&#9654;</span>
-              <span>&#9197;</span>
+          <div class="spr-bar-foot">
+            <span id="spNowLbl">Ready</span>
+            <div class="spr-pwrap">
+              <div class="spr-pbtns"><span>&#9198;</span><span class="pp" id="spFootPP">&#9654;</span><span>&#9197;</span></div>
+              <div class="spr-track" id="spBar"><i></i></div>
             </div>
-            <div class="sp-bar" id="spBar"><i></i></div>
-            <div class="sp-vol" aria-hidden="true"><span>&#128266;</span><div class="sp-vol-bar"><i></i></div></div>
+            <span style="text-align:right;font-family:var(--font-mono);font-size:10px">3:50</span>
           </div>
         </div>
       `,
       run: () => {
-        setStatus("Play Starboy");
-        moveCursor("44%", "30%", 420, () => {
-          document.getElementById("spSearch")?.classList.add("focus");
-          markStep(0);
-          typeInto("spText", "Starboy", 85, () => {
-            markStep(1);
-            document.getElementById("spRes")?.classList.add("show");
-            document.getElementById("spMore")?.classList.add("show");
-            moveCursor("71%", "56%", 560, () => {
-              document.getElementById("spRes")?.classList.add("playing");
-              document.getElementById("spPlay")?.classList.add("active");
-              document.getElementById("spBar")?.classList.add("run");
-              const fp = document.getElementById("spFootPlay");
-              if (fp) fp.innerHTML = "&#10074;&#10074;";
-              const sub = document.getElementById("spSub");
-              if (sub) sub.textContent = "Now playing · Verified artist";
-              const nl = document.getElementById("spNowLbl");
-              if (nl) nl.textContent = "Playing · Starboy";
-              const nps = document.getElementById("spNpState");
-              if (nps) nps.textContent = "Now playing";
-              markStep(2);
+        setStatus('Play Starboy', 'working');
+        setStepState(0);
+        later(() => {
+          setStepState(1);
+          moveCursor('42%', '16%', 620, () => {
+            document.getElementById('spSearch')?.classList.add('focus');
+            typeInto('spText', 'Starboy', 78, () => {
+              setStepState(2);
+              moveCursor('71%', '35%', 680, () => {
+                document.getElementById('spRes')?.classList.add('playing');
+                const spPlayEl = document.getElementById('spPlay');
+                if (spPlayEl) {
+                  spPlayEl.classList.add('active');
+                  spPlayEl.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+                }
+                document.getElementById('spEq')?.classList.add('on');
+                document.getElementById('spBar')?.classList.add('run');
+                const fp = document.getElementById('spFootPP');
+                if (fp) fp.innerHTML = '&#10074;&#10074;';
+                const sub = document.getElementById('spSub');
+                if (sub) sub.textContent = 'Now playing \u00b7 Verified artist';
+                const nl = document.getElementById('spNowLbl');
+                if (nl) nl.textContent = 'Playing \u00b7 Starboy';
+                finishAllSteps();
+                setStatus('Now playing', 'done');
+              });
             });
           });
-        });
+        }, 250);
       },
     },
+
+    /* 3. WINDOWS 11 SETTINGS — Authentic Fluent Mica Light */
     {
-      island: '"Open YouTube and search lofi beats"',
+      island: '\u201cLower volume to 40% and turn on Bluetooth\u201d',
+      duration: 6800,
       steps: [
-        { text: "Opened youtube.com", time: "0.3 s" },
-        { text: 'Searched "lofi beats"', time: "0.9 s" },
-        { text: "Started top video", time: "Done" },
+        { text: 'Opened Windows Settings', time: '0.2 s' },
+        { text: 'Volume 70% \u2192 40%', time: '4 ms' },
+        { text: 'Turned Bluetooth ON', time: '0.3 s' },
+        { text: 'Connected headset', time: 'Done' },
       ],
       html: `
-        <div class="real-win rw-yt">
-          <div class="br-tabs">
-            <span class="br-tab on"><img src="./assets/apps/youtube.svg" alt="" />YouTube<span class="br-tab-x">&times;</span></span>
-            <span class="br-tab"><img src="./assets/apps/gmail.svg" alt="" />Inbox &mdash; Gmail</span>
-            <span class="br-newtab">+</span>
-            <span class="br-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+        <div class="real-win rw-w11-real">
+          <div class="w11r-chrome">
+            <span>Settings</span>
+            ${winCtrls}
           </div>
-          <div class="br-omnibox">
-            <span class="br-navbtns">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
-            <span class="br-url"><span class="lock">&#128274;</span><span id="ytUrlTxt">https://www.youtube.com/</span></span>
-          </div>
-          <div class="yt-body">
-            <div class="yt-nav">
-              <span class="yt-wordmark"><img src="./assets/apps/youtube.svg" alt="YouTube" />YouTube</span>
-              <div class="yt-search" id="ytSearch">
-                <span class="sim-search-ph" id="ytText">Search</span>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+          <div class="w11r-shell">
+            <aside class="w11r-side">
+              <div class="w11r-prof">
+                <span class="w11r-pav">ZD</span>
+                <div><strong>Workspace</strong><span>Local account</span></div>
               </div>
-              <div class="yt-topbar-icons" aria-hidden="true">
-                <span class="yt-user-av">Z</span>
-              </div>
-            </div>
-            <div class="yt-layout">
-              <div class="yt-side" aria-hidden="true">
-                <div class="yt-sitem on">Home</div>
-                <div class="yt-sitem">Shorts</div>
-                <div class="yt-sitem">Subs</div>
-                <div class="yt-sitem">History</div>
-                <div class="yt-sitem">Playlists</div>
-              </div>
-              <div class="yt-main-col">
-                <div class="yt-chips" aria-hidden="true">
-                  <span class="yt-chip on">All</span>
-                  <span class="yt-chip">Live</span>
-                  <span class="yt-chip">Music</span>
-                  <span class="yt-chip">Lo-fi</span>
-                  <span class="yt-chip">Playlists</span>
-                </div>
-                <div class="yt-card" id="ytRes">
-                  <div class="yt-thumb-box">
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                    <span class="yt-live">LIVE</span>
-                  </div>
-                  <div class="yt-meta">
-                    <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
-                    <span class="yt-ch"><i class="yt-av"></i>Lofi Girl &middot; 28K watching</span>
-                    <span class="yt-watch" id="ytPlay">Watch now</span>
-                  </div>
-                </div>
-                <div class="yt-more-grid" id="ytMore">
-                  <div class="yt-mini-card">
-                    <div class="yt-mini-thumb t1"><span class="yt-mini-dur">1:42:10</span></div>
-                    <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span class="yt-ch"><i class="yt-av b"></i>Study Beats &middot; 412K</span></div>
-                  </div>
-                  <div class="yt-mini-card">
-                    <div class="yt-mini-thumb t2"><span class="yt-mini-dur">2:18:04</span></div>
-                    <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span class="yt-ch"><i class="yt-av c"></i>Cafe Music &middot; 1.2M</span></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      `,
-      run: () => {
-        setStatus("Search YouTube");
-        moveCursor("50%", "34%", 420, () => {
-          document.getElementById("ytSearch")?.classList.add("focus");
-          markStep(0);
-          typeInto("ytText", "lofi beats", 75, () => {
-            markStep(1);
-            const u = document.getElementById("ytUrlTxt");
-            if (u) u.textContent = "https://www.youtube.com/results?search_query=lofi+beats";
-            document.getElementById("ytRes")?.classList.add("show");
-            document.getElementById("ytMore")?.classList.add("show");
-            moveCursor("56%", "58%", 560, () => {
-              const u2 = document.getElementById("ytUrlTxt");
-              if (u2) u2.textContent = "https://www.youtube.com/watch?v=jfKfPfyJRdk";
-              document.getElementById("ytRes")?.classList.add("playing");
-              const p = document.getElementById("ytPlay");
-              if (p) { p.textContent = "Playing"; p.classList.add("active"); }
-              markStep(2);
-            });
-          });
-        });
-      },
-    },
-    {
-      island: '"Lower volume and turn on Bluetooth"',
-      steps: [
-        { text: "Opened Windows Settings", time: "0.2 s" },
-        { text: "Lowered volume (70% → 40%)", time: "4 ms" },
-        { text: "Turned Bluetooth on", time: "Done" },
-      ],
-      html: `
-        <div class="real-win rw-win11">
-          <div class="rw-chrome">
-            <span class="rw-brand">Settings</span>
-            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
-          </div>
-          <div class="w11-shell">
-            <div class="w11-side">
-              <div class="w11-nav"><i class="w11-ico home"></i>Home</div>
-              <div class="w11-nav"><i class="w11-ico sys"></i>System</div>
-              <div class="w11-nav on"><i class="w11-ico bt"></i>Bluetooth &amp; devices</div>
-              <div class="w11-nav"><i class="w11-ico net"></i>Network &amp; internet</div>
-              <div class="w11-nav"><i class="w11-ico pers"></i>Personalization</div>
-              <div class="w11-nav"><i class="w11-ico apps"></i>Apps</div>
-            </div>
-            <div class="w11-main">
-              <div class="w11-title">Bluetooth &amp; devices</div>
-              <div class="w11-dev-grid">
-                <div class="w11-dev-tile" id="w11Dev1">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
-                  <strong>Headset</strong>
+              <div class="w11r-nav"><i class="w11-ico home"></i>Home</div>
+              <div class="w11r-nav"><i class="w11-ico sys"></i>System</div>
+              <div class="w11r-nav on"><i class="w11-ico bt"></i>Bluetooth &amp; devices</div>
+              <div class="w11r-nav"><i class="w11-ico net"></i>Network &amp; internet</div>
+              <div class="w11r-nav"><i class="w11-ico pers"></i>Personalization</div>
+              <div class="w11r-nav"><i class="w11-ico apps"></i>Apps</div>
+            </aside>
+            <div class="w11r-main">
+              <h4>Bluetooth &amp; devices</h4>
+              <div class="w11r-devs">
+                <div class="w11r-tile" id="w11Dev1">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#27272a" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+                  <strong>WH-1000XM5</strong>
                   <span id="w11DevSub">Paired &middot; 82%</span>
                 </div>
-                <div class="w11-dev-tile">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/></svg>
-                  <strong>Earbuds</strong>
-                  <span>Not connected</span>
+                <div class="w11r-tile">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#52525b" stroke-width="1.8"><rect x="5" y="4" width="14" height="16" rx="3"/><circle cx="12" cy="14" r="2"/></svg>
+                  <strong>MX Master 3S</strong>
+                  <span>Connected &middot; 94%</span>
                 </div>
-                <div class="w11-dev-tile">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+                <div class="w11r-tile">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0067c0" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>
                   <strong>Add device</strong>
                   <span>Bluetooth</span>
                 </div>
               </div>
-              <div class="w11-card">
-                <div class="dw-slider-head">
+              <div class="w11r-card">
+                <div class="w11r-slider-head">
                   <strong>Output volume</strong>
                   <span id="setVol">70%</span>
                 </div>
-                <div class="dw-track"><div class="dw-fill" id="setFill" style="width:70%"></div></div>
+                <div class="w11r-track"><div class="w11r-fill" id="setFill" style="width:70%"></div></div>
               </div>
-              <div class="w11-card w11-row">
+              <div class="w11r-card row">
                 <div>
                   <strong>Bluetooth</strong>
                   <span id="setBtSub">Off &middot; Headphones disconnected</span>
                 </div>
-                <span class="dw-switch" id="setBtSw" aria-hidden="true"><i></i></span>
+                <span class="w11r-sw" id="setBtSw"><i></i></span>
               </div>
             </div>
           </div>
         </div>
       `,
       run: () => {
-        setStatus("Windows Settings");
-        markStep(0);
-        moveCursor("56%", "56%", 450, () => {
-          const v = document.getElementById("setVol");
-          const f = document.getElementById("setFill");
-          if (v) v.textContent = "40%";
-          if (f) f.style.width = "40%";
-          markStep(1);
-          moveCursor("87%", "78%", 600, () => {
-            document.getElementById("setBtSw")?.classList.add("on");
-            document.getElementById("w11Dev1")?.classList.add("connected");
-            const dsub = document.getElementById("w11DevSub");
-            if (dsub) dsub.textContent = "Connected mic, audio";
-            const sub = document.getElementById("setBtSub");
-            if (sub) sub.textContent = "On · Headset connected";
-            markStep(2);
+        setStatus('Windows Settings', 'working');
+        setStepState(0);
+        later(() => {
+          setStepState(1);
+          moveCursor('54%', '59%', 640, () => {
+            const v = document.getElementById('setVol');
+            const f = document.getElementById('setFill');
+            if (v) v.textContent = '40%';
+            if (f) f.style.width = '40%';
+            setStepState(2);
+            later(() => {
+              moveCursor('90%', '65%', 680, () => {
+                document.getElementById('setBtSw')?.classList.add('on');
+                document.getElementById('w11Dev1')?.classList.add('connected');
+                const d = document.getElementById('w11DevSub');
+                if (d) d.textContent = 'Connected mic, audio';
+                const sub = document.getElementById('setBtSub');
+                if (sub) sub.textContent = 'On \u00b7 Headset connected';
+                finishAllSteps();
+                setStatus('Settings updated', 'done');
+              });
+            }, 340);
           });
-        });
+        }, 250);
       },
     },
+
+    /* 4. WINDOWS 11 CALCULATOR — Full Fluent Standard Layout */
     {
-      island: '"Open Gmail and compose a draft"',
+      island: '\u201cCalculate 12 times 4\u201d',
+      duration: 7200,
       steps: [
-        { text: "Opened mail.google.com", time: "0.3 s" },
-        { text: "Opened Compose draft", time: "0.5 s" },
-        { text: "Stopped before sending", time: "Safe" },
+        { text: 'Opened Calculator', time: '0.2 s' },
+        { text: 'Clicked \u201c12 \u00d7 4\u201d', time: '0.6 s' },
+        { text: 'Verified result: 48', time: 'Done' },
       ],
       html: `
-        <div class="real-win rw-gmail">
-          <div class="br-tabs">
-            <span class="br-tab on"><img src="./assets/apps/gmail.svg" alt="" />Inbox (12) &mdash; Gmail<span class="br-tab-x">&times;</span></span>
-            <span class="br-tab"><img src="./assets/apps/youtube.svg" alt="" />YouTube</span>
-            <span class="br-newtab">+</span>
-            <span class="br-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+        <div class="real-win rw-calc-real">
+          <div class="calcr-top">
+            <span>Calculator</span>
+            ${winCtrls}
           </div>
-          <div class="br-omnibox">
-            <span class="br-navbtns">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
-            <span class="br-url"><span class="lock">&#128274;</span><span id="gmUrl">https://mail.google.com/mail/u/0/#inbox</span></span>
+          <div class="calcr-mode">
+            <span>&#9776;&nbsp;&nbsp;Standard</span>
+            <span style="opacity:.65;font-size:13px">&#128337;</span>
           </div>
-          <div class="gm-shell">
-            <div class="gm-side">
-              <div class="gm-compose" id="gmCompBtn">Compose</div>
-              <div class="gm-nav on">Inbox<span class="gm-badge">12</span></div>
-              <div class="gm-nav">Starred</div>
-              <div class="gm-nav">Sent</div>
-              <div class="gm-nav">Drafts<span class="gm-badge">2</span></div>
-            </div>
-            <div class="gm-main">
-              <div class="gm-search">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-                Search mail
-              </div>
-              <div class="gm-row-rich unread" id="gmRow1">
-                <span class="gm-chk"></span>
-                <span class="gm-star on">&#9733;</span>
-                <strong>GitHub</strong>
-                <span class="gm-subj">[ZeroDrag] Release v1.1.0 published</span>
-                <span class="gm-time">9:32 AM</span>
-              </div>
-              <div class="gm-row-rich">
-                <span class="gm-chk"></span>
-                <span class="gm-star">&#9734;</span>
-                <strong>Linear</strong>
-                <span class="gm-subj">Weekly sprint summary &middot; 4 issues closed</span>
-                <span class="gm-time">8:14 AM</span>
-              </div>
-              <div class="gm-row-rich">
-                <span class="gm-chk"></span>
-                <span class="gm-star">&#9734;</span>
-                <strong>Team Notes</strong>
-                <span class="gm-subj">Project demo checklist ready for review</span>
-                <span class="gm-time">Yesterday</span>
-              </div>
-            </div>
+          <div class="calcr-expr" id="calcExpr">&nbsp;</div>
+          <div class="calcr-disp" id="calcDisp">0</div>
+          <div class="calcr-mem">
+            <span class="off">MC</span><span class="off">MR</span><span>M+</span><span>M&minus;</span><span>MS</span><span class="off">M&#9662;</span>
           </div>
-        </div>
-      `,
-      run: () => {
-        setStatus("Open Gmail");
-        markStep(0);
-        moveCursor("16%", "40%", 450, () => {
-          const u = document.getElementById("gmUrl");
-          if (u) u.textContent = "https://mail.google.com/mail/?view=cm&fs=1";
-          markStep(1);
-          moveCursor("54%", "54%", 620, () => {
-            document.getElementById("gmRow1")?.classList.add("active");
-            markStep(2);
-          });
-        });
-      },
-    },
-    {
-      island: '"Calculate 12 times 4"',
-      steps: [
-        { text: "Opened Calculator", time: "0.3 s" },
-        { text: 'Typed "12 × 4 ="', time: "0.5 s" },
-        { text: "Verified result: 48", time: "Done" },
-      ],
-      html: `
-        <div class="real-win rw-calc">
-          <div class="rw-chrome">
-            <span class="rw-brand">Calculator</span>
-            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
-          </div>
-          <div class="calc-body">
-            <div class="calc-expr" id="calcExpr">Standard</div>
-            <div class="calc-disp" id="calcDisp">0</div>
-            <div class="calc-grid">
-              <span class="cbtn">7</span><span class="cbtn">8</span><span class="cbtn">9</span><span class="cbtn op" id="ckm">&times;</span>
-              <span class="cbtn" id="ck4">4</span><span class="cbtn">5</span><span class="cbtn">6</span><span class="cbtn op">&minus;</span>
-              <span class="cbtn" id="ck1">1</span><span class="cbtn" id="ck2">2</span><span class="cbtn">3</span><span class="cbtn op">+</span>
-              <span class="cbtn">0</span><span class="cbtn">.</span><span class="cbtn op">C</span><span class="cbtn eq" id="cke">=</span>
-            </div>
+          <div class="calcr-grid">
+            <span class="cbtnr op">%</span><span class="cbtnr op">CE</span><span class="cbtnr op">C</span><span class="cbtnr op">&#9003;</span>
+            <span class="cbtnr op">1/x</span><span class="cbtnr op">x&sup2;</span><span class="cbtnr op">&radic;x</span><span class="cbtnr op">&divide;</span>
+            <span class="cbtnr">7</span><span class="cbtnr">8</span><span class="cbtnr">9</span><span class="cbtnr op" id="ckm">&times;</span>
+            <span class="cbtnr" id="ck4">4</span><span class="cbtnr">5</span><span class="cbtnr">6</span><span class="cbtnr op">&minus;</span>
+            <span class="cbtnr" id="ck1">1</span><span class="cbtnr" id="ck2">2</span><span class="cbtnr">3</span><span class="cbtnr op">+</span>
+            <span class="cbtnr">+/&minus;</span><span class="cbtnr">0</span><span class="cbtnr">.</span><span class="cbtnr eq" id="cke">=</span>
           </div>
         </div>
       `,
@@ -743,84 +1046,104 @@
         const hit = (id, disp, expr, delay) => {
           later(() => {
             const k = document.getElementById(id);
-            if (k) { k.classList.add("hit"); later(() => k.classList.remove("hit"), 200); }
-            const d = document.getElementById("calcDisp");
-            const e = document.getElementById("calcExpr");
+            if (k) { k.classList.add('hit'); later(() => k.classList.remove('hit'), 190); }
+            const d = document.getElementById('calcDisp');
+            const e = document.getElementById('calcExpr');
             if (d) d.textContent = disp;
             if (e) e.textContent = expr;
           }, delay);
         };
-        setStatus("Calculate 12 × 4");
-        markStep(0);
-        moveCursor("35%", "72%", 250);
-        hit("ck1", "1", "1", 400);
-        later(() => moveCursor("45%", "72%"), 560);
-        hit("ck2", "12", "12", 780);
-        later(() => moveCursor("65%", "48%"), 940);
-        hit("ckm", "12", "12 ×", 1160);
-        later(() => moveCursor("35%", "60%"), 1320);
-        hit("ck4", "4", "12 × 4", 1540);
-        markStep(1);
-        later(() => moveCursor("65%", "82%"), 1720);
-        hit("cke", "48", "12 × 4 =", 2000);
-        later(() => markStep(2), 2060);
+        setStatus('Calculate 12 \u00d7 4', 'working');
+        setStepState(0);
+        moveCursor('30%', '77%', 340);
+        hit('ck1', '1', '1', 500);
+        later(() => { moveCursor('43%', '77%'); }, 660);
+        hit('ck2', '12', '12', 940);
+        later(() => { moveCursor('70%', '60%'); }, 1120);
+        hit('ckm', '12', '12 \u00d7', 1420);
+        setStepState(1);
+        later(() => { moveCursor('30%', '69%'); }, 1620);
+        hit('ck4', '4', '12 \u00d7 4', 1920);
+        later(() => { moveCursor('70%', '86%'); }, 2120);
+        hit('cke', '48', '12 \u00d7 4 =', 2460);
+        later(() => {
+          finishAllSteps();
+          setStatus('Result: 48', 'done');
+        }, 2560);
       },
     },
   ];
+
+  function scheduleNext() {
+    clearTimeout(hdTimer);
+    if (reduceMotion() || isPaused) return;
+    const dur = heroScenarios[hdIdx]?.duration || 7600;
+    hdTimer = setTimeout(() => {
+      renderHeroScenario((hdIdx + 1) % heroScenarios.length);
+    }, dur);
+  }
 
   function renderHeroScenario(idx) {
     hdIdx = idx;
     const s = heroScenarios[idx];
     if (!s || !hdScene) return;
     clearStepTimers();
+    clearTrail();
 
     hdTabs.forEach((t, i) => {
       const on = i === idx;
-      t.classList.toggle("active", on);
-      t.setAttribute("aria-selected", String(on));
+      t.classList.remove('active');
+      t.style.setProperty('--tab-dur', `${(s.duration || 7600) / 1000}s`);
+      if (on) {
+        void t.offsetWidth;
+        t.classList.add('active');
+      }
+      t.setAttribute('aria-selected', String(on));
     });
-    if (islandEl && !listenBtn?.classList.contains("listening")) {
-      islandEl.textContent = s.island;
-    }
 
-    hdScene.style.animation = "none";
+    streamVoice(s.island);
+
+    hdScene.style.animation = 'none';
     void hdScene.offsetWidth;
-    hdScene.style.animation = "";
+    hdScene.style.animation = '';
     hdScene.innerHTML = s.html;
 
     if (hdTimeline) {
-      hdTimeline.innerHTML = "";
-      s.steps.forEach((st, i) => {
-        const li = document.createElement("li");
-        li.className = "hd-step pending";
-        li.innerHTML = `<span class="hd-step-l"><i>${i + 1}</i>${st.text}</span><span>${st.time}</span>`;
+      hdTimeline.innerHTML = '';
+      s.steps.forEach((st) => {
+        const li = document.createElement('li');
+        li.className = 'hd-step pending';
+        li.innerHTML = `<span class="hd-step-l"><i></i>${st.text}</span><span data-done="${st.time}"></span>`;
         hdTimeline.appendChild(li);
       });
     }
 
     if (hdCursor) {
-      hdCursor.classList.remove("clicked", "pressing");
-      hdCursor.style.left = "18%";
-      hdCursor.style.top = "82%";
+      hdCursor.classList.remove('clicked', 'pressing');
+      hdCursor.style.left = '22%';
+      hdCursor.style.top = '72%';
+      cursorPos = { x: 22, y: 72 };
     }
-    later(s.run, 180);
-  }
 
-  function startHeroCycle() {
-    clearInterval(hdTimer);
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    hdTimer = setInterval(() => renderHeroScenario((hdIdx + 1) % heroScenarios.length), 6000);
+    startClock();
+    const stopBtn = document.querySelector('.dp-now-head .ui-stop-btn');
+    if (stopBtn) {
+      stopBtn.classList.remove('is-done');
+      stopBtn.innerHTML = '<i></i>Stop';
+      stopBtn.onclick = null;
+    }
+    later(s.run, 220);
+    scheduleNext();
   }
 
   hdTabs.forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener('click', () => {
+      isPaused = false;
       renderHeroScenario(Number(btn.dataset.scenario) || 0);
-      startHeroCycle();
     });
   });
 
   renderHeroScenario(0);
-  startHeroCycle();
 
   // Live GitHub repo & release stats (graceful fallback if offline or rate-limited)
   fetch("https://api.github.com/repos/GeekLuffy/ZeroDrag")
@@ -872,4 +1195,95 @@
       }
     })
     .catch(() => {});
+
+  // Interactive Hue-Shifting Mode Switcher (Guide / Dry-Run / Drive / MCP)
+  const swModeData = {
+    guide: {
+      text: "Highlights the exact button on screen with a soft non-blocking overlay. Your mouse and keyboard stay completely untouched.",
+      cap: "No input injected · Visual overlay only",
+    },
+    dryrun: {
+      text: "Plans every step, flags the risk tier (PowerShell = Tier 3), and waits for your explicit click before touching anything.",
+      cap: "Previews action plan · Asks before acting",
+    },
+    drive: {
+      text: "Executes directly via UIA patterns & local fast-path. Tap Esc twice or touch your mouse anytime to pause immediately.",
+      cap: "Tier 0–1 auto · Tier 2–3 confirm",
+    },
+    mcp: {
+      text: "Exposes compact UIA diffs, window listing, and password-redacted tools over stdio so Claude Code or Cursor can drive Windows safely.",
+      cap: "zerodrag.exe --mcp · Same local safety gate",
+    },
+  };
+  const swModeShell = document.getElementById("swModeShell");
+  const swModeBubble = document.getElementById("swModeBubble");
+  const swModeCap = document.getElementById("swModeCap");
+  const swModeTabs = document.querySelectorAll("[data-sw-mode]");
+  swModeTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const mode = tab.dataset.swMode;
+      const d = swModeData[mode];
+      if (!d || !swModeShell) return;
+      swModeShell.dataset.active = mode;
+      swModeTabs.forEach((t) => {
+        const on = t === tab;
+        t.classList.toggle("active", on);
+        t.setAttribute("aria-selected", String(on));
+      });
+      if (swModeBubble) swModeBubble.textContent = d.text;
+      if (swModeCap) swModeCap.textContent = d.cap;
+    });
+  });
+
+  // Hero parallax & keyboard tilt are now powered by GSAP ScrollTrigger (gsap-story.js)
+  // for silky 60fps scrubbed storytelling with zero duplicate scroll listeners.
+
+  // Liquid Glass Navbar: gliding spring lens & morphing mobile drawer
+  const lgNav = document.getElementById("topNav");
+  const lgLinksWrap = document.getElementById("lgNavLinks");
+  const lgLens = document.getElementById("lgLens");
+  const lgBurger = document.getElementById("lgBurger");
+  const lgDrawer = document.getElementById("lgDrawer");
+
+  if (lgLinksWrap && lgLens) {
+    const links = Array.from(lgLinksWrap.querySelectorAll("a"));
+    const moveLensTo = (el) => {
+      if (!el) return;
+      const parentRect = lgLinksWrap.getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      lgLens.style.width = `${r.width.toFixed(1)}px`;
+      lgLens.style.transform = `translate3d(${(r.left - parentRect.left).toFixed(1)}px, 0, 0)`;
+      lgLens.classList.add("visible");
+    };
+    links.forEach((a) => {
+      a.addEventListener("mouseenter", () => moveLensTo(a));
+      a.addEventListener("focus", () => moveLensTo(a));
+    });
+    lgLinksWrap.addEventListener("mouseleave", () => {
+      const active = lgLinksWrap.querySelector("a.active");
+      if (active) {
+        moveLensTo(active);
+      } else {
+        lgLens.classList.remove("visible");
+      }
+    });
+  }
+
+  if (lgBurger && lgNav) {
+    const setMenu = (open) => {
+      lgNav.classList.toggle("is-open", open);
+      lgBurger.setAttribute("aria-expanded", String(open));
+      lgBurger.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    };
+    lgBurger.addEventListener("click", () => setMenu(!lgNav.classList.contains("is-open")));
+    lgDrawer?.querySelectorAll("a").forEach((a) => {
+      a.addEventListener("click", () => setMenu(false));
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && lgNav.classList.contains("is-open")) setMenu(false);
+    });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 880 && lgNav.classList.contains("is-open")) setMenu(false);
+    });
+  }
 })();
