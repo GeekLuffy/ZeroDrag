@@ -1,3 +1,5 @@
+mod planner;
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -14,8 +16,11 @@ use zerodrag_ui::gpui::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, Window, WindowBackgroundAppearance,
     WindowBounds, WindowOptions, px, size,
 };
-use zerodrag_win::hooks::SafetyHookState;
+use zerodrag_win::capture::DxgiScreenCapture;
+use zerodrag_win::hooks::{HookHandle, SafetyHookState};
 use zerodrag_win::init_dpi_awareness;
+use zerodrag_win::input::WinInputInjector;
+use zerodrag_win::uia::WinUiaProvider;
 use zerodrag_win::vault::{self, VaultError};
 
 /// Execution mode selected via CLI flags.
@@ -46,6 +51,13 @@ fn main() {
             }
         }
         RunMode::Gui => {
+            let _hook_guard = match HookHandle::spawn(Arc::clone(&safety_state)) {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    eprintln!("Warning: low-level safety hooks unavailable: {err}");
+                    None
+                }
+            };
             run_gui(initial_state);
         }
     }
@@ -130,6 +142,34 @@ async fn run_headless_demo(
         serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
     );
     Ok(())
+}
+
+/// Constructs a live [`AgentLoop`] backed by DXGI capture, STA UIA, Gemini, and `SendInput`.
+#[allow(dead_code)]
+fn build_live_agent(
+    mode: AgentMode,
+    api_key: &str,
+    safety_state: Arc<SafetyHookState>,
+    events: mpsc::Sender<AgentEvent>,
+) -> Result<
+    AgentLoop<DxgiScreenCapture, WinUiaProvider, planner::GeminiPlanner, WinInputInjector>,
+    String,
+> {
+    let planner = planner::GeminiPlanner::from_api_key(api_key)?;
+    let screen = DxgiScreenCapture::new(0);
+    let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
+    let injector = WinInputInjector::new(Arc::clone(&safety_state));
+
+    Ok(AgentLoop {
+        mode,
+        screen,
+        uia,
+        planner,
+        injector,
+        gate: SafetyGate,
+        abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
+        events,
+    })
 }
 
 fn run_gui(initial_state: DashboardState) {
@@ -260,5 +300,13 @@ mod tests {
         let configured = build_initial_dashboard_state(true, false);
         assert!(configured.gemini_key_configured);
         assert!(!configured.esc_armed);
+    }
+
+    #[test]
+    fn build_live_agent_rejects_empty_api_key() {
+        let (tx, _rx) = mpsc::channel(4);
+        let state = SafetyHookState::new();
+        let res = build_live_agent(AgentMode::Guide, "   ", state, tx);
+        assert!(res.is_err());
     }
 }
