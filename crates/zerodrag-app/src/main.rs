@@ -518,7 +518,8 @@ fn run_gui() {
             win_set_hud,
         ])
         .setup(move |app| {
-            let handle = app.handle().clone();
+            let bridge_handle = app.handle().clone();
+            let island_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
             std::thread::Builder::new()
                 .name("zerodrag-ui-bridge".into())
                 .spawn(move || {
@@ -528,10 +529,53 @@ fn run_gui() {
                         {
                             *guard = Some(line.clone());
                         }
-                        let _ = handle.emit("zerodrag://event", &ev);
+                        let _ = bridge_handle.emit("zerodrag://event", &ev);
+
+                        // Auto-show Dynamic Island when main window is hidden or unfocused.
+                        let main_focused = bridge_handle
+                            .get_webview_window("main")
+                            .map(|w| {
+                                w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
+                            })
+                            .unwrap_or(false);
+                        if !main_focused
+                            && let Some(island) = bridge_handle.get_webview_window("island")
+                        {
+                            let _ = island.show();
+                            let is_active = matches!(ev, UiEvent::Confirm { .. })
+                                || matches!(&ev, UiEvent::Status { message } if {
+                                    let m = message.to_ascii_lowercase();
+                                    m.contains("listening")
+                                        || m.contains("hearing")
+                                        || m.contains("transcrib")
+                                        || m.contains("planning")
+                                });
+                            let seq = island_gen.fetch_add(1, Ordering::SeqCst) + 1;
+                            if !is_active {
+                                let gen_ref = Arc::clone(&island_gen);
+                                let h = bridge_handle.clone();
+                                std::thread::spawn(move || {
+                                    std::thread::sleep(std::time::Duration::from_millis(2400));
+                                    if gen_ref.load(Ordering::SeqCst) == seq
+                                        && let Some(w) = h.get_webview_window("island")
+                                    {
+                                        let _ = w.hide();
+                                    }
+                                });
+                            }
+                        }
                     }
                 })
                 .expect("failed to spawn ui bridge");
+
+            if let Some(island) = app.get_webview_window("island")
+                && let Ok(Some(monitor)) = island.current_monitor()
+            {
+                let scale = monitor.scale_factor().max(1.0);
+                let logical_w = (monitor.size().width as f64) / scale;
+                let x = ((logical_w - 360.0) / 2.0).max(0.0);
+                let _ = island.set_position(tauri::LogicalPosition::new(x, 14.0));
+            }
 
             let show_item = MenuItem::with_id(app, "show", "Show ZeroDrag", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit ZeroDrag", true, None::<&str>)?;

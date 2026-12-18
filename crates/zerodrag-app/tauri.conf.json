@@ -21,6 +21,20 @@
         "decorations": false,
         "resizable": true,
         "backgroundColor": "#07080c"
+      },
+      {
+        "label": "island",
+        "title": "ZeroDrag Island",
+        "url": "island.html",
+        "width": 360,
+        "height": 54,
+        "visible": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "resizable": false
       }
     ],
     "security": {

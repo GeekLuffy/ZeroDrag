@@ -976,22 +976,29 @@ input:focus {
   color: #0f172a;
 }
 
-/* Compact Persistent HUD Mode */
+/* Compact Persistent HUD Mode (Dynamic Island Capsule) */
+body.hud-mode .os-shell {
+  background: var(--bg-desktop);
+}
+
 body.hud-mode .titlebar {
   height: 36px;
-  padding: 0 8px;
+  padding: 0 10px 0 12px;
   gap: 6px;
+  background: var(--bg-desktop);
+  border-bottom-color: var(--border-hairline);
 }
 
 body.hud-mode .brand-name,
 body.hud-mode .pill-model,
+body.hud-mode .segmented,
 body.hud-mode #themeToggleBtn,
 body.hud-mode #winMinBtn {
   display: none;
 }
 
 body.hud-mode .workspace-stage {
-  padding: 6px 8px 8px 8px;
+  padding: 8px 10px 10px 10px;
 }
 
 body.hud-mode .command-grid {
@@ -1008,21 +1015,27 @@ body.hud-mode .os-dock-wrap {
 
 body.hud-mode .panel {
   padding: 6px 8px;
-  border-radius: 12px;
+  border-radius: 999px;
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
   gap: 0;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 body.hud-mode .composer-row {
   gap: 6px;
+  align-items: center;
 }
 
 body.hud-mode .composer-row input[type="text"] {
-  padding: 6px 10px;
+  border-radius: 999px;
+  padding: 7px 14px;
   font-size: 12.5px;
+  background: var(--bg-elevated);
 }
 
 body.hud-mode .composer-row .btn {
-  padding: 6px 12px;
+  border-radius: 999px;
+  padding: 7px 14px;
   font-size: 12px;
 }
