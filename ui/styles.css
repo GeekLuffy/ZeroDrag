@@ -1,21 +1,22 @@
 :root {
-  --bg-desktop: #07080c;
-  --bg-surface: rgba(16, 18, 26, 0.84);
-  --bg-elevated: rgba(24, 27, 38, 0.9);
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --border-hairline: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.18);
+  --bg-desktop: #090b10;
+  --bg-surface: rgba(17, 20, 29, 0.88);
+  --bg-elevated: rgba(24, 28, 40, 0.94);
+  --bg-hover: rgba(255, 255, 255, 0.065);
+  --border-hairline: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
   --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --text-secondary: #9aa6b8;
+  --text-muted: #6b7689;
   --accent-primary: #3b82f6;
   --accent-emerald: #10b981;
   --accent-warn: #f59e0b;
   --accent-danger: #ef4444;
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
   --radius-lg: 14px;
   --radius-md: 10px;
   --radius-pill: 999px;
-  --shadow-os: 0 18px 48px rgba(0, 0, 0, 0.48);
+  --shadow-os: 0 16px 42px rgba(0, 0, 0, 0.44);
   --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
 }
@@ -60,12 +61,13 @@
 
 html, body {
   height: 100%;
-  background: radial-gradient(circle at 18% 0%, rgba(59, 130, 246, 0.12), transparent 44%),
-              radial-gradient(circle at 82% 100%, rgba(16, 185, 129, 0.1), transparent 46%),
+  background: radial-gradient(circle at 20% 0%, rgba(59, 130, 246, 0.07), transparent 42%),
+              radial-gradient(circle at 85% 100%, rgba(148, 163, 184, 0.05), transparent 44%),
               var(--bg-desktop);
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 13px;
+  -webkit-font-smoothing: antialiased;
   overflow: hidden;
   user-select: none;
 }
@@ -106,7 +108,7 @@ html, body {
 
 .brand-name {
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: -0.015em;
 }
 
 .pill {
@@ -225,8 +227,39 @@ html, body {
   height: 100%;
 }
 
+@keyframes pageEnter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes latestItemEnter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .page.active {
   display: block;
+  animation: pageEnter 0.18s var(--ease-ui);
+}
+
+.stream-item, .log-item, .uia-item, .badge {
+  font-variant-numeric: tabular-nums;
+}
+
+#stepStream .stream-item.latest {
+  animation: latestItemEnter 0.16s var(--ease-ui);
 }
 
 .command-grid {
@@ -371,11 +404,17 @@ input:focus {
   padding: 4px 10px;
   font-size: 11.5px;
   cursor: pointer;
+  transition: border-color 0.14s var(--ease-ui), color 0.14s var(--ease-ui), background 0.14s var(--ease-ui), transform 0.1s var(--ease-ui);
 }
 
 .chip:hover {
   border-color: var(--border-strong);
+  background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.chip:active {
+  transform: scale(0.97);
 }
 
 /* Approval Card */
