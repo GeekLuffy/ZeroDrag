@@ -1,0 +1,285 @@
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use zerodrag_core::{
+    AgentMode, InputInjector, SafetyDecision, SafetyGate, UiaProvider,
+    fast_path::{format_action_command, try_resolve_local},
+};
+use zerodrag_win::hooks::SafetyHookState;
+use zerodrag_win::input::WinInputInjector;
+use zerodrag_win::uia::{WinUiaProvider, enumerate_visible_windows};
+
+fn jsonrpc_ok(id: Value, result: Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    })
+    .to_string()
+}
+
+fn jsonrpc_error(id: Value, code: i64, message: impl Into<String>) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message.into(),
+        }
+    })
+    .to_string()
+}
+
+fn tool_text_result(text: String, is_error: bool) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": is_error,
+    })
+}
+
+fn tools_list_result() -> Value {
+    json!({
+        "tools": [
+            {
+                "name": "zerodrag_list_windows",
+                "description": "Enumerate visible top-level Windows HWNDs with titles, process names, and bounds.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "zerodrag_snapshot_uia",
+                "description": "Capture sanitized UI Automation elements from the foreground Windows window.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "zerodrag_fast_action",
+                "description": "Execute a deterministic local command via ZeroDrag fast-path and SafetyGate without LLM calls.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": "Local command phrase (e.g. 'copy', 'scroll down', 'snap left', 'mute')."
+                        }
+                    },
+                    "required": ["command"],
+                    "additionalProperties": false
+                }
+            }
+        ]
+    })
+}
+
+/// Pure, unit-testable JSON-RPC 2.0 handler for synchronous MCP control/discovery methods.
+pub fn handle_mcp_request(raw_line: &str) -> Option<String> {
+    let req: Value = match serde_json::from_str(raw_line) {
+        Ok(v) => v,
+        Err(err) => {
+            return Some(jsonrpc_error(
+                Value::Null,
+                -32700,
+                format!("Parse error: {err}"),
+            ));
+        }
+    };
+
+    let id = req.get("id").cloned();
+    let Some(method) = req.get("method").and_then(Value::as_str) else {
+        return id.map(|req_id| jsonrpc_error(req_id, -32600, "Invalid Request"));
+    };
+
+    if method == "notifications/initialized" {
+        return None;
+    }
+
+    let req_id = id.unwrap_or(Value::Null);
+    match method {
+        "initialize" => Some(jsonrpc_ok(
+            req_id,
+            json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": { "tools": {} },
+                "serverInfo": {
+                    "name": "zerodrag",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            }),
+        )),
+        "tools/list" => Some(jsonrpc_ok(req_id, tools_list_result())),
+        _ => Some(jsonrpc_error(
+            req_id,
+            -32601,
+            format!("Method not found: {method}"),
+        )),
+    }
+}
+
+async fn execute_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> {
+    match name {
+        "zerodrag_list_windows" => {
+            let windows = enumerate_visible_windows();
+            let json_text = serde_json::to_string_pretty(&windows)
+                .map_err(|e| (-32603, format!("Serialization failed: {e}")))?;
+            Ok(tool_text_result(json_text, false))
+        }
+        "zerodrag_snapshot_uia" => {
+            let provider = match WinUiaProvider::new() {
+                Ok(p) => p,
+                Err(err) => return Ok(tool_text_result(err, true)),
+            };
+            match provider.snapshot_foreground().await {
+                Ok(elements) => {
+                    let json_text = serde_json::to_string_pretty(&elements)
+                        .map_err(|e| (-32603, format!("Serialization failed: {e}")))?;
+                    Ok(tool_text_result(json_text, false))
+                }
+                Err(err) => Ok(tool_text_result(err, true)),
+            }
+        }
+        "zerodrag_fast_action" => {
+            let Some(command) = args.get("command").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'command' string argument".into(),
+                    true,
+                ));
+            };
+            let Some(plan) = try_resolve_local(command) else {
+                return Ok(tool_text_result(
+                    format!("Command not matched by local fast-path: {command}"),
+                    true,
+                ));
+            };
+            let (steps, done_summary) = plan.into_steps();
+            let gate = SafetyGate;
+            for step in &steps {
+                match gate.evaluate(AgentMode::Drive, &step.command) {
+                    SafetyDecision::Allow => {}
+                    SafetyDecision::Block { reason } => {
+                        return Ok(tool_text_result(
+                            format!(
+                                "SafetyGate blocked '{}': {reason}",
+                                format_action_command(&step.command)
+                            ),
+                            true,
+                        ));
+                    }
+                    SafetyDecision::RequireConfirm { tier, reason } => {
+                        return Ok(tool_text_result(
+                            format!(
+                                "SafetyGate refused unconfirmed {tier:?} action '{}': {reason}",
+                                format_action_command(&step.command)
+                            ),
+                            true,
+                        ));
+                    }
+                }
+            }
+            let injector = WinInputInjector::new(SafetyHookState::new());
+            for step in steps {
+                if let Err(err) = injector.execute(&step.command).await {
+                    return Ok(tool_text_result(format!("Execution failed: {err}"), true));
+                }
+                if step.delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(step.delay_ms)).await;
+                }
+            }
+            Ok(tool_text_result(done_summary, false))
+        }
+        _ => Err((-32602, format!("Unknown tool: {name}"))),
+    }
+}
+
+async fn handle_mcp_line(raw_line: &str) -> Option<String> {
+    if let Ok(req) = serde_json::from_str::<Value>(raw_line)
+        && req.get("method").and_then(Value::as_str) == Some("tools/call")
+    {
+        let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+        let params = req.get("params").unwrap_or(&Value::Null);
+        let Some(name) = params.get("name").and_then(Value::as_str) else {
+            return Some(jsonrpc_error(req_id, -32602, "Missing tool name"));
+        };
+        let args = params.get("arguments").unwrap_or(&Value::Null);
+        return match execute_tool(name, args).await {
+            Ok(res) => Some(jsonrpc_ok(req_id, res)),
+            Err((code, msg)) => Some(jsonrpc_error(req_id, code, msg)),
+        };
+    }
+    handle_mcp_request(raw_line)
+}
+
+/// Runs the ZeroDrag MCP server over stdin/stdout using newline-delimited JSON-RPC 2.0.
+pub async fn run_mcp_stdio() {
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut stdout = tokio::io::stdout();
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(reply) = handle_mcp_line(trimmed).await
+            && (stdout.write_all(reply.as_bytes()).await.is_err()
+                || stdout.write_all(b"\n").await.is_err()
+                || stdout.flush().await.is_err())
+        {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_returns_protocol_and_server_info() {
+        let resp =
+            handle_mcp_request(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+                .expect("initialize should respond");
+        let parsed: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(parsed["id"], 1);
+        assert_eq!(parsed["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(parsed["result"]["serverInfo"]["name"], "zerodrag");
+    }
+
+    #[test]
+    fn notifications_initialized_returns_none() {
+        let resp = handle_mcp_request(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        assert!(resp.is_none());
+    }
+
+    #[test]
+    fn tools_list_exposes_three_tools() {
+        let resp = handle_mcp_request(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+            .expect("tools/list should respond");
+        let parsed: Value = serde_json::from_str(&resp).unwrap();
+        let tools = parsed["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "zerodrag_list_windows",
+                "zerodrag_snapshot_uia",
+                "zerodrag_fast_action",
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_method_returns_32601() {
+        let resp = handle_mcp_request(r#"{"jsonrpc":"2.0","id":9,"method":"foo/bar"}"#)
+            .expect("unknown method should respond");
+        let parsed: Value = serde_json::from_str(&resp).unwrap();
+        assert_eq!(parsed["error"]["code"], -32601);
+        assert_eq!(parsed["id"], 9);
+    }
+}

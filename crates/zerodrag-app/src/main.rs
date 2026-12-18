@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod mcp;
 mod planner;
 mod runtime;
 
@@ -29,6 +30,7 @@ use crate::runtime::{UiEvent, build_live_agent, log_file_path, spawn_runtime_wor
 enum RunMode {
     Gui,
     HeadlessDemo { goal: String },
+    Mcp,
 }
 
 fn parse_args<I>(args: I) -> RunMode
@@ -37,6 +39,9 @@ where
 {
     let mut iter = args.into_iter().skip(1);
     while let Some(arg) = iter.next() {
+        if arg == "--mcp" {
+            return RunMode::Mcp;
+        }
         if arg == "--headless-demo" {
             let goal = iter
                 .next()
@@ -366,8 +371,17 @@ fn main() {
 
     match parse_args(std::env::args()) {
         RunMode::HeadlessDemo { goal } => run_headless_demo(goal),
+        RunMode::Mcp => run_mcp(),
         RunMode::Gui => run_gui(),
     }
+}
+
+fn run_mcp() {
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("Failed to initialize Tokio runtime");
+        return;
+    };
+    rt.block_on(mcp::run_mcp_stdio());
 }
 
 fn run_headless_demo(goal: String) {
