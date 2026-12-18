@@ -13,9 +13,6 @@
       <div class="titlebar-left" data-tauri-drag-region>
         <img class="brand-mark" src="logo.svg" alt="" width="24" height="24" aria-hidden="true" />
         <span class="brand-name">ZeroDrag</span>
-        <span id="activeModelPill" class="pill pill-model" title="Click to open BYOK & Model Router">
-          gemini · gemini-3.5-flash-lite
-        </span>
       </div>
 
       <div class="titlebar-center" data-tauri-drag-region>
@@ -89,7 +86,12 @@
             <!-- Live Step Feed -->
             <div class="panel-subhead">
               <span>Live Execution Stream</span>
-              <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost">Refresh UIA</button>
+              <div class="row-actions">
+                <span id="activeModelPill" class="pill pill-model" title="Click to open BYOK & Model Router">
+                  gemini · gemini-3.5-flash-lite
+                </span>
+                <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost">Refresh UIA</button>
+              </div>
             </div>
             <div id="stepStream" class="step-stream">
               <div class="empty-state">Ready. Enter a command or speak into your microphone.</div>

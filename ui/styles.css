@@ -1,22 +1,24 @@
 :root {
-  --bg-desktop: #090b10;
-  --bg-surface: rgba(17, 20, 29, 0.88);
-  --bg-elevated: rgba(24, 28, 40, 0.94);
-  --bg-hover: rgba(255, 255, 255, 0.065);
-  --border-hairline: rgba(255, 255, 255, 0.085);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --text-primary: #f1f5f9;
-  --text-secondary: #9aa6b8;
-  --text-muted: #6b7689;
-  --accent-primary: #3b82f6;
-  --accent-emerald: #10b981;
-  --accent-warn: #f59e0b;
-  --accent-danger: #ef4444;
+  /* Vesper Dark Theme */
+  --bg-desktop: #101010;
+  --bg-surface: #141414;
+  --bg-elevated: #1c1c1c;
+  --bg-hover: #252525;
+  --border-hairline: #232323;
+  --border-strong: #343434;
+  --text-primary: #eaeaea;
+  --text-secondary: #a0a0a0;
+  --text-muted: #666666;
+  --accent-primary: #ffc799;
+  --accent-primary-ink: #101010;
+  --accent-emerald: #99ffe4;
+  --accent-warn: #ffc799;
+  --accent-danger: #ff8080;
   --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
-  --radius-lg: 14px;
-  --radius-md: 10px;
+  --radius-lg: 12px;
+  --radius-md: 8px;
   --radius-pill: 999px;
-  --shadow-os: 0 16px 42px rgba(0, 0, 0, 0.44);
+  --shadow-os: 0 12px 32px rgba(0, 0, 0, 0.42);
   --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
 }
@@ -61,9 +63,7 @@
 
 html, body {
   height: 100%;
-  background: radial-gradient(circle at 20% 0%, rgba(59, 130, 246, 0.07), transparent 42%),
-              radial-gradient(circle at 85% 100%, rgba(148, 163, 184, 0.05), transparent 44%),
-              var(--bg-desktop);
+  background: var(--bg-desktop);
   color: var(--text-primary);
   font-family: var(--font-ui);
   font-size: 13px;
@@ -136,9 +136,13 @@ html, body {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--accent-emerald);
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+  padding: 3px 9px;
+  max-width: none;
+  overflow: visible;
+  white-space: nowrap;
 }
 
 .pill-status {
@@ -187,7 +191,8 @@ html, body {
 
 .seg-btn.active {
   background: var(--accent-primary);
-  color: #fff;
+  color: var(--accent-primary-ink, #101010);
+  font-weight: 600;
 }
 
 .win-util-btn, .win-ctrl-btn {
@@ -334,7 +339,7 @@ input[type="text"], input[type="password"] {
 
 input:focus {
   border-color: var(--accent-primary);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+  box-shadow: 0 0 0 2px rgba(255, 199, 153, 0.18);
 }
 
 .btn {
@@ -356,23 +361,23 @@ input:focus {
 .btn-primary {
   background: var(--accent-primary);
   border-color: transparent;
-  color: #fff;
+  color: var(--accent-primary-ink, #101010);
 }
 
 .btn-emerald {
   background: var(--accent-emerald);
   border-color: transparent;
-  color: #042f2e;
+  color: #101010;
 }
 
 .btn-danger {
-  background: rgba(239, 68, 68, 0.16);
-  border-color: rgba(239, 68, 68, 0.35);
-  color: #fca5a5;
+  background: rgba(255, 128, 128, 0.12);
+  border-color: rgba(255, 128, 128, 0.32);
+  color: #ff8080;
 }
 
 .btn-danger:hover {
-  background: rgba(239, 68, 68, 0.28);
+  background: rgba(255, 128, 128, 0.22);
 }
 
 .btn-ghost {
@@ -651,7 +656,8 @@ input:focus {
 
 .filter-btn.active {
   background: var(--accent-primary);
-  color: #fff;
+  color: var(--accent-primary-ink, #101010);
+  font-weight: 600;
   border-color: transparent;
 }
 
@@ -723,8 +729,8 @@ input:focus {
 
 .dock-item.active {
   border-color: var(--accent-primary);
-  color: var(--text-primary);
-  background: rgba(59, 130, 246, 0.16);
+  color: var(--accent-primary);
+  background: rgba(255, 199, 153, 0.1);
 }
 
 .dock-icon {
@@ -743,14 +749,8 @@ input:focus {
   .titlebar-left, .titlebar-center {
     gap: 6px;
   }
-  .brand-name {
-    display: none;
-  }
-  .pill-model {
-    max-width: 150px;
-  }
   .pill-status {
-    max-width: 130px;
+    max-width: 150px;
   }
   .seg-btn {
     padding: 4px 8px;
@@ -794,6 +794,11 @@ input:focus {
   --text-primary: #0f172a;
   --text-secondary: #475569;
   --text-muted: #64748b;
+  --accent-primary: #2563eb;
+  --accent-primary-ink: #ffffff;
+  --accent-emerald: #059669;
+  --accent-warn: #d97706;
+  --accent-danger: #dc2626;
   --border-hairline: rgba(15, 23, 42, 0.11);
   --shadow-os: 0 10px 30px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
