@@ -190,10 +190,36 @@ fn run_gui(initial_state: DashboardState) {
         cx.open_window(options, move |window, cx| {
             apply_mica_if_available(window, initial_state.theme_mode);
             let state = initial_state;
-            cx.new(|_| ZeroDragDashboard::new(state))
+            cx.new(|_| {
+                ZeroDragDashboard::new(state).with_verify_gemini(Arc::new(verify_and_save_gemini))
+            })
         })
         .detach_and_log_err(cx);
     });
+}
+
+fn verify_and_save_gemini(candidate: &str) -> Result<String, String> {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return Err("Clipboard does not contain a Gemini API key".to_string());
+    }
+    let client = zerodrag_llm::gemini::GeminiClient::new(
+        trimmed,
+        zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL,
+    )
+    .map_err(|e| e.to_string())?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let models = rt
+        .block_on(client.verify_key())
+        .map_err(|e| e.to_string())?;
+    vault::write_secret("gemini", "default", trimmed).map_err(|e| e.to_string())?;
+    Ok(format!(
+        "Verified & saved to DPAPI vault ({} models available)",
+        models.len()
+    ))
 }
 
 fn apply_mica_if_available(window: &mut Window, theme_mode: ThemeMode) {

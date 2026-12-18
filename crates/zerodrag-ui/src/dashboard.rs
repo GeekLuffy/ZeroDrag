@@ -1,7 +1,10 @@
 //! Glassmorphic GPUI dashboard view and state model for ZeroDrag.
 
+use std::sync::Arc;
+
 use gpui::{
-    Context, FontWeight, IntoElement, ParentElement, Render, Styled, Window, div, px, rgba,
+    Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window, div, px, rgba,
 };
 
 use crate::backdrop::{ThemeMode, ThemeTokens};
@@ -115,19 +118,63 @@ impl DashboardState {
     }
 }
 
+/// Callback type for verifying a pasted Gemini API key without storing it in UI state.
+pub type VerifyGeminiCallback = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
 /// Top-level GPUI glass dashboard view for ZeroDrag.
 pub struct ZeroDragDashboard {
     /// Current reactive dashboard state.
     pub state: DashboardState,
+    /// Optional callback invoked when the user clicks `"Paste & Verify Key"`.
+    pub on_verify_gemini: Option<VerifyGeminiCallback>,
 }
 
 impl ZeroDragDashboard {
     /// Creates a new [`ZeroDragDashboard`] with the given initial state.
     pub fn new(state: DashboardState) -> Self {
-        Self { state }
+        Self {
+            state,
+            on_verify_gemini: None,
+        }
     }
 
-    fn render_top_status_bar(&self, tokens: &ThemeTokens) -> impl IntoElement {
+    /// Attaches a Gemini API key verification callback to the dashboard.
+    pub fn with_verify_gemini(mut self, callback: VerifyGeminiCallback) -> Self {
+        self.on_verify_gemini = Some(callback);
+        self
+    }
+
+    /// Runs the configured Gemini verification hook against a transient key candidate,
+    /// updating `gemini_key_configured` and `status_message` without storing the raw key.
+    fn apply_gemini_verification(&mut self, candidate: &str) {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            self.state.status_message =
+                "Clipboard is empty — copy your Gemini API key first.".to_string();
+            return;
+        }
+
+        if let Some(hook) = self.on_verify_gemini.as_ref() {
+            match hook(trimmed) {
+                Ok(msg) => {
+                    self.state.set_gemini_key_configured(true);
+                    self.state.status_message = msg;
+                }
+                Err(err) => {
+                    self.state.set_gemini_key_configured(false);
+                    self.state.status_message = err;
+                }
+            }
+        } else {
+            self.state.status_message = "Gemini key verification hook is not wired.".to_string();
+        }
+    }
+
+    fn render_top_status_bar(
+        &self,
+        tokens: &ThemeTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let surface_elevated = tokens.surface_elevated.to_gpui_rgba();
         let border_subtle = tokens.border_subtle.to_gpui_rgba();
         let text_primary = tokens.text_primary.to_gpui_rgba();
@@ -161,6 +208,11 @@ impl ZeroDragDashboard {
             danger
         } else {
             text_secondary
+        };
+
+        let theme_label = match self.state.theme_mode {
+            ThemeMode::Dark => "Theme: Dark",
+            ThemeMode::Light => "Theme: Light",
         };
 
         div()
@@ -237,6 +289,25 @@ impl ZeroDragDashboard {
                     )
                     .child(
                         div()
+                            .id("theme-toggle")
+                            .cursor_pointer()
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(999.0))
+                            .bg(rgba(0xffffff10))
+                            .border_1()
+                            .border_color(border_subtle)
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(text_primary)
+                            .child(theme_label)
+                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                this.state.toggle_theme();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
                             .px(px(10.0))
                             .py(px(4.0))
                             .rounded(px(999.0))
@@ -251,7 +322,11 @@ impl ZeroDragDashboard {
             )
     }
 
-    fn render_center_cards(&self, tokens: &ThemeTokens) -> impl IntoElement {
+    fn render_center_cards(
+        &self,
+        tokens: &ThemeTokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let surface_elevated = tokens.surface_elevated.to_gpui_rgba();
         let border_subtle = tokens.border_subtle.to_gpui_rgba();
         let text_primary = tokens.text_primary.to_gpui_rgba();
@@ -332,9 +407,72 @@ impl ZeroDragDashboard {
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(text_secondary)
-                            .child(self.state.status_message.clone()),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(text_secondary)
+                                    .child(self.state.status_message.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("preview-clear")
+                                            .cursor_pointer()
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(8.0))
+                                            .bg(rgba(0xffffff12))
+                                            .border_1()
+                                            .border_color(border_subtle)
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text_secondary)
+                                            .child("Clear")
+                                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                                this.state.clear_preview();
+                                                this.state.status_message =
+                                                    "Action preview cleared.".to_string();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("preview-approve")
+                                            .cursor_pointer()
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(8.0))
+                                            .bg(rgba(0x22c55e28))
+                                            .border_1()
+                                            .border_color(border_subtle)
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(confirm)
+                                            .child("Approve")
+                                            .on_click(cx.listener(|this, _event, _window, cx| {
+                                                this.state.status_message = if this
+                                                    .state
+                                                    .preview_action
+                                                    .is_some()
+                                                {
+                                                    "Action approved for execution.".to_string()
+                                                } else {
+                                                    "No staged action to approve.".to_string()
+                                                };
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
                     ),
             )
             .child(
@@ -371,21 +509,55 @@ impl ZeroDragDashboard {
                     )
                     .child(
                         div()
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(8.0))
-                            .bg(key_badge_bg)
-                            .border_1()
-                            .border_color(border_subtle)
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(key_badge_text)
-                            .child(key_status_text),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("paste-verify-gemini-key")
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgba(0x60a5fa28))
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(accent)
+                                    .child("Paste & Verify Key")
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        if let Some(text) =
+                                            cx.read_from_clipboard().and_then(|item| item.text())
+                                        {
+                                            this.apply_gemini_verification(&text);
+                                        } else {
+                                            this.state.status_message =
+                                                "Clipboard is empty — copy your Gemini API key first."
+                                                    .to_string();
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(8.0))
+                                    .bg(key_badge_bg)
+                                    .border_1()
+                                    .border_color(border_subtle)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(key_badge_text)
+                                    .child(key_status_text),
+                            ),
                     ),
             )
     }
 
-    fn render_bottom_dock(&self, tokens: &ThemeTokens) -> impl IntoElement {
+    fn render_bottom_dock(&self, tokens: &ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
         let surface_elevated = tokens.surface_elevated.to_gpui_rgba();
         let border_subtle = tokens.border_subtle.to_gpui_rgba();
         let text_primary = tokens.text_primary.to_gpui_rgba();
@@ -402,6 +574,8 @@ impl ZeroDragDashboard {
             let fg = if is_active { accent } else { text_secondary };
 
             div()
+                .id(label)
+                .cursor_pointer()
                 .px(px(14.0))
                 .py(px(7.0))
                 .rounded(px(999.0))
@@ -416,6 +590,11 @@ impl ZeroDragDashboard {
                 })
                 .text_color(fg)
                 .child(label)
+                .on_click(cx.listener(move |this, _event, _window, cx| {
+                    if this.state.set_mode(label).is_ok() {
+                        cx.notify();
+                    }
+                }))
         };
 
         let voice_active = self.state.voice_state != "Idle";
@@ -447,6 +626,8 @@ impl ZeroDragDashboard {
             .child(mode_pill("Drive"))
             .child(
                 div()
+                    .id("voice-toggle")
+                    .cursor_pointer()
                     .px(px(14.0))
                     .py(px(7.0))
                     .rounded(px(999.0))
@@ -456,7 +637,17 @@ impl ZeroDragDashboard {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(voice_fg)
-                    .child(format!("Voice: {}", self.state.voice_state)),
+                    .child(format!("Voice: {}", self.state.voice_state))
+                    .on_click(cx.listener(|this, _event, _window, cx| {
+                        let next = if this.state.voice_state == "Idle" {
+                            "Listening"
+                        } else {
+                            "Idle"
+                        };
+                        if this.state.set_voice_state(next).is_ok() {
+                            cx.notify();
+                        }
+                    })),
             )
     }
 }
@@ -468,7 +659,7 @@ impl Default for ZeroDragDashboard {
 }
 
 impl Render for ZeroDragDashboard {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = ThemeTokens::for_mode(self.state.theme_mode);
 
         div()
@@ -481,9 +672,9 @@ impl Render for ZeroDragDashboard {
             .gap(px(14.0))
             .bg(tokens.surface_tint.to_gpui_rgba())
             .text_color(tokens.text_primary.to_gpui_rgba())
-            .child(self.render_top_status_bar(&tokens))
-            .child(self.render_center_cards(&tokens))
-            .child(self.render_bottom_dock(&tokens))
+            .child(self.render_top_status_bar(&tokens, cx))
+            .child(self.render_center_cards(&tokens, cx))
+            .child(self.render_bottom_dock(&tokens, cx))
     }
 }
 
@@ -558,5 +749,33 @@ mod tests {
 
         state.set_gemini_key_configured(true);
         assert!(state.gemini_key_configured);
+    }
+
+    #[test]
+    fn gemini_verification_hook_updates_state_without_storing_raw_key() {
+        let mut dashboard =
+            ZeroDragDashboard::new(DashboardState::new()).with_verify_gemini(Arc::new(|key| {
+                if key.starts_with("AIza") {
+                    Ok("Gemini key verified.".to_string())
+                } else {
+                    Err("Invalid key format.".to_string())
+                }
+            }));
+
+        let fake_secret = "AIzaSyTestSecretKey12345";
+        dashboard.apply_gemini_verification(fake_secret);
+        assert!(dashboard.state.gemini_key_configured);
+        assert_eq!(dashboard.state.status_message, "Gemini key verified.");
+        assert!(!dashboard.state.status_message.contains(fake_secret));
+
+        dashboard.apply_gemini_verification("not-a-key");
+        assert!(!dashboard.state.gemini_key_configured);
+        assert_eq!(dashboard.state.status_message, "Invalid key format.");
+
+        dashboard.apply_gemini_verification("   ");
+        assert_eq!(
+            dashboard.state.status_message,
+            "Clipboard is empty — copy your Gemini API key first."
+        );
     }
 }
