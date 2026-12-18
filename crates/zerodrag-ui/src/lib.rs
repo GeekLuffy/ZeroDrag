@@ -1,6 +1,7 @@
 //! ZeroDrag Windows 11 native glass UI and DirectComposition click-through overlay crate.
 
 pub mod backdrop;
+pub mod dashboard;
 pub mod overlay;
 
 pub use backdrop::{BackdropError, BackdropKind, ColorRgba, CornerPreference, ThemeMode, ThemeTokens};
