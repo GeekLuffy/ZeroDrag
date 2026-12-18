@@ -1,7 +1,9 @@
+pub mod agent;
 pub mod dsl;
 pub mod safety;
 pub mod traits;
 
+pub use agent::{AgentEvent, AgentLoop, PlannerBackend};
 pub use dsl::{ActionCommand, DslError, parse_action_line};
 pub use safety::{RiskTier, SafetyDecision, SafetyGate};
 pub use traits::{
