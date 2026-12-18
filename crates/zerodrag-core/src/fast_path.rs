@@ -178,6 +178,56 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 combo: "ctrl+z".into(),
             }));
         }
+        "select all" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+a".into(),
+            }));
+        }
+        "save" | "save file" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+s".into(),
+            }));
+        }
+        "new tab" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+t".into(),
+            }));
+        }
+        "close tab" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+w".into(),
+            }));
+        }
+        "next tab" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+tab".into(),
+            }));
+        }
+        "previous tab" | "prev tab" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+shift+tab".into(),
+            }));
+        }
+        "refresh" | "refresh page" | "reload" | "reload page" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "f5".into(),
+            }));
+        }
+        "go back" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "alt+left".into(),
+            }));
+        }
+        "go forward" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "alt+right".into(),
+            }));
+        }
+        "switch app" | "next app" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "alt+tab".into(),
+            }));
+        }
         "scroll up" => {
             return Some(FastPathPlan::Single(ActionCommand::Scroll {
                 dx: 0,
@@ -1012,5 +1062,37 @@ mod tests {
                 url: "https://mail.google.com/mail/?view=cm&fs=1".into()
             }))
         );
+    }
+
+    #[test]
+    fn resolves_browser_tab_and_editing_shortcuts() {
+        let cases = [
+            ("new tab", "ctrl+t"),
+            ("New tab.", "ctrl+t"),
+            ("close tab", "ctrl+w"),
+            ("next tab", "ctrl+tab"),
+            ("previous tab", "ctrl+shift+tab"),
+            ("prev tab", "ctrl+shift+tab"),
+            ("refresh", "f5"),
+            ("Refresh page.", "f5"),
+            ("reload", "f5"),
+            ("reload page", "f5"),
+            ("go back", "alt+left"),
+            ("go forward", "alt+right"),
+            ("select all", "ctrl+a"),
+            ("save", "ctrl+s"),
+            ("Save file.", "ctrl+s"),
+            ("switch app", "alt+tab"),
+            ("next app", "alt+tab"),
+        ];
+        for (input, combo) in cases {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::Press {
+                    combo: combo.into(),
+                })),
+                "unexpected resolution for {input:?}"
+            );
+        }
     }
 }
