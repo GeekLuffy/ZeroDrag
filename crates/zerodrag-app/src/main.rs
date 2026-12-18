@@ -3,6 +3,7 @@ mod runtime;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -145,10 +146,12 @@ async fn run_headless_demo(
 fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>) {
     let voice_enabled = Arc::new(AtomicBool::new(true));
     let active_mode = Arc::new(Mutex::new(initial_state.active_mode.clone()));
+    let (ui_tx, ui_rx) = std::sync::mpsc::channel();
     let (goal_tx, _capture_guard) = runtime::spawn_runtime_workers(
         safety_state,
         Arc::clone(&voice_enabled),
         Arc::clone(&active_mode),
+        ui_tx,
     );
 
     if voice_enabled.load(Ordering::SeqCst) {
@@ -159,7 +162,7 @@ fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>
 
     let app = gpui_platform::application();
     app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(740.0), px(380.0)), cx);
+        let bounds = Bounds::centered(None, size(px(680.0), px(400.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_background: WindowBackgroundAppearance::Blurred,
@@ -179,7 +182,7 @@ fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>
             let mode_for_submit = Arc::clone(&active_mode);
             let voice_toggle_flag = Arc::clone(&voice_enabled);
 
-            cx.new(|_| {
+            let view = cx.new(|_| {
                 ZeroDragDashboard::new(state)
                     .with_verify_gemini(Arc::new(verify_and_save_gemini))
                     .with_submit_goal(Arc::new(move |goal, mode| {
@@ -191,7 +194,34 @@ fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>
                     .with_toggle_voice(Arc::new(move |listening| {
                         voice_toggle_flag.store(listening, Ordering::SeqCst);
                     }))
+            });
+
+            let weak_view = view.downgrade();
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                    let mut updates = Vec::new();
+                    while let Ok(ev) = ui_rx.try_recv() {
+                        updates.push(ev);
+                    }
+                    if !updates.is_empty() {
+                        let res = weak_view.update(cx, |dash, cx| {
+                            for ev in updates {
+                                dash.state.apply_ui_update(ev);
+                            }
+                            cx.notify();
+                        });
+                        if res.is_err() {
+                            break;
+                        }
+                    }
+                }
             })
+            .detach();
+
+            view
         })
         .detach_and_log_err(cx);
     });

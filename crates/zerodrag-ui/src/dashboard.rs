@@ -21,6 +21,15 @@ pub const DEFAULT_PROVIDER: &str = "Google Gemini (Recommended)";
 /// Default Gemini model label shown alongside the active provider.
 pub const DEFAULT_MODEL: &str = "gemini-2.5-flash";
 
+/// Live updates pushed from background voice or agent workers into [`DashboardState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiUpdate {
+    Status(String),
+    VoiceState(String),
+    Preview { action: String, risk: String },
+    ClearPreview,
+}
+
 /// Reactive UI state model backing [`ZeroDragDashboard`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DashboardState {
@@ -133,6 +142,18 @@ impl DashboardState {
     /// Updates whether a valid Gemini BYOK (`AIza...`) API key is configured.
     pub fn set_gemini_key_configured(&mut self, configured: bool) {
         self.gemini_key_configured = configured;
+    }
+
+    /// Applies a background worker update to the dashboard state.
+    pub fn apply_ui_update(&mut self, update: UiUpdate) {
+        match update {
+            UiUpdate::Status(msg) => self.status_message = msg,
+            UiUpdate::VoiceState(state) => {
+                let _ = self.set_voice_state(&state);
+            }
+            UiUpdate::Preview { action, risk } => self.stage_preview(action, risk),
+            UiUpdate::ClearPreview => self.clear_preview(),
+        }
     }
 }
 
@@ -813,29 +834,50 @@ impl Render for ZeroDragDashboard {
             }
         };
 
+        let outer_backdrop = match self.state.theme_mode {
+            ThemeMode::Dark => rgba(0x00000014),
+            ThemeMode::Light => rgba(0xffffff14),
+        };
+        let glass_card_bg = match self.state.theme_mode {
+            ThemeMode::Dark => rgba(0x18181cd8),
+            ThemeMode::Light => rgba(0xfafafce0),
+        };
+
         div()
             .track_focus(&focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .flex()
             .flex_col()
             .items_center()
-            .justify_between()
+            .justify_center()
             .size_full()
-            .p(px(18.0))
-            .gap(px(14.0))
-            .bg(tokens.surface_tint.to_gpui_rgba())
+            .p(px(20.0))
+            .bg(outer_backdrop)
             .text_color(tokens.text_primary.to_gpui_rgba())
-            .child(self.render_header(&tokens, cx))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .w_full()
-                    .gap(px(10.0))
-                    .child(self.render_command_bar(&tokens, &focus_handle, cx))
-                    .child(self.render_status_and_preview(&tokens, cx)),
+                    .w(px(620.0))
+                    .max_w_full()
+                    .p(px(20.0))
+                    .gap(px(14.0))
+                    .rounded(px(14.0))
+                    .bg(glass_card_bg)
+                    .border_1()
+                    .border_color(tokens.border_subtle.to_gpui_rgba())
+                    .child(self.render_header(&tokens, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .gap(px(10.0))
+                            .child(self.render_command_bar(&tokens, &focus_handle, cx))
+                            .child(self.render_status_and_preview(&tokens, cx)),
+                    )
+                    .child(self.render_bottom_dock(&tokens, cx)),
             )
-            .child(self.render_bottom_dock(&tokens, cx))
     }
 }
 
