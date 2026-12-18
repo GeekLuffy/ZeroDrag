@@ -303,6 +303,64 @@ fn clear_logs() -> Result<(), String> {
     Ok(())
 }
 
+fn compute_default_logical_size(win: &tauri::WebviewWindow) -> (f64, f64) {
+    if let Ok(Some(monitor)) = win.current_monitor() {
+        let scale = monitor.scale_factor().max(1.0);
+        let phys = monitor.size();
+        let logical_w = (phys.width as f64) / scale;
+        let logical_h = (phys.height as f64) / scale;
+        let w = (logical_w * 0.55).round().clamp(680.0, 960.0);
+        let h = (logical_h * 0.55).round().clamp(440.0, 620.0);
+        (w, h)
+    } else {
+        (760.0, 480.0)
+    }
+}
+
+#[tauri::command]
+fn win_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn win_toggle_maximize(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let is_max = window.is_maximized().map_err(|e| e.to_string())?;
+    if is_max {
+        window.unmaximize().map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        window.maximize().map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+fn win_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.close().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn win_set_hud(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    window
+        .set_always_on_top(enabled)
+        .map_err(|e| e.to_string())?;
+    if enabled {
+        if window.is_maximized().unwrap_or(false) {
+            let _ = window.unmaximize();
+        }
+        window
+            .set_size(tauri::LogicalSize::new(640.0, 116.0))
+            .map_err(|e| e.to_string())?;
+    } else {
+        let (w, h) = compute_default_logical_size(&window);
+        window
+            .set_size(tauri::LogicalSize::new(w, h))
+            .map_err(|e| e.to_string())?;
+        let _ = window.center();
+    }
+    Ok(())
+}
+
 fn main() {
     zerodrag_win::init_dpi_awareness();
 
@@ -408,6 +466,10 @@ fn run_gui() {
             focus_window,
             snapshot_uia,
             clear_logs,
+            win_minimize,
+            win_toggle_maximize,
+            win_close,
+            win_set_hud,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -426,6 +488,10 @@ fn run_gui() {
                 .expect("failed to spawn ui bridge");
 
             if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unmaximize();
+                let (w, h) = compute_default_logical_size(&win);
+                let _ = win.set_size(tauri::LogicalSize::new(w, h));
+                let _ = win.center();
                 let _ = win.show();
             }
             Ok(())

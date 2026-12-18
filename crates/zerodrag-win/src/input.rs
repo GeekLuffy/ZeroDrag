@@ -393,7 +393,10 @@ impl InputInjector for WinInputInjector {
                 shell_open(url)
             }
             ActionCommand::LaunchApp { target } => {
-                crate::app_resolver::launch_app(target, shell_open)
+                crate::app_resolver::launch_app(target, shell_open)?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let _ = crate::uia::focus_window_by_query(target);
+                Ok(())
             }
             ActionCommand::ClipboardRead => read_clipboard_text().map(|_| ()),
             ActionCommand::ClipboardWrite { text } => write_clipboard_text(text),

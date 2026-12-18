@@ -251,7 +251,7 @@ where
             return Err(format!("element #{id} ({}) is disabled", initial.name));
         }
 
-        // Pre-action bounds verification inspired by Freefall: re-snapshot and ensure
+        // Pre-action bounds verification: re-snapshot and ensure
         // the target element hasn't shifted significantly before clicking.
         let verified = match self.uia.snapshot_foreground().await {
             Ok(fresh) => match fresh.get(idx) {

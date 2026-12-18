@@ -240,12 +240,16 @@
     const hudToggleBtn = document.getElementById("hudToggleBtn");
     let hudActive = false;
 
-    async function syncMaxIcon() {
-      if (!appWindow?.isMaximized) return;
+    async function syncMaxIcon(knownState) {
       try {
-        const isMax = await appWindow.isMaximized();
-        winMaxBtn.textContent = isMax ? "❐" : "□";
-        winMaxBtn.title = isMax ? "Restore" : "Maximize";
+        const isMax =
+          typeof knownState === "boolean"
+            ? knownState
+            : await appWindow?.isMaximized?.();
+        if (typeof isMax === "boolean") {
+          winMaxBtn.textContent = isMax ? "❐" : "□";
+          winMaxBtn.title = isMax ? "Restore" : "Maximize";
+        }
       } catch (_) {}
     }
 
@@ -256,35 +260,62 @@
       }
       document.body.classList.toggle("hud-mode", enabled);
       hudToggleBtn?.classList.toggle("active", enabled);
-      if (!appWindow) return;
       try {
-        await appWindow.setAlwaysOnTop?.(enabled);
-        const LogicalSize = window.__TAURI__?.dpi?.LogicalSize;
-        if (LogicalSize && appWindow.setSize) {
-          if (enabled) {
-            if (await appWindow.isMaximized?.()) {
-              await appWindow.unmaximize?.();
+        if (invoke) {
+          await invoke("win_set_hud", { enabled });
+        } else if (appWindow) {
+          await appWindow.setAlwaysOnTop?.(enabled);
+          const LogicalSize = window.__TAURI__?.dpi?.LogicalSize;
+          if (LogicalSize && appWindow.setSize) {
+            if (enabled) {
+              if (await appWindow.isMaximized?.()) {
+                await appWindow.unmaximize?.();
+              }
+              await appWindow.setSize(new LogicalSize(640, 116));
+            } else {
+              await appWindow.setSize(new LogicalSize(760, 480));
+              await appWindow.center?.();
             }
-            await appWindow.setSize(new LogicalSize(640, 120));
-          } else {
-            await appWindow.setSize(new LogicalSize(840, 540));
           }
         }
-        await syncMaxIcon();
+        await syncMaxIcon(false);
       } catch (e) {
         appendLog("error", `HUD toggle failed: ${e}`);
       }
     }
 
-    winMinBtn.addEventListener("click", () => appWindow?.minimize());
-    winMaxBtn.addEventListener("click", async () => {
-      if (hudActive) {
-        await setHudMode(false);
-      }
-      await appWindow?.toggleMaximize();
-      await syncMaxIcon();
+    winMinBtn.addEventListener("click", async () => {
+      try {
+        if (invoke) {
+          await invoke("win_minimize");
+        } else {
+          await appWindow?.minimize?.();
+        }
+      } catch (_) {}
     });
-    winCloseBtn.addEventListener("click", () => appWindow?.close());
+    winMaxBtn.addEventListener("click", async () => {
+      try {
+        if (hudActive) {
+          await setHudMode(false);
+        }
+        if (invoke) {
+          const isMax = await invoke("win_toggle_maximize");
+          await syncMaxIcon(isMax);
+        } else {
+          await appWindow?.toggleMaximize?.();
+          await syncMaxIcon();
+        }
+      } catch (_) {}
+    });
+    winCloseBtn.addEventListener("click", async () => {
+      try {
+        if (invoke) {
+          await invoke("win_close");
+        } else {
+          await appWindow?.close?.();
+        }
+      } catch (_) {}
+    });
     hudToggleBtn?.addEventListener("click", () => setHudMode(!hudActive));
     window.addEventListener("keydown", (e) => {
       if (e.ctrlKey && e.key.toLowerCase() === "h") {
