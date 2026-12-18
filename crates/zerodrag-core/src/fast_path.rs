@@ -195,6 +195,56 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: "https://www.youtube.com".into(),
             }));
         }
+        "open gmail" | "open mail" | "check mail" | "check email" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com".into(),
+            }));
+        }
+        "open google meet" | "open meet" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://meet.google.com".into(),
+            }));
+        }
+        "open google sheets" | "open sheets" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://sheets.google.com".into(),
+            }));
+        }
+        "open google docs" | "open docs" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://docs.google.com".into(),
+            }));
+        }
+        "open google slides" | "open slides" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://slides.google.com".into(),
+            }));
+        }
+        "open google drive" | "open drive" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://drive.google.com".into(),
+            }));
+        }
+        "open excel" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "excel.exe".into(),
+            }));
+        }
+        "open word" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "winword.exe".into(),
+            }));
+        }
+        "open powerpoint" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "powerpnt.exe".into(),
+            }));
+        }
+        "compose email" | "write email" | "new email" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/?view=cm&fs=1".into(),
+            }));
+        }
         "mute" | "unmute" => {
             return Some(FastPathPlan::Single(ActionCommand::ToggleMute));
         }
@@ -262,6 +312,20 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
             url: format!(
                 "https://www.youtube.com/results?search_query={}",
                 url_encode_query(query)
+            ),
+        }));
+    }
+
+    // Gmail compose with subject: "write/compose/new email about <topic>"
+    if let Some(topic) = strip_prefix_ci(trimmed, &lower, "write email about ")
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "compose email about "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "new email about "))
+        && !topic.is_empty()
+    {
+        return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+            url: format!(
+                "https://mail.google.com/mail/?view=cm&fs=1&su={}",
+                url_encode_query(topic)
             ),
         }));
     }
@@ -878,5 +942,75 @@ mod tests {
         assert_eq!(try_resolve_local("open main.rs"), None);
         assert_eq!(try_resolve_local("switch to dark mode"), None);
         assert_eq!(try_resolve_local("focus the editor"), None);
+    }
+
+    #[test]
+    fn resolves_productivity_shortcuts() {
+        assert_eq!(
+            try_resolve_local("open gmail"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open meet"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://meet.google.com".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open sheets"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://sheets.google.com".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("write email about leave"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/?view=cm&fs=1&su=leave".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open excel"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "excel.exe".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open google docs"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://docs.google.com".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open google slides"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://slides.google.com".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open google drive"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://drive.google.com".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open word"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "winword.exe".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open powerpoint"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "powerpnt.exe".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("compose email"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/?view=cm&fs=1".into()
+            }))
+        );
     }
 }
