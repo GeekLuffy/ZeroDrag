@@ -387,6 +387,9 @@ impl InputInjector for WinInputInjector {
             ActionCommand::FocusWindow { title } => {
                 crate::uia::focus_window_by_query(title).map(|_| ())
             }
+            ActionCommand::InvokeElement { name } => {
+                crate::uia::invoke_element_by_name(name).map(|_| ())
+            }
             ActionCommand::OpenUrl { url } => {
                 let lower = url.to_ascii_lowercase();
                 if !lower.starts_with("https://") && !lower.starts_with("http://") {

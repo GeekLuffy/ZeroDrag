@@ -233,6 +233,151 @@ pub fn focus_window_by_query(query: &str) -> Result<WindowInfo, String> {
     Ok(target)
 }
 
+/// Finds an enabled UI Automation element in the foreground window whose `Name`
+/// matches `query` (case-insensitive exact match first, then substring) and
+/// invokes its `IUIAutomationInvokePattern` without moving the physical cursor.
+pub fn invoke_element_by_name(query: &str) -> Result<String, String> {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return Err("invoke element query cannot be empty".into());
+    }
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
+            IUIAutomationInvokePattern, TreeScope_Subtree, UIA_InvokePatternId,
+            UIA_IsEnabledPropertyId, UIA_NamePropertyId,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        use windows::core::Interface;
+
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+
+        let coinit = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if coinit.is_err() && coinit != RPC_E_CHANGED_MODE {
+            return Err(format!("CoInitializeEx(STA) failed: {coinit:?}"));
+        }
+        let _com_guard = ComGuard(coinit.is_ok());
+
+        let automation: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("CoCreateInstance(CUIAutomation) failed: {e}"))?;
+
+        let cache_req: IUIAutomationCacheRequest = unsafe { automation.CreateCacheRequest() }
+            .map_err(|e| format!("CreateCacheRequest failed: {e}"))?;
+
+        (|| -> windows::core::Result<()> {
+            unsafe {
+                cache_req.AddProperty(UIA_NamePropertyId)?;
+                cache_req.AddProperty(UIA_IsEnabledPropertyId)?;
+                cache_req.SetTreeScope(TreeScope_Subtree)?;
+            }
+            Ok(())
+        })()
+        .map_err(|e| format!("IUIAutomationCacheRequest setup failed: {e}"))?;
+
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_invalid() {
+            return Err("no foreground window".into());
+        }
+
+        let root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_req) }
+            .map_err(|e| format!("ElementFromHandleBuildCache failed: {e}"))?;
+
+        struct MatchState {
+            needle: String,
+            exact: Option<(IUIAutomationElement, String)>,
+            substring: Option<(IUIAutomationElement, String)>,
+            visited: usize,
+        }
+
+        unsafe fn search_subtree(
+            element: &IUIAutomationElement,
+            depth: usize,
+            state: &mut MatchState,
+        ) {
+            if depth > MAX_UIA_DEPTH || state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+                return;
+            }
+            state.visited += 1;
+
+            let is_enabled = unsafe { element.CachedIsEnabled() }
+                .map(|b| b.as_bool())
+                .unwrap_or(false);
+
+            if is_enabled {
+                let raw_name = unsafe { element.CachedName() }
+                    .map(|b| b.to_string())
+                    .unwrap_or_default();
+                let lower = raw_name.trim().to_ascii_lowercase();
+                if !lower.is_empty() {
+                    if lower == state.needle {
+                        state.exact = Some((element.clone(), raw_name));
+                        return;
+                    } else if state.substring.is_none() && lower.contains(&state.needle) {
+                        state.substring = Some((element.clone(), raw_name));
+                    }
+                }
+            }
+
+            if let Ok(children) = unsafe { element.GetCachedChildren() } {
+                let len = unsafe { children.Length() }.unwrap_or(0);
+                for i in 0..len {
+                    if state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+                        break;
+                    }
+                    if let Ok(child) = unsafe { children.GetElement(i) } {
+                        unsafe { search_subtree(&child, depth + 1, state) };
+                    }
+                }
+            }
+        }
+
+        let mut state = MatchState {
+            needle,
+            exact: None,
+            substring: None,
+            visited: 0,
+        };
+        unsafe { search_subtree(&root, 0, &mut state) };
+
+        let (target, matched_name) = state
+            .exact
+            .or(state.substring)
+            .ok_or_else(|| format!("no enabled UI element matching \"{query}\""))?;
+
+        let pattern = unsafe { target.GetCurrentPattern(UIA_InvokePatternId) }.map_err(|e| {
+            format!("element \"{matched_name}\" does not support InvokePattern: {e}")
+        })?;
+        let invoke: IUIAutomationInvokePattern = pattern
+            .cast()
+            .map_err(|e| format!("failed to cast InvokePattern for \"{matched_name}\": {e}"))?;
+        unsafe { invoke.Invoke() }
+            .map_err(|e| format!("Invoke() failed for \"{matched_name}\": {e}"))?;
+
+        Ok(matched_name)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = needle;
+        Err("UI Automation invoke requires Windows".into())
+    }
+}
+
 #[cfg(windows)]
 fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Result<(), String>>) {
     use windows::Win32::System::Com::{
@@ -474,5 +619,11 @@ mod tests {
         let out = sanitize_ui_elements(input);
         assert_eq!(out[0].name, "Username");
         assert_eq!(out[1].name, "[REDACTED]");
+    }
+
+    #[test]
+    fn invoke_element_by_name_rejects_empty_query() {
+        assert!(invoke_element_by_name("").is_err());
+        assert!(invoke_element_by_name("   ").is_err());
     }
 }
