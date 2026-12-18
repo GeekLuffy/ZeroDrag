@@ -24,14 +24,10 @@ where
     // 2. Well-known Windows 11 aliases, install paths, and protocol URIs.
     if let Some(candidates) = known_app_candidates(&lower) {
         for candidate in candidates {
-            if candidate.contains(':') && !candidate.contains('\\') {
-                if shell_open(&candidate).is_ok() {
-                    return Ok(());
-                }
-            } else if Path::new(&candidate).exists() || !candidate.contains('\\') {
-                if shell_open(&candidate).is_ok() {
-                    return Ok(());
-                }
+            if (!candidate.contains('\\') || Path::new(&candidate).exists())
+                && shell_open(&candidate).is_ok()
+            {
+                return Ok(());
             }
         }
     }

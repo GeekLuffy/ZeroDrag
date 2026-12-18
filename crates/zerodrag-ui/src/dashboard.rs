@@ -736,7 +736,6 @@ impl ZeroDragDashboard {
         let border_subtle = tokens.border_subtle.to_gpui_rgba();
         let text_primary = tokens.text_primary.to_gpui_rgba();
         let text_secondary = tokens.text_secondary.to_gpui_rgba();
-        let accent = tokens.accent.to_gpui_rgba();
         let confirm = tokens.confirm.to_gpui_rgba();
 
         let mut container = div().flex().flex_col().w_full().gap(px(8.0));

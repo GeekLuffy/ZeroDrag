@@ -71,6 +71,7 @@ impl MultiProviderPlanner {
         Self { config }
     }
 
+    #[allow(dead_code)]
     pub fn from_gemini_key(api_key: impl Into<String>, model: impl Into<String>) -> Self {
         Self::new(Arc::new(RwLock::new(PlannerConfig {
             provider: ProviderKind::Gemini,
