@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
 use crate::{
-    AgentMode, CapturedFrame, InputInjector, SafetyDecision, SafetyGate, ScreenSource, UiaProvider,
-    parse_action_line,
+    AgentMode, CapturedFrame, InputInjector, SafetyDecision, SafetyGate, ScreenSource, UiElement,
+    UiaProvider, parse_action_line,
 };
 
 /// Events emitted by the agent loop to the UI / tray / overlay.
@@ -51,6 +51,8 @@ where
     pub abort_flag: Arc<AtomicBool>,
     pub events: mpsc::Sender<AgentEvent>,
     pub step_history: Vec<String>,
+    pub cached_elements: Vec<UiElement>,
+    pub last_frame_hash: Option<u64>,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -60,6 +62,15 @@ where
     P: PlannerBackend,
     I: InputInjector,
 {
+    fn fnv1a_64(bytes: &[u8]) -> u64 {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash
+    }
+
     pub async fn run_step(&mut self, goal: &str) -> Result<bool, String> {
         if self.abort_flag.load(Ordering::SeqCst) {
             let _ = self.injector.release_all_modifiers().await;
@@ -81,7 +92,18 @@ where
             return Ok(true);
         }
 
-        let elements = self.uia.snapshot_foreground().await.unwrap_or_default();
+        let elements = if let Some(ref f) = frame {
+            let fresh = self.uia.snapshot_foreground().await.unwrap_or_default();
+            self.cached_elements = fresh.clone();
+            self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
+            fresh
+        } else if !self.cached_elements.is_empty() {
+            self.cached_elements.clone()
+        } else {
+            let fresh = self.uia.snapshot_foreground().await.unwrap_or_default();
+            self.cached_elements = fresh.clone();
+            fresh
+        };
         let windows = self.uia.list_windows().await.unwrap_or_default();
 
         // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
@@ -251,24 +273,25 @@ where
             return Err(format!("element #{id} ({}) is disabled", initial.name));
         }
 
-        // Pre-action bounds verification: re-snapshot and ensure
-        // the target element hasn't shifted significantly before clicking.
-        let verified = match self.uia.snapshot_foreground().await {
-            Ok(fresh) => match fresh.get(idx) {
-                Some(el) if el.name == initial.name && el.control_type == initial.control_type => {
-                    let dx = (el.bounds[0] - initial.bounds[0]).abs();
-                    let dy = (el.bounds[1] - initial.bounds[1]).abs();
-                    if dx > 48 || dy > 48 {
-                        return Err(format!(
-                            "aborted: element #{id} ({}) shifted by ({dx}, {dy})px before action",
-                            el.name
-                        ));
-                    }
-                    el.bounds
+        // Pre-action bounds verification: query targeted element bounds first
+        // to avoid re-snapshotting the entire UIA tree.
+        let verified = match self
+            .uia
+            .verify_element_bounds(&initial.name, &initial.control_type)
+            .await
+        {
+            Ok(Some(bounds)) => {
+                let dx = (bounds[0] - initial.bounds[0]).abs();
+                let dy = (bounds[1] - initial.bounds[1]).abs();
+                if dx > 48 || dy > 48 {
+                    return Err(format!(
+                        "aborted: element #{id} ({}) shifted by ({dx}, {dy})px before action",
+                        initial.name
+                    ));
                 }
-                _ => initial.bounds,
-            },
-            Err(_) => initial.bounds,
+                bounds
+            }
+            Ok(None) | Err(_) => initial.bounds,
         };
 
         let width = verified[2] - verified[0];
@@ -348,11 +371,114 @@ mod tests {
             abort_flag: abort,
             events: tx,
             step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
         };
 
         let cont = agent.run_step("test").await.unwrap();
         assert!(!cont);
         assert!(agent.injector.released.load(Ordering::SeqCst));
         assert!(matches!(rx.recv().await, Some(AgentEvent::Aborted(_))));
+    }
+
+    #[tokio::test]
+    async fn reuses_cached_elements_when_next_frame_returns_none_on_step_2() {
+        use std::collections::VecDeque;
+        use std::sync::atomic::AtomicUsize;
+
+        struct SequenceScreen {
+            frames: VecDeque<Option<CapturedFrame>>,
+        }
+        #[async_trait::async_trait]
+        impl ScreenSource for SequenceScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(self.frames.pop_front().unwrap_or(None))
+            }
+        }
+
+        struct CountingUia {
+            snapshot_calls: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl UiaProvider for CountingUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                self.snapshot_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![UiElement {
+                    name: "Save".to_string(),
+                    control_type: "Button".to_string(),
+                    bounds: [10, 150, 110, 190],
+                    is_enabled: true,
+                    is_password: false,
+                }])
+            }
+        }
+
+        struct RecordingPlanner {
+            lines: Mutex<VecDeque<&'static str>>,
+            summaries: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl PlannerBackend for RecordingPlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                ui_summary: &str,
+            ) -> Result<String, String> {
+                self.summaries.lock().unwrap().push(ui_summary.to_string());
+                Ok(self
+                    .lines
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or("done")
+                    .to_string())
+            }
+        }
+
+        let snapshot_calls = Arc::new(AtomicUsize::new(0));
+        let (tx, _rx) = mpsc::channel(16);
+        let mut agent = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: SequenceScreen {
+                frames: VecDeque::from([
+                    Some(CapturedFrame {
+                        width: 100,
+                        height: 100,
+                        jpeg_bytes: bytes::Bytes::from_static(b"frame-1"),
+                        secure_desktop_active: false,
+                    }),
+                    None,
+                ]),
+            },
+            uia: CountingUia {
+                snapshot_calls: Arc::clone(&snapshot_calls),
+            },
+            planner: RecordingPlanner {
+                lines: Mutex::new(VecDeque::from(["click #1", "click 50 50"])),
+                summaries: Mutex::new(Vec::new()),
+            },
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+        };
+
+        assert!(agent.run_step("save file").await.unwrap());
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert!(agent.last_frame_hash.is_some());
+        assert_eq!(agent.cached_elements.len(), 1);
+
+        assert!(agent.run_step("save file").await.unwrap());
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        let summaries = agent.planner.summaries.lock().unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert!(summaries[1].contains("#1 [Button] \"Save\""));
     }
 }

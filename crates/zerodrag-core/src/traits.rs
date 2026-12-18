@@ -42,6 +42,13 @@ pub trait UiaProvider: Send + Sync {
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, String> {
         Ok(Vec::new())
     }
+    async fn verify_element_bounds(
+        &self,
+        _name: &str,
+        _control_type: &str,
+    ) -> Result<Option<[i32; 4]>, String> {
+        Ok(None)
+    }
 }
 
 #[async_trait]

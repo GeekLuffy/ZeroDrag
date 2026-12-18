@@ -88,6 +88,18 @@ impl UiaProvider for WinUiaProvider {
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, String> {
         Ok(enumerate_visible_windows())
     }
+
+    async fn verify_element_bounds(
+        &self,
+        name: &str,
+        control_type: &str,
+    ) -> Result<Option<[i32; 4]>, String> {
+        let elements = self.snapshot_foreground().await?;
+        Ok(elements
+            .into_iter()
+            .find(|e| e.name == name && e.control_type == control_type)
+            .map(|e| e.bounds))
+    }
 }
 
 /// Enumerates visible top-level application windows on Windows 11.
