@@ -616,6 +616,50 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     }
 }
 
+/// Packs `(x, y)` client coordinates into a Win32 `LPARAM` (`MAKELPARAM`).
+pub fn pack_lparam(x: i32, y: i32) -> isize {
+    (((y as u16 as usize) << 16) | (x as u16 as usize)) as isize
+}
+
+/// Sends a background left-click via `PostMessageW` to the window at `(screen_x, screen_y)`
+/// without moving the physical mouse cursor.
+pub fn post_click_at_screen_point(screen_x: i32, screen_y: i32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
+        };
+
+        let pt = POINT {
+            x: screen_x,
+            y: screen_y,
+        };
+        unsafe {
+            let hwnd = WindowFromPoint(pt);
+            if hwnd.is_invalid() || hwnd.0.is_null() {
+                return Err(format!(
+                    "WindowFromPoint returned null at ({screen_x}, {screen_y})"
+                ));
+            }
+            let mut rect = RECT::default();
+            GetWindowRect(hwnd, &mut rect).map_err(|e| format!("GetWindowRect failed: {e}"))?;
+            let lparam = LPARAM(pack_lparam(screen_x - rect.left, screen_y - rect.top));
+            const MK_LBUTTON: usize = 0x0001;
+            PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(MK_LBUTTON), lparam)
+                .map_err(|e| format!("PostMessageW(WM_LBUTTONDOWN) failed: {e}"))?;
+            PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(0), lparam)
+                .map_err(|e| format!("PostMessageW(WM_LBUTTONUP) failed: {e}"))?;
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (screen_x, screen_y);
+        Err("post_click_at_screen_point requires Windows".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,5 +699,23 @@ mod tests {
         assert!(parse_key_combo("").is_err());
         assert!(parse_key_combo("ctrl+").is_err());
         assert!(parse_key_combo("f13").is_err());
+    }
+
+    #[test]
+    fn pack_lparam_positive_coords() {
+        assert_eq!(pack_lparam(10, 20), (20 << 16) | 10);
+        assert_eq!(pack_lparam(0x1234, 0x5678), 0x5678_1234);
+    }
+
+    #[test]
+    fn pack_lparam_zero() {
+        assert_eq!(pack_lparam(0, 0), 0);
+    }
+
+    #[test]
+    fn pack_lparam_masks_negative_coords_to_16_bit() {
+        assert_eq!(pack_lparam(-1, -1), 0xFFFF_FFFF);
+        assert_eq!(pack_lparam(-10, 5), (5 << 16) | ((-10i16 as u16) as isize));
+        assert_eq!(pack_lparam(5, -10), (((-10i16 as u16) as isize) << 16) | 5);
     }
 }
