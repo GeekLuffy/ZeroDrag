@@ -110,6 +110,9 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
             }
             (RiskTier::Tier1Low, format!("Focus window: {title}"))
         }
+        ActionCommand::CloseWindow { title } => {
+            (RiskTier::Tier1Low, format!("Close window: {title}"))
+        }
         ActionCommand::OpenUrl { url } => {
             let lower = url.to_ascii_lowercase();
             if lower.starts_with("https://") || lower.starts_with("http://") {

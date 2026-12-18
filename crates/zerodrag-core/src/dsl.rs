@@ -32,6 +32,7 @@ pub enum ActionCommand {
     Press { combo: String },
     InvokeElement { name: String },
     FocusWindow { title: String },
+    CloseWindow { title: String },
     OpenUrl { url: String },
     LaunchApp { target: String },
     ClipboardRead,
@@ -152,6 +153,16 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
             Ok(ActionCommand::FocusWindow {
                 title: unquote(rest),
             })
+        }
+        "close" => {
+            let title = unquote(rest);
+            if title.is_empty() {
+                return Err(DslError::InvalidArgs(
+                    "close".into(),
+                    "missing window title".into(),
+                ));
+            }
+            Ok(ActionCommand::CloseWindow { title })
         }
         "open_url" => {
             let url = unquote(rest);
@@ -323,6 +334,16 @@ mod tests {
             parse_action_line("clipboard_read").unwrap(),
             ActionCommand::ClipboardRead
         );
+        assert_eq!(
+            parse_action_line(r#"close "Calculator""#).unwrap(),
+            ActionCommand::CloseWindow {
+                title: "Calculator".into()
+            }
+        );
+        assert!(matches!(
+            parse_action_line("close"),
+            Err(DslError::InvalidArgs(_, _))
+        ));
     }
 
     #[test]

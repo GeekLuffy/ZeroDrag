@@ -59,6 +59,94 @@ pub fn try_resolve_local(goal: &str) -> Option<FastPathPlan> {
         return None;
     }
 
+    if let Some(clauses) = split_compound_clauses(trimmed) {
+        return resolve_compound_clauses(&clauses);
+    }
+
+    try_resolve_single_local(trimmed)
+}
+
+fn resolve_compound_clauses(clauses: &[&str]) -> Option<FastPathPlan> {
+    let mut all_steps = Vec::new();
+    let mut summaries = Vec::with_capacity(clauses.len());
+
+    for clause in clauses {
+        let plan = try_resolve_single_local(clause)?;
+        let (steps, summary) = plan.into_steps();
+        all_steps.extend(steps);
+        summaries.push(summary);
+    }
+
+    if all_steps.is_empty() {
+        return None;
+    }
+
+    let last_idx = all_steps.len() - 1;
+    for (idx, step) in all_steps.iter_mut().enumerate() {
+        if idx < last_idx && is_window_changing(&step.command) && step.delay_ms < 300 {
+            step.delay_ms = 300;
+        }
+    }
+
+    Some(FastPathPlan::Sequence {
+        steps: all_steps,
+        done_summary: summaries.join("; "),
+    })
+}
+
+fn is_window_changing(cmd: &ActionCommand) -> bool {
+    matches!(
+        cmd,
+        ActionCommand::CloseWindow { .. }
+            | ActionCommand::LaunchApp { .. }
+            | ActionCommand::FocusWindow { .. }
+            | ActionCommand::OpenUrl { .. }
+            | ActionCommand::WindowSnap { .. }
+    )
+}
+
+fn split_compound_clauses(input: &str) -> Option<Vec<&str>> {
+    const SEPARATORS: &[&str] = &[", then ", " then ", ", and ", ", "];
+    let lower = input.to_ascii_lowercase();
+    let mut clauses = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    let mut found_sep = false;
+
+    while i < lower.len() {
+        if let Some(sep) = SEPARATORS.iter().find(|&&s| lower[i..].starts_with(s)) {
+            let clause = input[start..i].trim();
+            if clause.is_empty() {
+                return None;
+            }
+            clauses.push(clause);
+            found_sep = true;
+            i += sep.len();
+            start = i;
+        } else {
+            let ch_len = lower[i..].chars().next()?.len_utf8();
+            i += ch_len;
+        }
+    }
+
+    if !found_sep {
+        return None;
+    }
+
+    let tail = input[start..].trim();
+    if tail.is_empty() {
+        return None;
+    }
+    clauses.push(tail);
+    Some(clauses)
+}
+
+fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
+    let trimmed = goal.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
     let lower = trimmed.to_ascii_lowercase();
 
     // Exact standalone phrases (checked before cue guardrails so "copy that" works).
@@ -232,6 +320,16 @@ pub fn try_resolve_local(goal: &str) -> Option<FastPathPlan> {
         }));
     }
 
+    // Window close: "close <win>"
+    if let Some(title) = strip_prefix_ci(trimmed, &lower, "close ")
+        && !title.is_empty()
+        && !lower.contains(" and ")
+    {
+        return Some(FastPathPlan::Single(ActionCommand::CloseWindow {
+            title: title.to_string(),
+        }));
+    }
+
     None
 }
 
@@ -249,6 +347,7 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
         ActionCommand::Press { combo } => format!("press {combo}"),
         ActionCommand::InvokeElement { name } => format!("invoke \"{name}\""),
         ActionCommand::FocusWindow { title } => format!("focus \"{title}\""),
+        ActionCommand::CloseWindow { title } => format!("close \"{title}\""),
         ActionCommand::OpenUrl { url } => format!("open_url \"{url}\""),
         ActionCommand::LaunchApp { target } => format!("launch \"{target}\""),
         ActionCommand::ClipboardRead => "clipboard_read".into(),
@@ -599,6 +698,54 @@ mod tests {
                 script: "Get-Date".into()
             }),
             "run_ps \"Get-Date\""
+        );
+        assert_eq!(
+            format_action_command(&ActionCommand::CloseWindow {
+                title: "Calculator".into()
+            }),
+            "close \"Calculator\""
+        );
+    }
+
+    #[test]
+    fn resolves_close_and_compound_sequences() {
+        assert_eq!(
+            try_resolve_local("close calculator"),
+            Some(FastPathPlan::Single(ActionCommand::CloseWindow {
+                title: "calculator".into()
+            }))
+        );
+
+        let plan = try_resolve_local("close calculator, open spotify").unwrap();
+        assert_eq!(
+            plan,
+            FastPathPlan::Sequence {
+                steps: vec![
+                    FastPathStep {
+                        command: ActionCommand::CloseWindow {
+                            title: "calculator".into(),
+                        },
+                        delay_ms: 300,
+                    },
+                    FastPathStep {
+                        command: ActionCommand::LaunchApp {
+                            target: "spotify".into(),
+                        },
+                        delay_ms: 0,
+                    },
+                ],
+                done_summary:
+                    "Executed (local): close \"calculator\"; Executed (local): launch \"spotify\""
+                        .into(),
+            }
+        );
+
+        assert!(try_resolve_local("close calculator, then open spotify").is_some());
+        assert!(try_resolve_local("close calculator then open spotify").is_some());
+        assert!(try_resolve_local("close calculator, and open spotify").is_some());
+        assert_eq!(
+            try_resolve_local("close calculator, open spotify and play shape of you"),
+            None
         );
     }
 }

@@ -18,6 +18,7 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
   open_url \"https://...\"   (preferred for opening websites in the default browser)
   launch \"app.exe\"         (launch a Windows app or executable)
   focus \"Window Title\"     (focus an open window by title or process name)
+  close \"Window Title\"     (focus and close an open window by title or process name)
   click #ID                  (click numbered UI element #ID from <foreground_elements>)
   type #ID \"text\"          (click #ID and type text; append {ENTER} to submit)
   invoke \"Element Name\"    (invoke a UIA button/control by name)
@@ -44,6 +45,7 @@ Rules:
 - For Calculator math (e.g. 2 + 2): once Calculator is open/focused, immediately emit type \"2+2=\" (faster than clicking digit buttons one by one), then verify the result on screen and emit done \"...\".
 - To open YouTube and search/play a video (e.g. Ed Sheeran Shape of You): use open_url \"https://www.youtube.com/results?search_query=Ed+Sheeran+Shape+of+You\", wait 2000 if still loading, then click #ID on the matching video [Link] in <foreground_elements> (never click the top search bar or filter chips). Verify the video page opened before emitting done \"...\".
 - For Spotify: use launch \"Spotify\", then click #ID or press \"ctrl+l\" and type the song name + {ENTER}, or press \"space\" to play/pause.
+- For multi-stage chaining (e.g. \"close calculator, open spotify and play shape of you\"): execute each stage in order (e.g. close \"Calculator\", launch \"Spotify\", press \"ctrl+l\", type \"Shape of You{ENTER}\", click #ID on the play/result element, then done \"...\").
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
 - Prefer numbered #ID elements from <foreground_elements> over raw coordinates.
 - If the goal is already satisfied, output: done \"...\"";

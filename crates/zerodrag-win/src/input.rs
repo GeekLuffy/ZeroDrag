@@ -387,6 +387,10 @@ impl InputInjector for WinInputInjector {
             ActionCommand::FocusWindow { title } => {
                 crate::uia::focus_window_by_query(title).map(|_| ())
             }
+            ActionCommand::CloseWindow { title } => {
+                crate::uia::focus_window_by_query(title).map(|_| ())?;
+                self.send_vk_combo(&[0x12, 0x73]).await // VK_MENU + VK_F4
+            }
             ActionCommand::InvokeElement { name } => {
                 crate::uia::invoke_element_by_name(name).map(|_| ())
             }
