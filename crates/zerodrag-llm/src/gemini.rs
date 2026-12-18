@@ -925,6 +925,180 @@ impl GeminiLiveClient {
     }
 }
 
+/// Converts signed 16-bit PCM samples into little-endian bytes for Gemini Live.
+pub fn pcm16_i16_to_le_bytes(pcm16: &[i16]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(pcm16.len() * 2);
+    for sample in pcm16 {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
+    bytes
+}
+
+fn format_live_model_name(model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        format!("models/{DEFAULT_GEMINI_MODEL}")
+    } else if trimmed.starts_with("models/") {
+        trimmed.to_string()
+    } else {
+        format!("models/{trimmed}")
+    }
+}
+
+/// Full-duplex WebSocket session for Gemini Multimodal Live (`BidiGenerateContent`).
+///
+/// Decouples outbound audio/frame writes from inbound server event reads via a
+/// background `tokio::select!` task so callers can stream PCM16/JPEG frames while
+/// concurrently receiving `LiveServerEvent`s (including barge-in `interrupted` flags).
+pub struct GeminiLiveSession {
+    out_tx: tokio::sync::mpsc::Sender<serde_json::Value>,
+    in_rx: tokio::sync::mpsc::Receiver<Result<LiveServerEvent, String>>,
+}
+
+impl GeminiLiveSession {
+    pub async fn connect(
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Result<Self, String> {
+        let model_str = model.into();
+        let config = LiveSetupConfig {
+            model: format_live_model_name(&model_str),
+            ..Default::default()
+        };
+        Self::connect_with_url(GEMINI_LIVE_WS_URL, api_key, &config).await
+    }
+
+    pub async fn connect_with_url(
+        ws_url: &str,
+        api_key: impl Into<String>,
+        config: &LiveSetupConfig,
+    ) -> Result<Self, String> {
+        let client = GeminiLiveClient::connect_with_url(ws_url, api_key, config)
+            .await
+            .map_err(|e| e.to_string())?;
+        let GeminiLiveClient { mut ws, api_key } = client;
+
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<serde_json::Value>(64);
+        let (in_tx, in_rx) = tokio::sync::mpsc::channel::<Result<LiveServerEvent, String>>(64);
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    maybe_out = out_rx.recv() => {
+                        match maybe_out {
+                            Some(msg) => {
+                                let text = match serde_json::to_string(&msg) {
+                                    Ok(t) => t,
+                                    Err(e) => {
+                                        let _ = in_tx.send(Err(sanitize_error(&e.to_string(), &api_key))).await;
+                                        break;
+                                    }
+                                };
+                                if let Err(e) = ws.send(Message::Text(text.into())).await {
+                                    let _ = in_tx.send(Err(sanitize_error(&e.to_string(), &api_key))).await;
+                                    break;
+                                }
+                            }
+                            None => {
+                                let _ = ws.close(None).await;
+                                break;
+                            }
+                        }
+                    }
+                    maybe_in = ws.next() => {
+                        match maybe_in {
+                            Some(Ok(Message::Text(text))) => {
+                                let ev = parse_live_server_event(text.as_ref(), &api_key)
+                                    .map_err(|e| e.to_string());
+                                if in_tx.send(ev).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(Ok(Message::Binary(bin))) => {
+                                let ev = std::str::from_utf8(bin.as_ref())
+                                    .map_err(|e| {
+                                        ProviderError::Transport(sanitize_error(&e.to_string(), &api_key))
+                                            .to_string()
+                                    })
+                                    .and_then(|t| parse_live_server_event(t, &api_key).map_err(|e| e.to_string()));
+                                if in_tx.send(ev).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(Ok(Message::Ping(payload))) => {
+                                if let Err(e) = ws.send(Message::Pong(payload)).await {
+                                    let _ = in_tx.send(Err(sanitize_error(&e.to_string(), &api_key))).await;
+                                    break;
+                                }
+                            }
+                            Some(Ok(Message::Close(_))) | None => break,
+                            Some(Ok(_)) => {}
+                            Some(Err(e)) => {
+                                let _ = in_tx.send(Err(sanitize_error(&e.to_string(), &api_key))).await;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self { out_tx, in_rx })
+    }
+
+    pub async fn send_audio_pcm16(&mut self, pcm16: &[i16]) -> Result<(), String> {
+        let bytes = pcm16_i16_to_le_bytes(pcm16);
+        let msg = build_pcm16_audio_message(&bytes, 16_000);
+        self.out_tx
+            .send(msg)
+            .await
+            .map_err(|_| "live session closed".to_string())
+    }
+
+    pub async fn send_jpeg_frame(&mut self, jpeg: &[u8]) -> Result<(), String> {
+        let msg = build_jpeg_frame_message(jpeg);
+        self.out_tx
+            .send(msg)
+            .await
+            .map_err(|_| "live session closed".to_string())
+    }
+
+    pub async fn send_text(&mut self, text: &str) -> Result<(), String> {
+        let msg = serde_json::json!({
+            "clientContent": {
+                "turns": [{
+                    "role": "user",
+                    "parts": [{ "text": text }]
+                }],
+                "turnComplete": true
+            }
+        });
+        self.out_tx
+            .send(msg)
+            .await
+            .map_err(|_| "live session closed".to_string())
+    }
+
+    pub async fn send_tool_response(
+        &mut self,
+        function_responses: Vec<serde_json::Value>,
+    ) -> Result<(), String> {
+        let msg = serde_json::json!({
+            "toolResponse": {
+                "functionResponses": function_responses
+            }
+        });
+        self.out_tx
+            .send(msg)
+            .await
+            .map_err(|_| "live session closed".to_string())
+    }
+
+    pub async fn next_event(&mut self) -> Option<Result<LiveServerEvent, String>> {
+        self.in_rx.recv().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1145,6 +1319,45 @@ mod tests {
             r#"{"id":"int_123","outputs":[{"type":"text","text":"invoke \"YouTube\""}]}"#;
         let text = parse_interaction_output_text(sample_resp, secret).unwrap();
         assert_eq!(text, "invoke \"YouTube\"");
+    }
+
+    #[test]
+    fn encodes_i16_pcm16_samples_to_little_endian_live_chunk() {
+        let samples: [i16; 3] = [0x0102, -1, 0];
+        let le_bytes = pcm16_i16_to_le_bytes(&samples);
+        assert_eq!(le_bytes, vec![0x02, 0x01, 0xFF, 0xFF, 0x00, 0x00]);
+
+        let msg = build_pcm16_audio_message(&le_bytes, 16_000);
+        assert_eq!(
+            msg["realtimeInput"]["mediaChunks"][0]["mimeType"],
+            "audio/pcm;rate=16000"
+        );
+        assert_eq!(
+            msg["realtimeInput"]["mediaChunks"][0]["data"],
+            BASE64.encode(&le_bytes)
+        );
+    }
+
+    #[test]
+    fn normalizes_live_model_names() {
+        assert_eq!(
+            format_live_model_name("gemini-2.5-flash-native-audio-preview-12-2025"),
+            "models/gemini-2.5-flash-native-audio-preview-12-2025"
+        );
+        assert_eq!(
+            format_live_model_name("models/gemini-3.5-flash-lite"),
+            "models/gemini-3.5-flash-lite"
+        );
+        assert_eq!(
+            format_live_model_name("  "),
+            format!("models/{DEFAULT_GEMINI_MODEL}")
+        );
+    }
+
+    #[tokio::test]
+    async fn live_session_rejects_empty_api_key() {
+        let res = GeminiLiveSession::connect("   ", DEFAULT_GEMINI_MODEL).await;
+        assert!(res.is_err());
     }
 }
 
