@@ -234,9 +234,65 @@
     initDockMagnification();
 
     // Window controls
-    document.getElementById("winMinBtn").addEventListener("click", () => appWindow?.minimize());
-    document.getElementById("winMaxBtn").addEventListener("click", () => appWindow?.toggleMaximize());
-    document.getElementById("winCloseBtn").addEventListener("click", () => appWindow?.close());
+    const winMinBtn = document.getElementById("winMinBtn");
+    const winMaxBtn = document.getElementById("winMaxBtn");
+    const winCloseBtn = document.getElementById("winCloseBtn");
+    const hudToggleBtn = document.getElementById("hudToggleBtn");
+    let hudActive = false;
+
+    async function syncMaxIcon() {
+      if (!appWindow?.isMaximized) return;
+      try {
+        const isMax = await appWindow.isMaximized();
+        winMaxBtn.textContent = isMax ? "❐" : "□";
+        winMaxBtn.title = isMax ? "Restore" : "Maximize";
+      } catch (_) {}
+    }
+
+    async function setHudMode(enabled) {
+      hudActive = enabled;
+      if (enabled && state.activePage !== "command") {
+        switchPage("command");
+      }
+      document.body.classList.toggle("hud-mode", enabled);
+      hudToggleBtn?.classList.toggle("active", enabled);
+      if (!appWindow) return;
+      try {
+        await appWindow.setAlwaysOnTop?.(enabled);
+        const LogicalSize = window.__TAURI__?.dpi?.LogicalSize;
+        if (LogicalSize && appWindow.setSize) {
+          if (enabled) {
+            if (await appWindow.isMaximized?.()) {
+              await appWindow.unmaximize?.();
+            }
+            await appWindow.setSize(new LogicalSize(640, 120));
+          } else {
+            await appWindow.setSize(new LogicalSize(840, 540));
+          }
+        }
+        await syncMaxIcon();
+      } catch (e) {
+        appendLog("error", `HUD toggle failed: ${e}`);
+      }
+    }
+
+    winMinBtn.addEventListener("click", () => appWindow?.minimize());
+    winMaxBtn.addEventListener("click", async () => {
+      if (hudActive) {
+        await setHudMode(false);
+      }
+      await appWindow?.toggleMaximize();
+      await syncMaxIcon();
+    });
+    winCloseBtn.addEventListener("click", () => appWindow?.close());
+    hudToggleBtn?.addEventListener("click", () => setHudMode(!hudActive));
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        setHudMode(!hudActive);
+      }
+    });
+    syncMaxIcon();
 
     // Appearance toggles
     document.getElementById("themeToggleBtn").addEventListener("click", () => {
