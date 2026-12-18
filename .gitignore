@@ -1,0 +1,27 @@
+# Rust / Cargo
+/target/
+**/target/
+*.pdb
+*.msi
+*.msix
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
+AGENTS.md
