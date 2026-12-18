@@ -109,6 +109,7 @@ async fn run_headless_demo(
         gate: SafetyGate,
         abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
         events: tx,
+        step_history: Vec::new(),
     };
 
     let cont = agent.run_step("Preview a safe demo click").await?;
@@ -146,11 +147,13 @@ async fn run_headless_demo(
 fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>) {
     let voice_enabled = Arc::new(AtomicBool::new(true));
     let active_mode = Arc::new(Mutex::new(initial_state.active_mode.clone()));
+    let active_model = Arc::new(Mutex::new(initial_state.active_model.clone()));
     let (ui_tx, ui_rx) = std::sync::mpsc::channel();
     let (goal_tx, _capture_guard) = runtime::spawn_runtime_workers(
         safety_state,
         Arc::clone(&voice_enabled),
         Arc::clone(&active_mode),
+        Arc::clone(&active_model),
         ui_tx,
     );
 
@@ -162,13 +165,13 @@ fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>
 
     let app = gpui_platform::application();
     app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(680.0), px(400.0)), cx);
+        let bounds = Bounds::centered(None, size(px(740.0), px(520.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_background: WindowBackgroundAppearance::Blurred,
             titlebar: Some(TitlebarOptions {
                 title: Some("ZeroDrag".into()),
-                appears_transparent: true,
+                appears_transparent: false,
                 ..Default::default()
             }),
             focus: true,
@@ -180,11 +183,17 @@ fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>
             let state = initial_state;
             let goal_tx_submit = goal_tx.clone();
             let mode_for_submit = Arc::clone(&active_mode);
+            let model_for_change = Arc::clone(&active_model);
             let voice_toggle_flag = Arc::clone(&voice_enabled);
 
             let view = cx.new(|_| {
                 ZeroDragDashboard::new(state)
                     .with_verify_gemini(Arc::new(verify_and_save_gemini))
+                    .with_model_change(Arc::new(move |model| {
+                        if let Ok(mut guard) = model_for_change.lock() {
+                            *guard = model.to_string();
+                        }
+                    }))
                     .with_submit_goal(Arc::new(move |goal, mode| {
                         if let Ok(mut guard) = mode_for_submit.lock() {
                             *guard = mode.to_string();
