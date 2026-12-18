@@ -4,13 +4,142 @@ use thiserror::Error;
 pub enum VaultError {
     #[error("credential not found: {0}")]
     NotFound(String),
+    #[error("secret exceeds Windows Credential Manager limit (2560 bytes)")]
+    TooLarge,
     #[error("windows credential error: {0}")]
     Os(String),
 }
 
-/// Formats the canonical Windows Credential Manager target name for a provider profile.
+/// Canonical Windows Credential Manager target name for a provider profile.
 pub fn target_name(provider_id: &str, profile_id: &str) -> String {
     format!("ZeroDrag/provider/{provider_id}/{profile_id}")
+}
+
+/// Stores a UTF-8 secret in Windows Credential Manager (encrypted by DPAPI).
+pub fn write_secret(provider_id: &str, profile_id: &str, secret: &str) -> Result<(), VaultError> {
+    if secret.len() > 2560 {
+        return Err(VaultError::TooLarge);
+    }
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Security::Credentials::{
+            CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
+        };
+        use windows::core::PWSTR;
+
+        let target = target_name(provider_id, profile_id);
+        let mut target_wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut user_wide: Vec<u16> = profile_id.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut blob = secret.as_bytes().to_vec();
+
+        let cred = CREDENTIALW {
+            Flags: Default::default(),
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(target_wide.as_mut_ptr()),
+            Comment: PWSTR::null(),
+            LastWritten: Default::default(),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: PWSTR::null(),
+            UserName: PWSTR(user_wide.as_mut_ptr()),
+        };
+
+        let res = unsafe { CredWriteW(&cred, 0) };
+        // Zero out the temporary secret buffer before returning.
+        for byte in &mut blob {
+            unsafe { std::ptr::write_volatile(byte, 0) };
+        }
+        res.map_err(|e| VaultError::Os(e.to_string()))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (provider_id, profile_id);
+        Err(VaultError::Os("Windows Credential Manager requires Windows".into()))
+    }
+}
+
+/// Reads a UTF-8 secret from Windows Credential Manager, freeing the OS buffer via RAII.
+pub fn read_secret(provider_id: &str, profile_id: &str) -> Result<String, VaultError> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::ERROR_NOT_FOUND;
+        use windows::Win32::Security::Credentials::{
+            CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
+        };
+        use windows::core::PCWSTR;
+
+        struct CredGuard(*mut CREDENTIALW);
+        impl Drop for CredGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe { CredFree(self.0.cast()) };
+                }
+            }
+        }
+
+        let target = target_name(provider_id, profile_id);
+        let target_wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut raw_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+
+        unsafe {
+            if let Err(err) = CredReadW(PCWSTR(target_wide.as_ptr()), CRED_TYPE_GENERIC, None, &mut raw_ptr) {
+                if err.code() == ERROR_NOT_FOUND.to_hresult() {
+                    return Err(VaultError::NotFound(target));
+                }
+                return Err(VaultError::Os(err.to_string()));
+            }
+        }
+
+        let _guard = CredGuard(raw_ptr);
+        let cred = unsafe { &*raw_ptr };
+        if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
+            return Ok(String::new());
+        }
+        let slice = unsafe {
+            std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+        };
+        String::from_utf8(slice.to_vec())
+            .map_err(|e| VaultError::Os(format!("invalid UTF-8 in credential blob: {e}")))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (provider_id, profile_id);
+        Err(VaultError::Os("Windows Credential Manager requires Windows".into()))
+    }
+}
+
+/// Deletes a stored secret from Windows Credential Manager.
+pub fn delete_secret(provider_id: &str, profile_id: &str) -> Result<(), VaultError> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::ERROR_NOT_FOUND;
+        use windows::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+        use windows::core::PCWSTR;
+
+        let target = target_name(provider_id, profile_id);
+        let target_wide: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            if let Err(err) = CredDeleteW(PCWSTR(target_wide.as_ptr()), CRED_TYPE_GENERIC, None) {
+                if err.code() == ERROR_NOT_FOUND.to_hresult() {
+                    return Err(VaultError::NotFound(target));
+                }
+                return Err(VaultError::Os(err.to_string()));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (provider_id, profile_id);
+        Err(VaultError::Os("Windows Credential Manager requires Windows".into()))
+    }
 }
 
 #[cfg(test)]
@@ -23,5 +152,23 @@ mod tests {
             target_name("anthropic", "default"),
             "ZeroDrag/provider/anthropic/default"
         );
+    }
+
+    #[test]
+    fn rejects_oversized_secret() {
+        let big = "x".repeat(2561);
+        assert!(matches!(write_secret("openai", "test", &big), Err(VaultError::TooLarge)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn roundtrips_windows_credential_manager() {
+        let profile = "__zerodrag_unit_test__";
+        let _ = delete_secret("test", profile);
+        write_secret("test", profile, "sk-test-12345").expect("write credential");
+        let read_back = read_secret("test", profile).expect("read credential");
+        assert_eq!(read_back, "sk-test-12345");
+        delete_secret("test", profile).expect("delete credential");
+        assert!(matches!(read_secret("test", profile), Err(VaultError::NotFound(_))));
     }
 }
