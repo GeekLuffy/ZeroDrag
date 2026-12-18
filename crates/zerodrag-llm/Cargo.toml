@@ -16,4 +16,3 @@ thiserror.workspace = true
 tokio.workspace = true
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tracing.workspace = true
-zerodrag-core = { path = "../zerodrag-core" }
