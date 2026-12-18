@@ -3,6 +3,7 @@ pub mod dsl;
 pub mod fast_path;
 pub mod safety;
 pub mod traits;
+pub mod uia_diff;
 
 pub use agent::{AgentEvent, AgentLoop, PlannerBackend};
 pub use dsl::{ActionCommand, DslError, MediaAction, SnapDirection, parse_action_line};

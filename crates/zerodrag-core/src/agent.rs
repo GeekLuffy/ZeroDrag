@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     AgentMode, CapturedFrame, InputInjector, SafetyDecision, SafetyGate, ScreenSource, UiElement,
-    UiaProvider, parse_action_line,
+    UiaProvider, parse_action_line, uia_diff,
 };
 
 /// Events emitted by the agent loop to the UI / tray / overlay.
@@ -81,6 +81,14 @@ where
         rest.split_once("] ").map(|(_, line)| line).unwrap_or(entry)
     }
 
+    fn prev_step_proc(entry: &str) -> Option<&str> {
+        let (num, rest) = entry.split_once(". [")?;
+        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        rest.split_once("] ").map(|(proc_name, _)| proc_name)
+    }
+
     pub async fn run_step(&mut self, goal: &str) -> Result<bool, String> {
         if self.abort_flag.load(Ordering::SeqCst) {
             let _ = self.injector.release_all_modifiers().await;
@@ -102,11 +110,11 @@ where
             return Ok(true);
         }
 
+        let prev_elements = self.cached_elements.clone();
         let (elements, windows) = if let Some(ref f) = frame {
             let (fresh_res, windows_res) =
                 tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
             let fresh = fresh_res.unwrap_or_default();
-            self.cached_elements = fresh.clone();
             self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
             (fresh, windows_res.unwrap_or_default())
         } else if !self.cached_elements.is_empty() {
@@ -118,7 +126,6 @@ where
             let (fresh_res, windows_res) =
                 tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
             let fresh = fresh_res.unwrap_or_default();
-            self.cached_elements = fresh.clone();
             (fresh, windows_res.unwrap_or_default())
         };
         let fg_proc = windows
@@ -128,41 +135,54 @@ where
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("desktop");
 
-        // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
-        // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
-        let mut ranked: Vec<(usize, &crate::UiElement)> = elements
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !e.name.trim().is_empty() || e.control_type == "Edit")
-            .collect();
-        ranked.sort_by_key(|(idx, e)| {
-            let in_content_area = e.bounds[1] >= 120;
-            let is_primary_interactive = matches!(
-                e.control_type.as_str(),
-                "Link" | "Button" | "Edit" | "ListItem" | "MenuItem"
-            );
-            (
-                u8::from(!in_content_area),
-                u8::from(!is_primary_interactive),
-                *idx,
-            )
-        });
+        let same_foreground_window = self
+            .step_history
+            .last()
+            .and_then(|entry| Self::prev_step_proc(entry))
+            .is_some_and(|prev_proc| prev_proc == fg_proc);
 
-        let ui_list = ranked
-            .into_iter()
-            .take(64)
-            .map(|(idx, e)| {
-                format!(
-                    "#{} [{}] \"{}\" {:?}{}",
-                    idx + 1,
-                    e.control_type,
-                    e.name,
-                    e.bounds,
-                    if e.is_enabled { "" } else { " (disabled)" }
+        let ui_section = if same_foreground_window
+            && let Some(delta) = uia_diff::compute_uia_delta(&prev_elements, &elements, 64)
+        {
+            Some(format!(
+                "<foreground_elements_delta>\n{delta}\n</foreground_elements_delta>"
+            ))
+        } else {
+            // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
+            // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
+            let mut ranked: Vec<(usize, &crate::UiElement)> = elements
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !e.name.trim().is_empty() || e.control_type == "Edit")
+                .collect();
+            ranked.sort_by_key(|(idx, e)| {
+                let in_content_area = e.bounds[1] >= 120;
+                let is_primary_interactive = matches!(
+                    e.control_type.as_str(),
+                    "Link" | "Button" | "Edit" | "ListItem" | "MenuItem"
+                );
+                (
+                    u8::from(!in_content_area),
+                    u8::from(!is_primary_interactive),
+                    *idx,
                 )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+            });
+
+            let ui_list = ranked
+                .into_iter()
+                .take(64)
+                .map(|(idx, e)| uia_diff::format_element_line(idx + 1, e))
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            if ui_list.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "<foreground_elements>\n{ui_list}\n</foreground_elements>"
+                ))
+            }
+        };
 
         let win_list = windows
             .iter()
@@ -197,10 +217,8 @@ where
         if !win_list.is_empty() {
             sections.push(format!("<open_windows>\n{win_list}\n</open_windows>"));
         }
-        if !ui_list.is_empty() {
-            sections.push(format!(
-                "<foreground_elements>\n{ui_list}\n</foreground_elements>"
-            ));
+        if let Some(section) = ui_section {
+            sections.push(section);
         }
         let ui_summary = sections.join("\n\n");
 
@@ -208,6 +226,7 @@ where
             .planner
             .plan_next_line(goal, frame.as_ref(), &ui_summary)
             .await?;
+        self.cached_elements = elements.clone();
 
         let is_exact_repeat = self
             .step_history
@@ -523,7 +542,9 @@ mod tests {
         assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
         let summaries = agent.planner.summaries.lock().unwrap();
         assert_eq!(summaries.len(), 2);
-        assert!(summaries[1].contains("#1 [Button] \"Save\""));
+        assert!(summaries[0].contains("#1 [Button] \"Save\""));
+        assert!(summaries[1].contains("<foreground_elements_delta>"));
+        assert!(summaries[1].contains("no foreground UI changes since last step"));
     }
 
     #[tokio::test]
