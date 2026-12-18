@@ -45,7 +45,9 @@ Rules:
 - To open an app (Calculator, Steam, Spotify, Telegram, Discord, Notepad, Chrome, Edge, Terminal, Settings, Task Manager), use launch \"AppName\". Never maximize apps unless the user asks.
 - For Calculator math (e.g. 2 + 2): once Calculator is open/focused, immediately emit type \"2+2=\" (faster than clicking digit buttons one by one), then verify the result on screen and emit done \"...\".
 - To open YouTube and search/play a video (e.g. Ed Sheeran Shape of You): use open_url \"https://www.youtube.com/results?search_query=Ed+Sheeran+Shape+of+You\", wait 2000 if still loading, then click #ID on the matching video [Link] in <foreground_elements> (never click the top search bar or filter chips). Verify the video page opened before emitting done \"...\".
-- For Spotify: use launch \"Spotify\", then click #ID or press \"ctrl+l\" and type the song name + {ENTER}, or press \"space\" to play/pause.
+- After launch \"AppName\", the app window is auto-focused; do NOT emit a redundant focus step immediately after launch unless the app is still not foreground.
+- Never emit wait 5000; keep wait delays short (wait 800 to wait 1200 max).
+- For Spotify: use launch \"Spotify\", press \"ctrl+l\" to focus Search, type the song name + {ENTER}, then click #ID on the top matching song/Play button in <foreground_elements> (never click random header coordinates like 512 28).
 - For multi-stage chaining (e.g. \"close calculator, open spotify and play shape of you\"): execute each stage in order (e.g. close \"Calculator\", launch \"Spotify\", press \"ctrl+l\", type \"Shape of You{ENTER}\", click #ID on the play/result element, then done \"...\").
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
 - Prefer numbered #ID elements from <foreground_elements> over raw coordinates.
@@ -100,20 +102,39 @@ const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSCRIBE_RETRY_BACKOFF: Duration = Duration::from_millis(300);
 const TRANSCRIBE_MAX_ATTEMPTS: usize = 2;
 
-fn cached_transcribe_client(api_key: &str, model: &str) -> Result<GeminiClient, String> {
-    static CLIENT_CACHE: OnceLock<Mutex<Option<(String, String, GeminiClient)>>> = OnceLock::new();
+const PLANNER_TIMEOUT: Duration = Duration::from_secs(15);
+const PLANNER_MAX_ATTEMPTS: usize = 2;
+
+type CachedGeminiClient = (String, String, String, GeminiClient);
+
+fn cached_gemini_client(
+    api_key: &str,
+    model: &str,
+    base_url: Option<&str>,
+) -> Result<GeminiClient, String> {
+    static CLIENT_CACHE: OnceLock<Mutex<Option<CachedGeminiClient>>> = OnceLock::new();
     let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
     let mut guard = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((cached_key, cached_model, client)) = guard.as_ref()
+    let norm_url = base_url.unwrap_or("").trim().to_string();
+    if let Some((cached_key, cached_model, cached_url, client)) = guard.as_ref()
         && cached_key == api_key
         && cached_model == model
+        && cached_url == &norm_url
     {
         return Ok(client.clone());
     }
-    let client = GeminiClient::new(api_key, model).map_err(|e| e.to_string())?;
-    *guard = Some((api_key.to_string(), model.to_string(), client.clone()));
+    let mut client = GeminiClient::new(api_key, model).map_err(|e| e.to_string())?;
+    if !norm_url.is_empty() {
+        client = client.with_base_url(&norm_url);
+    }
+    *guard = Some((
+        api_key.to_string(),
+        model.to_string(),
+        norm_url,
+        client.clone(),
+    ));
     Ok(client)
 }
 
@@ -149,7 +170,7 @@ pub async fn transcribe_pcm16_with_model(
         model.trim()
     };
     let wav = encode_wav_pcm16(pcm16, 16_000);
-    let client = cached_transcribe_client(api_key, effective_model)?;
+    let client = cached_gemini_client(api_key, effective_model, None)?;
     let req = GenerateContentRequest {
         contents: vec![Content {
             role: Some("user".to_string()),
@@ -295,12 +316,7 @@ impl PlannerBackend for MultiProviderPlanner {
                     .as_deref()
                     .filter(|k| !k.trim().is_empty())
                     .ok_or_else(|| "Gemini API key not configured".to_string())?;
-                let mut client = GeminiClient::new(key, &cfg.model).map_err(|e| e.to_string())?;
-                if let Some(ref url) = cfg.base_url
-                    && !url.trim().is_empty()
-                {
-                    client = client.with_base_url(url);
-                }
+                let client = cached_gemini_client(key, &cfg.model, cfg.base_url.as_deref())?;
 
                 let mut parts = vec![Part::Text {
                     text: user_prompt.clone(),
@@ -327,32 +343,66 @@ impl PlannerBackend for MultiProviderPlanner {
                             text: SYSTEM_PROMPT.to_string(),
                         }],
                     }),
-                    generation_config: None,
+                    generation_config: Some(GenerationConfig {
+                        temperature: Some(0.0),
+                        max_output_tokens: Some(128),
+                    }),
                 };
 
-                match client.stream_generate(&req).await {
-                    Ok(mut stream) => {
+                let mut final_text = String::new();
+                let mut last_err: Option<String> = None;
+                for attempt in 0..PLANNER_MAX_ATTEMPTS {
+                    let streamed = tokio::time::timeout(PLANNER_TIMEOUT, async {
+                        let mut stream = client
+                            .stream_generate(&req)
+                            .await
+                            .map_err(|e| e.to_string())?;
                         let mut text = String::new();
                         while let Some(chunk) = stream.next().await {
                             text.push_str(&chunk.map_err(|e| e.to_string())?);
                         }
-                        text
+                        Ok::<String, String>(text)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("Gemini planner timed out".to_string()));
+
+                    match streamed {
+                        Ok(text) if !text.trim().is_empty() => {
+                            final_text = text;
+                            last_err = None;
+                            break;
+                        }
+                        Ok(_) => {
+                            last_err = Some("planner returned empty output".to_string());
+                        }
+                        Err(err) => {
+                            last_err = Some(err);
+                        }
                     }
-                    Err(stream_err) => {
-                        let interaction_req = CreateInteractionRequest {
-                            model: client.model().to_string(),
-                            input: vec![InteractionInput::Text {
-                                text: user_prompt.clone(),
-                            }],
-                            system_instruction: Some(SYSTEM_PROMPT.to_string()),
-                            store: Some(false),
-                            generation_config: None,
-                        };
-                        client
-                            .create_interaction(&interaction_req)
-                            .await
-                            .map_err(|e| format!("{stream_err} (interactions: {e})"))?
+
+                    if attempt + 1 < PLANNER_MAX_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
                     }
+                }
+
+                if !final_text.trim().is_empty() {
+                    final_text
+                } else {
+                    let stream_err =
+                        last_err.unwrap_or_else(|| "planner returned empty output".to_string());
+                    let interaction_req = CreateInteractionRequest {
+                        model: client.model().to_string(),
+                        input: vec![InteractionInput::Text {
+                            text: user_prompt.clone(),
+                        }],
+                        system_instruction: Some(SYSTEM_PROMPT.to_string()),
+                        store: Some(false),
+                        generation_config: None,
+                    };
+                    client
+                        .create_interaction(&interaction_req)
+                        .await
+                        .map_err(|e| format!("{stream_err} (interactions: {e})"))?
                 }
             }
             ProviderKind::Anthropic => {

@@ -128,7 +128,7 @@ where
 
         let ui_list = ranked
             .into_iter()
-            .take(96)
+            .take(64)
             .map(|(idx, e)| {
                 format!(
                     "#{} [{}] \"{}\" {:?}{}",
