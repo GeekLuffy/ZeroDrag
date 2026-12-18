@@ -494,8 +494,14 @@ unsafe fn capture_foreground_tree(
         return Ok(Vec::new());
     }
 
-    let root = unsafe { automation.ElementFromHandleBuildCache(hwnd, cache_req) }
-        .map_err(|e| format!("ElementFromHandleBuildCache failed: {e}"))?;
+    let root = match unsafe { automation.ElementFromHandleBuildCache(hwnd, cache_req) } {
+        Ok(el) => el,
+        Err(e) if e.code().0 as u32 == 0x8004_0201 => {
+            // Window closed or stopped accepting events while snapshot ran.
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(format!("ElementFromHandleBuildCache failed: {e}")),
+    };
 
     let mut out = Vec::new();
     unsafe { collect_cached_subtree(&root, 0, &mut out) };

@@ -97,16 +97,25 @@ fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
     match kind {
         ProviderKind::Gemini => vec![
             "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
             "gemini-3.5-flash",
             "gemini-3.5-pro",
         ],
-        ProviderKind::OpenAi => vec!["gpt-4.1", "gpt-4o-mini", "o4-mini"],
-        ProviderKind::Anthropic => vec!["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
+        ProviderKind::OpenAi => vec!["gpt-6-luna", "gpt-4.1", "gpt-4o-mini", "o4-mini"],
+        ProviderKind::Anthropic => vec![
+            "claude-haiku-5.5",
+            "claude-sonnet-4-20250514",
+            "claude-3-5-haiku-20241022",
+        ],
         ProviderKind::DeepSeek => vec!["deepseek-chat", "deepseek-reasoner"],
         ProviderKind::Qwen => vec!["qwen-plus", "qwen-max"],
         ProviderKind::Glm => vec!["glm-4-plus", "glm-4-flash"],
         ProviderKind::Kimi => vec!["moonshot-v1-8k", "moonshot-v1-32k"],
-        ProviderKind::OpenRouter => vec!["google/gemini-2.5-flash", "anthropic/claude-sonnet-4"],
+        ProviderKind::OpenRouter => vec![
+            "anthropic/claude-haiku-5.5",
+            "google/gemini-3.1-flash-lite",
+            "anthropic/claude-sonnet-4",
+        ],
         ProviderKind::Ollama => vec!["qwen2.5:7b", "llama3.2:latest"],
         ProviderKind::LmStudio | ProviderKind::Vllm | ProviderKind::OpenAiCompatible => {
             vec!["default"]
@@ -345,6 +354,11 @@ async fn check_for_update() -> updater::UpdateStatus {
 }
 
 #[tauri::command]
+async fn install_update() -> Result<String, String> {
+    updater::download_and_install_update().await
+}
+
+#[tauri::command]
 fn open_release_url(url: String) -> Result<(), String> {
     if !updater::is_allowed_release_url(&url) {
         return Err("blocked non-ZeroDrag release URL".to_string());
@@ -528,6 +542,7 @@ fn run_gui() {
             snapshot_uia,
             clear_logs,
             check_for_update,
+            install_update,
             open_release_url,
             win_minimize,
             win_toggle_maximize,
@@ -663,6 +678,7 @@ fn run_gui() {
             }
             let _tray = tray_builder.build(app)?;
 
+            updater::cleanup_old_update_binary();
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.unmaximize();
                 let (w, h) = compute_default_logical_size(&win);

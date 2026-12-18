@@ -51,6 +51,73 @@ const VISUAL_OR_AMBIGUOUS_CUES: &[&str] = &[
     "play",
 ];
 
+const KNOWN_WEB_DOMAINS: &[&str] = &[
+    "youtube.com",
+    "gmail.com",
+    "google.com",
+    "github.com",
+    "reddit.com",
+    "x.com",
+    "twitter.com",
+    "linkedin.com",
+    "spotify.com",
+    "netflix.com",
+    "amazon.com",
+    "wikipedia.org",
+    "instagram.com",
+    "whatsapp.com",
+    "discord.com",
+    "notion.so",
+    "figma.com",
+    "stackoverflow.com",
+    "chatgpt.com",
+    "openai.com",
+    "claude.ai",
+    "mail.google.com",
+    "docs.google.com",
+    "sheets.google.com",
+    "drive.google.com",
+    "meet.google.com",
+    "gemini.google.com",
+    "outlook.com",
+    "office.com",
+    "slack.com",
+    "twitch.tv",
+    "zoom.us",
+    "facebook.com",
+    "docs.rs",
+];
+
+fn is_known_bare_domain(target_lower: &str) -> bool {
+    let authority = target_lower
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(target_lower);
+    let host = authority.split(':').next().unwrap_or(authority);
+    KNOWN_WEB_DOMAINS.iter().any(|&domain| {
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+fn is_valid_localhost_url(target_lower: &str) -> bool {
+    let authority = target_lower
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(target_lower);
+    if authority == "localhost" {
+        return true;
+    }
+    let Some(port_str) = authority.strip_prefix("localhost:") else {
+        return false;
+    };
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok_and(|p| p >= 1)
+}
+
 /// Attempts to resolve a user goal locally in <50ms without calling any LLM API.
 /// Returns `None` for visual, ambiguous, or multi-step reasoning tasks.
 pub fn try_resolve_local(goal: &str) -> Option<FastPathPlan> {
@@ -150,11 +217,10 @@ fn split_compound_clauses(input: &str) -> Option<Vec<&str>> {
 
 fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
     let raw_trimmed = goal.trim();
-    let trimmed = if raw_trimmed.contains("://") {
-        raw_trimmed.trim_end_matches(['.', '!']).trim()
-    } else {
-        raw_trimmed.trim_end_matches(['.', '!', '?']).trim()
-    };
+    if !raw_trimmed.contains("://") && raw_trimmed.ends_with('?') {
+        return None;
+    }
+    let trimmed = strip_polite_wrappers(raw_trimmed.trim_end_matches(['.', '!']).trim());
     if trimmed.is_empty() {
         return None;
     }
@@ -173,14 +239,24 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 combo: "ctrl+c".into(),
             }));
         }
+        "cut" | "cut that" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+x".into(),
+            }));
+        }
         "paste" | "paste it" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+v".into(),
             }));
         }
-        "undo" => {
+        "undo" | "undo that" | "undo it" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+z".into(),
+            }));
+        }
+        "redo" | "redo that" | "redo it" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+y".into(),
             }));
         }
         "select all" => {
@@ -301,15 +377,109 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: "https://mail.google.com/mail/?view=cm&fs=1".into(),
             }));
         }
-        "mute" | "unmute" => {
+        "mute" | "unmute" | "mute volume" | "unmute volume" | "mute audio" | "unmute audio" => {
             return Some(FastPathPlan::Single(ActionCommand::ToggleMute));
         }
-        "play pause" | "play/pause" => {
+        "volume up" | "turn volume up" | "turn up volume" | "turn up the volume"
+        | "increase volume" | "raise volume" | "louder" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_up".into(),
+            }));
+        }
+        "volume down"
+        | "turn volume down"
+        | "turn down volume"
+        | "turn down the volume"
+        | "decrease volume"
+        | "lower volume"
+        | "quieter"
+        | "softer" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_down".into(),
+            }));
+        }
+        "show desktop" | "minimize all" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+d".into(),
+            }));
+        }
+        "lock screen" | "lock pc" | "lock computer" | "lock windows" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+l".into(),
+            }));
+        }
+        "open run" | "run dialog" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+r".into(),
+            }));
+        }
+        "open clipboard" | "clipboard history" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+v".into(),
+            }));
+        }
+        "take screenshot" | "take a screenshot" | "screenshot" | "snip" | "open snipping tool" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into(),
+            }));
+        }
+        "open task manager" | "task manager" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "taskmgr.exe".into(),
+            }));
+        }
+        "open control panel" | "control panel" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "control.exe".into(),
+            }));
+        }
+        "open bluetooth settings" | "bluetooth settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:bluetooth".into(),
+            }));
+        }
+        "open wifi settings" | "wifi settings" | "network settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:network-wifi".into(),
+            }));
+        }
+        "open sound settings" | "sound settings" | "audio settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:sound".into(),
+            }));
+        }
+        "open display settings" | "display settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:display".into(),
+            }));
+        }
+        "open windows update" | "windows update" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:windowsupdate".into(),
+            }));
+        }
+        "open apps settings" | "installed apps" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:appsfeatures".into(),
+            }));
+        }
+        "open power settings" | "battery settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:batterysaver".into(),
+            }));
+        }
+        "play pause" | "play/pause" | "pause" | "pause music" | "resume" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::PlayPause,
             }));
         }
-        "next track" => {
+        "stop music" | "stop the music" | "stop spotify" | "pause spotify" | "stop song"
+        | "stop the song" | "stop playing" | "stop playback" | "stop audio" | "stop track" => {
+            return Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }));
+        }
+        "next track" | "skip song" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::Next,
             }));
@@ -342,14 +512,62 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         _ => {}
     }
 
-    // Volume control: "volume <n>" / "set volume to <n>%"
+    // Volume control: "volume <n>" / "set volume to <n>%" / "set volume to <n> percent"
     if let Some(raw_pct) = strip_prefix_ci(trimmed, &lower, "set volume to ")
         .or_else(|| strip_prefix_ci(trimmed, &lower, "set volume "))
         .or_else(|| strip_prefix_ci(trimmed, &lower, "volume "))
-        && let Ok(percent) = raw_pct.trim().trim_end_matches('%').trim().parse::<u8>()
-        && percent <= 100
     {
-        return Some(FastPathPlan::Single(ActionCommand::SetVolume { percent }));
+        let pct_str = raw_pct.trim();
+        let pct_lower = pct_str.to_ascii_lowercase();
+        let stripped = if let Some(s) = pct_str.strip_suffix('%') {
+            s
+        } else if pct_lower.ends_with("percent") {
+            &pct_str[..pct_str.len() - "percent".len()]
+        } else if pct_lower.ends_with("per cent") {
+            &pct_str[..pct_str.len() - "per cent".len()]
+        } else {
+            pct_str
+        };
+        if let Ok(percent) = stripped.trim().parse::<u8>()
+            && percent <= 100
+        {
+            return Some(FastPathPlan::Single(ActionCommand::SetVolume { percent }));
+        }
+    }
+
+    // Gmail sender/organization search deep-link: runs before visual-cue guard
+    // so phrases like "open mail from Anthropic" or "find email from Google"
+    // jump straight to search results instead of clicking around the inbox.
+    if let Some(query) = strip_prefix_ci(trimmed, &lower, "open emails from ")
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open emails of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open email of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mails of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mail of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show emails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show mails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "check emails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "check email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "check mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "find emails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "find email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "find mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search gmail for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search emails for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search email for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search mail for "))
+        && !query.is_empty()
+    {
+        return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+            url: format!(
+                "https://mail.google.com/mail/u/0/#search/{}",
+                url_encode_query(query)
+            ),
+        }));
     }
 
     // Guardrail: defer to the vision/reasoning planner if visual or ambiguous cues appear.
@@ -417,8 +635,11 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         && !target.contains(char::is_whitespace)
     {
         const FILE_EXTENSIONS: &[&str] = &[
-            ".txt", ".rs", ".md", ".json", ".toml", ".yaml", ".yml", ".pdf", ".docx", ".xlsx",
-            ".csv", ".png", ".jpg", ".jpeg", ".exe", ".zip", ".py", ".js", ".ts", ".html", ".css",
+            ".txt", ".rs", ".md", ".json", ".toml", ".yaml", ".yml", ".pdf", ".doc", ".docx",
+            ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+            ".svg", ".mp3", ".mp4", ".wav", ".mov", ".mkv", ".exe", ".zip", ".7z", ".rar", ".tar",
+            ".gz", ".py", ".js", ".ts", ".html", ".css", ".ps1", ".bat", ".sh", ".ini", ".log",
+            ".xml", ".sql",
         ];
         let target_lower = target.to_ascii_lowercase();
         if target_lower.starts_with("http://") || target_lower.starts_with("https://") {
@@ -426,10 +647,18 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: target.to_string(),
             }));
         }
-        if target_lower.starts_with("localhost:") {
-            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
-                url: format!("http://{target}"),
-            }));
+        if target_lower == "localhost"
+            || target_lower.starts_with("localhost:")
+            || target_lower.starts_with("localhost/")
+            || target_lower.starts_with("localhost?")
+            || target_lower.starts_with("localhost#")
+        {
+            if is_valid_localhost_url(&target_lower) {
+                return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                    url: format!("http://{target}"),
+                }));
+            }
+            return None;
         }
         if target.contains('.') {
             if FILE_EXTENSIONS
@@ -438,9 +667,12 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
             {
                 return None;
             }
-            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
-                url: format!("https://{target}"),
-            }));
+            if target_lower.starts_with("www.") || is_known_bare_domain(&target_lower) {
+                return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                    url: format!("https://{target}"),
+                }));
+            }
+            return None;
         }
     }
 
@@ -564,6 +796,7 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
         ActionCommand::MediaKey { action } => {
             let label = match action {
                 MediaAction::PlayPause => "play_pause",
+                MediaAction::Stop => "stop",
                 MediaAction::Next => "next",
                 MediaAction::Prev => "prev",
             };
@@ -583,6 +816,25 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
         ActionCommand::AskUser { question } => format!("ask \"{question}\""),
         ActionCommand::Done { summary } => format!("done \"{summary}\""),
     }
+}
+
+fn strip_polite_wrappers(input: &str) -> &str {
+    let mut s = input.trim();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        if let Some(rest) = strip_prefix_ci(s, &lower, "please ") {
+            s = rest;
+        } else if let Some(rest) = strip_prefix_ci(s, &lower, "can you ") {
+            s = rest;
+        } else if let Some(rest) = strip_prefix_ci(s, &lower, "could you ") {
+            s = rest;
+        } else if lower.ends_with(" please") {
+            s = s[..s.len() - " please".len()].trim();
+        } else {
+            break;
+        }
+    }
+    s
 }
 
 fn strip_prefix_ci<'a>(original: &'a str, lower: &str, prefix: &str) -> Option<&'a str> {
@@ -630,16 +882,44 @@ fn url_encode_query(query: &str) -> String {
     out
 }
 
+fn replace_multiply_x(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == 'x' {
+            let prev = i.checked_sub(1).and_then(|idx| chars.get(idx)).copied();
+            let next = chars.get(i + 1).copied();
+            let is_hex_prefix = prev == Some('0')
+                && next.is_some_and(|n| n.is_ascii_hexdigit())
+                && !i
+                    .checked_sub(2)
+                    .and_then(|idx| chars.get(idx))
+                    .is_some_and(|p| p.is_ascii_digit());
+            let is_standalone =
+                prev.is_none_or(|p| p.is_whitespace()) && next.is_none_or(|n| n.is_whitespace());
+            let is_digit_adjacent = !is_hex_prefix
+                && (prev.is_some_and(|p| p.is_ascii_digit() || p == ')')
+                    || next.is_some_and(|n| n.is_ascii_digit() || n == '('));
+            if is_standalone || is_digit_adjacent {
+                out.push('*');
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn normalize_calc_expr(raw: &str) -> Option<String> {
     let mut s = raw.trim().to_ascii_lowercase();
     s = s.replace("divided by", "/");
     s = s.replace("times", "*");
     s = s.replace("plus", "+");
     s = s.replace("minus", "-");
-    s = s.replace('x', "*");
+    s = replace_multiply_x(&s);
     let normalized = s.trim().to_string();
 
-    if normalized.is_empty() {
+    if normalized.is_empty() || normalized.ends_with(['+', '-', '*', '/', '^']) {
         return None;
     }
 
@@ -665,6 +945,42 @@ mod tests {
     #[test]
     fn resolves_clipboard_and_navigation_shortcuts() {
         assert_eq!(
+            try_resolve_local("volume up"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_up".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("turn volume down"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_down".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open bluetooth settings"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:bluetooth".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("task manager"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "taskmgr.exe".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("take screenshot"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("show desktop"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+d".into()
+            }))
+        );
+        assert_eq!(
             try_resolve_local("copy"),
             Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+c".into()
@@ -686,6 +1002,18 @@ mod tests {
             try_resolve_local("undo"),
             Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+z".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("undo that"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+z".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("redo it"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+y".into()
             }))
         );
         assert_eq!(
@@ -983,9 +1311,9 @@ mod tests {
             }))
         );
         assert_eq!(
-            try_resolve_local("open example.com."),
+            try_resolve_local("open github.com."),
             Some(FastPathPlan::Single(ActionCommand::OpenUrl {
-                url: "https://example.com".into()
+                url: "https://github.com".into()
             }))
         );
         assert_eq!(
@@ -1129,5 +1457,181 @@ mod tests {
                 "unexpected resolution for {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_non_url_questions_and_strips_polite_wrappers() {
+        assert_eq!(try_resolve_local("mute?"), None);
+        assert_eq!(try_resolve_local("lock screen?"), None);
+        assert_eq!(try_resolve_local("close calculator?"), None);
+        assert_eq!(
+            try_resolve_local("open https://example.com/search?q=1"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://example.com/search?q=1".into()
+            }))
+        );
+
+        assert_eq!(
+            try_resolve_local("please mute"),
+            Some(FastPathPlan::Single(ActionCommand::ToggleMute))
+        );
+        assert_eq!(
+            try_resolve_local("can you open notepad"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "notepad".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("could you lock screen please"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+l".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("Please take a screenshot please."),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into()
+            }))
+        );
+    }
+
+    #[test]
+    fn resolves_new_voice_phrasings_and_guards_calc_and_extensions() {
+        assert_eq!(
+            try_resolve_local("set volume to 50 percent"),
+            Some(FastPathPlan::Single(ActionCommand::SetVolume {
+                percent: 50
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("set volume to 25 per cent"),
+            Some(FastPathPlan::Single(ActionCommand::SetVolume {
+                percent: 25
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("pause"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("pause music"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("resume"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("skip song"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Next
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("take a screenshot"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("cut"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+x".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("cut that"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+x".into()
+            }))
+        );
+
+        assert_eq!(try_resolve_local("calculate 0x10 + 5"), None);
+        assert_eq!(try_resolve_local("calculate 5 +"), None);
+        assert_eq!(try_resolve_local("calculate 10 /"), None);
+        assert_eq!(try_resolve_local("calculate 2 ^"), None);
+        assert!(try_resolve_local("calculate 9x8").is_some());
+
+        assert_eq!(try_resolve_local("open script.ps1"), None);
+        assert_eq!(try_resolve_local("open archive.tar.gz"), None);
+        assert_eq!(try_resolve_local("open song.mp3"), None);
+        assert_eq!(try_resolve_local("open logo.svg"), None);
+        assert_eq!(try_resolve_local("open notes.doc"), None);
+    }
+
+    #[test]
+    fn resolves_gmail_sender_search_and_idempotent_media_stop() {
+        assert_eq!(
+            try_resolve_local("open mail from Google"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/Google".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("find email from John Doe"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/John+Doe".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open emails of OpenAI"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/OpenAI".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("stop spotify"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("stop the music"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("pause spotify"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }))
+        );
+    }
+
+    #[test]
+    fn guards_unknown_bare_domains() {
+        assert_eq!(try_resolve_local("open melovchevs.com"), None);
+        assert_eq!(
+            try_resolve_local("open github.com"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://github.com".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open www.example.com"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://www.example.com".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open https://example.org"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://example.org".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open localhost:3000"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "http://localhost:3000".into(),
+            }))
+        );
+        assert_eq!(try_resolve_local("open localhost:abc"), None);
     }
 }
