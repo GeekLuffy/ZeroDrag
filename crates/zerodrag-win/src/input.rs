@@ -8,6 +8,66 @@ use crate::hooks::{SafetyHookState, ZERODRAG_EXTRA_INFO};
 /// Inter-keystroke pacing delay to prevent dropped characters in Electron/Win32 apps.
 const TYPE_PACING_MS: u64 = 15;
 
+/// Standard Windows mouse wheel notch delta.
+const WHEEL_DELTA: i32 = 120;
+
+/// Parses a `+`-separated key combination (e.g. `"ctrl+l"`, `"win+r"`, `"enter"`)
+/// into a sequence of Windows Virtual-Key (`VK_*`) codes.
+pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
+    let trimmed = combo.trim();
+    if trimmed.is_empty() {
+        return Err("empty key combo".into());
+    }
+
+    let mut vks = Vec::new();
+    for raw in trimmed.split('+') {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return Err(format!("empty key token in combo: {combo}"));
+        }
+        let vk = match token.as_str() {
+            "ctrl" | "control" => 0x11,
+            "shift" => 0x10,
+            "alt" | "menu" => 0x12,
+            "win" | "super" | "cmd" => 0x5B,
+            "enter" | "return" => 0x0D,
+            "tab" => 0x09,
+            "esc" | "escape" => 0x1B,
+            "space" => 0x20,
+            "backspace" => 0x08,
+            "delete" | "del" => 0x2E,
+            "up" => 0x26,
+            "down" => 0x28,
+            "left" => 0x25,
+            "right" => 0x27,
+            _ if token.len() == 1 => {
+                let b = token.as_bytes()[0];
+                if b.is_ascii_lowercase() {
+                    b.to_ascii_uppercase() as u16
+                } else if b.is_ascii_digit() {
+                    b as u16
+                } else {
+                    return Err(format!("unknown key in combo: {token}"));
+                }
+            }
+            _ if token.starts_with('f') => {
+                let num: u16 = token[1..]
+                    .parse()
+                    .map_err(|_| format!("unknown key in combo: {token}"))?;
+                if (1..=12).contains(&num) {
+                    0x70 + (num - 1)
+                } else {
+                    return Err(format!("unknown key in combo: {token}"));
+                }
+            }
+            _ => return Err(format!("unknown key in combo: {token}")),
+        };
+        vks.push(vk);
+    }
+
+    Ok(vks)
+}
+
 /// Windows `SendInput` executor with self-injection tagging (`ZERODRAG_EXTRA_INFO`)
 /// and abort/takeover checks before every character or click.
 pub struct WinInputInjector {
@@ -170,6 +230,110 @@ impl InputInjector for WinInputInjector {
                     Err("SendInput requires Windows".into())
                 }
             }
+            ActionCommand::Press { combo } => {
+                let vks = parse_key_combo(combo)?;
+                #[cfg(windows)]
+                {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+                        VIRTUAL_KEY,
+                    };
+
+                    let make_key = |vk: u16, up: bool| INPUT {
+                        r#type: INPUT_KEYBOARD,
+                        Anonymous: INPUT_0 {
+                            ki: KEYBDINPUT {
+                                wVk: VIRTUAL_KEY(vk),
+                                wScan: 0,
+                                dwFlags: if up {
+                                    KEYEVENTF_KEYUP
+                                } else {
+                                    Default::default()
+                                },
+                                time: 0,
+                                dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                            },
+                        },
+                    };
+
+                    let mut inputs = Vec::with_capacity(vks.len() * 2);
+                    for &vk in &vks {
+                        inputs.push(make_key(vk, false));
+                    }
+                    for &vk in vks.iter().rev() {
+                        inputs.push(make_key(vk, true));
+                    }
+
+                    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+                    if sent == 0 {
+                        let _ = self.release_all_modifiers().await;
+                        return Err(
+                            "SendInput key combo failed (target window may be elevated / UIPI)"
+                                .into(),
+                        );
+                    }
+                    Ok(())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = vks;
+                    Err("SendInput requires Windows".into())
+                }
+            }
+            ActionCommand::Scroll { dx, dy } => {
+                #[cfg(windows)]
+                {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL,
+                        MOUSEINPUT, SendInput,
+                    };
+
+                    let mut inputs = Vec::new();
+                    if *dy != 0 {
+                        inputs.push(INPUT {
+                            r#type: INPUT_MOUSE,
+                            Anonymous: INPUT_0 {
+                                mi: MOUSEINPUT {
+                                    dx: 0,
+                                    dy: 0,
+                                    mouseData: (*dy).saturating_mul(WHEEL_DELTA) as u32,
+                                    dwFlags: MOUSEEVENTF_WHEEL,
+                                    time: 0,
+                                    dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                },
+                            },
+                        });
+                    }
+                    if *dx != 0 {
+                        inputs.push(INPUT {
+                            r#type: INPUT_MOUSE,
+                            Anonymous: INPUT_0 {
+                                mi: MOUSEINPUT {
+                                    dx: 0,
+                                    dy: 0,
+                                    mouseData: (*dx).saturating_mul(WHEEL_DELTA) as u32,
+                                    dwFlags: MOUSEEVENTF_HWHEEL,
+                                    time: 0,
+                                    dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                },
+                            },
+                        });
+                    }
+                    if !inputs.is_empty() {
+                        let sent =
+                            unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+                        if sent == 0 {
+                            return Err("SendInput scroll action blocked (UIPI/elevation)".into());
+                        }
+                    }
+                    Ok(())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = (dx, dy);
+                    Err("SendInput requires Windows".into())
+                }
+            }
             _ => Err(format!(
                 "command not yet implemented in WinInputInjector: {cmd:?}"
             )),
@@ -225,5 +389,28 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("aborted"));
+    }
+
+    #[test]
+    fn parse_key_combo_ctrl_l() {
+        assert_eq!(parse_key_combo("ctrl+l").unwrap(), vec![0x11, 0x4C]);
+    }
+
+    #[test]
+    fn parse_key_combo_win_r() {
+        assert_eq!(parse_key_combo("win+r").unwrap(), vec![0x5B, 0x52]);
+    }
+
+    #[test]
+    fn parse_key_combo_enter() {
+        assert_eq!(parse_key_combo("enter").unwrap(), vec![0x0D]);
+    }
+
+    #[test]
+    fn parse_key_combo_rejects_unknown_keys() {
+        assert!(parse_key_combo("ctrl+unknownkey").is_err());
+        assert!(parse_key_combo("").is_err());
+        assert!(parse_key_combo("ctrl+").is_err());
+        assert!(parse_key_combo("f13").is_err());
     }
 }

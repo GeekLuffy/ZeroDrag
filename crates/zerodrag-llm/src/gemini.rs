@@ -174,6 +174,15 @@ impl Part {
             },
         }
     }
+
+    pub fn wav(wav_bytes: &[u8]) -> Self {
+        Self::InlineData {
+            inline_data: InlineData {
+                mime_type: "audio/wav".to_string(),
+                data: BASE64.encode(wav_bytes),
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
