@@ -16,11 +16,13 @@ use crate::{ModelProvider, ProviderError, ProviderKind};
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
-pub const SUPPORTED_GEMINI_MODELS: [&str; 4] = [
+pub const SUPPORTED_GEMINI_MODELS: [&str; 6] = [
     "gemini-3.5-flash-lite",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
     "gemini-4-neon",
+    "gemini-4-live",
+    "gemini-live-duplex-1",
 ];
 pub const GEMINI_LIVE_WS_URL: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 
@@ -1352,6 +1354,13 @@ mod tests {
             format_live_model_name("  "),
             format!("models/{DEFAULT_GEMINI_MODEL}")
         );
+    }
+
+    #[test]
+    fn supported_models_include_live_presets_and_keep_rest_default() {
+        assert_eq!(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite");
+        assert!(SUPPORTED_GEMINI_MODELS.contains(&"gemini-4-live"));
+        assert!(SUPPORTED_GEMINI_MODELS.contains(&"gemini-live-duplex-1"));
     }
 
     #[tokio::test]
