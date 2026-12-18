@@ -435,7 +435,7 @@ fn run_gui() {
     #[cfg(windows)]
     let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
     let voice_enabled = Arc::new(AtomicBool::new(true));
-    let active_mode = Arc::new(Mutex::new("Guide".to_string()));
+    let active_mode = Arc::new(Mutex::new("Drive".to_string()));
     let initial_key = vault::read_secret("gemini", "default").ok();
     let planner_config = Arc::new(RwLock::new(PlannerConfig {
         provider: ProviderKind::Gemini,

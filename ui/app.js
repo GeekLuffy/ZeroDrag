@@ -4,7 +4,7 @@
   const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
 
   const state = {
-    mode: "Guide",
+    mode: "Drive",
     voiceEnabled: true,
     activePage: "command",
     logFilter: "all",

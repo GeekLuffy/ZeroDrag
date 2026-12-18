@@ -919,8 +919,21 @@ input:focus {
 }
 
 /* Compact Persistent HUD Mode */
+body.hud-mode .titlebar {
+  height: 36px;
+  padding: 0 8px;
+  gap: 6px;
+}
+
+body.hud-mode .brand-name,
+body.hud-mode .pill-model,
+body.hud-mode #themeToggleBtn,
+body.hud-mode #winMinBtn {
+  display: none;
+}
+
 body.hud-mode .workspace-stage {
-  padding: 6px 10px 8px 10px;
+  padding: 6px 8px 8px 8px;
 }
 
 body.hud-mode .command-grid {
@@ -936,6 +949,22 @@ body.hud-mode .os-dock-wrap {
 }
 
 body.hud-mode .panel {
-  padding: 8px 10px;
+  padding: 6px 8px;
+  border-radius: 12px;
   gap: 0;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+body.hud-mode .composer-row {
+  gap: 6px;
+}
+
+body.hud-mode .composer-row input[type="text"] {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+body.hud-mode .composer-row .btn {
+  padding: 6px 12px;
+  font-size: 12px;
 }
