@@ -14,7 +14,7 @@ use zerodrag_win::vault;
 
 use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
-const MAX_AGENT_STEPS: usize = 12;
+const MAX_AGENT_STEPS: usize = 20;
 const MIN_VOICE_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
 
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
@@ -233,7 +233,7 @@ pub fn spawn_runtime_workers(
                         }
                         match agent.run_step(&goal).await {
                             Ok(true) => {
-                                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                                tokio::time::sleep(std::time::Duration::from_millis(550)).await;
                             }
                             Ok(false) => break,
                             Err(err) => {
