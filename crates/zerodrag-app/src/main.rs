@@ -4,6 +4,7 @@ mod config;
 mod mcp;
 mod planner;
 mod runtime;
+mod updater;
 mod workspace;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -325,6 +326,25 @@ fn compute_default_logical_size(win: &tauri::WebviewWindow) -> (f64, f64) {
 }
 
 #[tauri::command]
+async fn check_for_update() -> updater::UpdateStatus {
+    updater::check_github_releases().await
+}
+
+#[tauri::command]
+fn open_release_url(url: String) -> Result<(), String> {
+    if !updater::is_allowed_release_url(&url) {
+        return Err("blocked non-ZeroDrag release URL".to_string());
+    }
+    let injector = WinInputInjector::new(SafetyHookState::new());
+    let cmd = zerodrag_core::ActionCommand::OpenUrl { url };
+    let rt = tokio::runtime::Handle::try_current();
+    match rt {
+        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(injector.execute(&cmd))),
+        Err(_) => Err("Tokio runtime unavailable".to_string()),
+    }
+}
+
+#[tauri::command]
 fn win_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
     window.minimize().map_err(|e| e.to_string())
 }
@@ -482,6 +502,8 @@ fn run_gui() {
             focus_window,
             snapshot_uia,
             clear_logs,
+            check_for_update,
+            open_release_url,
             win_minimize,
             win_toggle_maximize,
             win_close,

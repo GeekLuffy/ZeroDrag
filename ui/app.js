@@ -470,6 +470,40 @@
       }
     });
 
+    // GitHub Releases update checker
+    let latestReleaseUrl = "";
+    const updateStatusText = document.getElementById("updateStatusText");
+    const checkUpdateBtn = document.getElementById("checkUpdateBtn");
+    const openUpdateBtn = document.getElementById("openUpdateBtn");
+
+    async function runUpdateCheck(manual = false) {
+      if (!invoke || !updateStatusText) return;
+      if (manual) updateStatusText.textContent = "Checking...";
+      try {
+        const res = await invoke("check_for_update");
+        updateStatusText.textContent = res.message || `v${res.current_version}`;
+        latestReleaseUrl = res.release_url || "";
+        if (openUpdateBtn) {
+          openUpdateBtn.classList.toggle("hidden", !res.update_available);
+        }
+        if (res.update_available) {
+          appendLog("info", `ZeroDrag update available: ${res.latest_version}`);
+        }
+      } catch (e) {
+        if (manual) updateStatusText.textContent = `Check failed`;
+      }
+    }
+
+    checkUpdateBtn?.addEventListener("click", () => runUpdateCheck(true));
+    openUpdateBtn?.addEventListener("click", async () => {
+      if (!invoke || !latestReleaseUrl) return;
+      try {
+        await invoke("open_release_url", { url: latestReleaseUrl });
+      } catch (e) {
+        appendLog("error", `Failed to open release URL: ${e}`);
+      }
+    });
+
     // Tauri backend bootstrap & event stream
     if (invoke) {
       const boot = await invoke("get_bootstrap_state");
@@ -483,6 +517,8 @@
       document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
       selectProviderCard(boot.active_provider);
       refreshUia();
+      runUpdateCheck(false);
+      setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
     }
 
     if (listen) {
