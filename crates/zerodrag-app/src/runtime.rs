@@ -39,7 +39,14 @@ fn is_noise_transcript(text: &str) -> bool {
     let mut words = trimmed.split_whitespace();
     if let (Some(first), None) = (words.next(), words.next()) {
         let clean = first.trim_matches(|c: char| c.is_ascii_punctuation());
-        if clean.chars().count() <= 2 {
+        if clean.chars().count() <= 1 {
+            return true;
+        }
+        let lower = clean.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "uh" | "um" | "ah" | "er" | "eh" | "hm" | "mm" | "ha" | "oh"
+        ) {
             return true;
         }
     }
@@ -161,6 +168,7 @@ pub fn spawn_runtime_workers(
 
                     while let Some(samples) = pcm_rx.recv().await {
                         if !voice_enabled.load(Ordering::SeqCst) {
+                            vad.reset();
                             speech_buf.clear();
                             in_speech = false;
                             continue;
@@ -180,6 +188,9 @@ pub fn spawn_runtime_workers(
                             match ev {
                                 VadEvent::SpeechStart => {
                                     if in_post_action_cooldown() {
+                                        vad.reset();
+                                        in_speech = false;
+                                        speech_buf.clear();
                                         continue;
                                     }
                                     in_speech = true;
@@ -195,9 +206,14 @@ pub fn spawn_runtime_workers(
                                 }
                                 VadEvent::BargeIn => {
                                     if in_post_action_cooldown() {
+                                        vad.reset();
+                                        in_speech = false;
+                                        speech_buf.clear();
                                         continue;
                                     }
                                     voice_safety.aborted.store(true, Ordering::SeqCst);
+                                    in_speech = true;
+                                    speech_buf.clear();
                                     let _ = voice_ui_tx.send(UiEvent::Status {
                                         message: "Barge-in: interrupted current action.".to_string(),
                                     });
@@ -241,6 +257,7 @@ pub fn spawn_runtime_workers(
                                             });
                                         }
                                     }
+                                    while pcm_rx.try_recv().is_ok() {}
                                 }
                             }
                         }
@@ -259,6 +276,7 @@ pub fn spawn_runtime_workers(
                         let gate = SafetyGate;
                         let (steps, done_summary) = plan.into_steps();
                         let mut completed = true;
+                        let mut fallback_to_planner = false;
 
                         worker_safety.set_driving(mode == AgentMode::Drive);
 
@@ -294,8 +312,13 @@ pub fn spawn_runtime_workers(
                                         }
                                         Err(err) => {
                                             append_log("ERR", &err);
-                                            let _ = ui_tx.send(UiEvent::Error { message: err });
+                                            let _ = ui_tx.send(UiEvent::Status {
+                                                message: format!(
+                                                    "Local fast-path failed ({err}); falling back to planner..."
+                                                ),
+                                            });
                                             completed = false;
+                                            fallback_to_planner = true;
                                             break;
                                         }
                                     }
@@ -326,7 +349,9 @@ pub fn spawn_runtime_workers(
                                 message: done_summary,
                             });
                         }
-                        continue;
+                        if !fallback_to_planner {
+                            continue;
+                        }
                     }
 
                     let _ = ui_tx.send(UiEvent::Status {
@@ -464,5 +489,9 @@ mod tests {
         assert!(is_noise_transcript("I."));
         assert!(!is_noise_transcript("copy"));
         assert!(!is_noise_transcript("open notepad"));
+        assert!(!is_noise_transcript("go"));
+        assert!(!is_noise_transcript("ok"));
+        assert!(!is_noise_transcript("up"));
+        assert!(!is_noise_transcript("no"));
     }
 }
