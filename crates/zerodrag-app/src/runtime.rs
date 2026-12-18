@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{RwLock, mpsc};
-use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, SafetyDecision, SafetyGate};
+use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, InputInjector, SafetyDecision, SafetyGate};
 use zerodrag_win::audio::{
     AudioConfig, NoiseGateVad, VadEvent, VoiceState, WasapiCapture, WasapiCaptureHandle,
 };
@@ -103,6 +103,8 @@ pub fn build_live_agent(
         abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
         events,
         step_history: Vec::new(),
+        cached_elements: Vec::new(),
+        last_frame_hash: None,
     })
 }
 
@@ -249,6 +251,83 @@ pub fn spawn_runtime_workers(
                 while let Some((goal, mode_label)) = goal_rx.recv().await {
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
+
+                    if mode != AgentMode::Guide
+                        && let Some(plan) = zerodrag_core::fast_path::try_resolve_local(&goal)
+                    {
+                        let injector = WinInputInjector::new(Arc::clone(&worker_safety));
+                        let gate = SafetyGate;
+                        let (steps, done_summary) = plan.into_steps();
+                        let mut completed = true;
+
+                        worker_safety.set_driving(mode == AgentMode::Drive);
+
+                        for step in steps {
+                            if worker_safety.is_aborted() {
+                                let _ = ui_tx.send(UiEvent::Aborted {
+                                    message: "Aborted by Esc×2 kill switch.".to_string(),
+                                });
+                                completed = false;
+                                break;
+                            }
+
+                            let line =
+                                zerodrag_core::fast_path::format_action_command(&step.command);
+                            match gate.evaluate(mode, &step.command) {
+                                SafetyDecision::Allow => {
+                                    match injector.execute(&step.command).await {
+                                        Ok(()) => {
+                                            if mode == AgentMode::Drive {
+                                                last_action_ms
+                                                    .store(now_epoch_ms(), Ordering::SeqCst);
+                                            }
+                                            append_log("EXEC", &format!("{line} (local)"));
+                                            let _ = ui_tx.send(UiEvent::Executed {
+                                                line: format!("{line} (local)"),
+                                            });
+                                            if step.delay_ms > 0 {
+                                                tokio::time::sleep(
+                                                    std::time::Duration::from_millis(step.delay_ms),
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            append_log("ERR", &err);
+                                            let _ = ui_tx.send(UiEvent::Error { message: err });
+                                            completed = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                SafetyDecision::Block { reason } => {
+                                    append_log("INFO", &reason);
+                                    let _ = ui_tx.send(UiEvent::Status { message: reason });
+                                    completed = false;
+                                    break;
+                                }
+                                SafetyDecision::RequireConfirm { tier, reason } => {
+                                    append_log("PLAN", &format!("{line} ({tier:?}: {reason})"));
+                                    let _ = ui_tx.send(UiEvent::Confirm {
+                                        line,
+                                        reason,
+                                        tier: format!("{tier:?}"),
+                                    });
+                                    completed = false;
+                                    break;
+                                }
+                            }
+                        }
+
+                        worker_safety.set_driving(false);
+                        if completed {
+                            append_log("INFO", &done_summary);
+                            let _ = ui_tx.send(UiEvent::Status {
+                                message: done_summary,
+                            });
+                        }
+                        continue;
+                    }
 
                     let _ = ui_tx.send(UiEvent::Status {
                         message: format!("Planning ({mode_label}): {goal}..."),

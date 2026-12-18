@@ -1,10 +1,12 @@
 pub mod agent;
 pub mod dsl;
+pub mod fast_path;
 pub mod safety;
 pub mod traits;
 
 pub use agent::{AgentEvent, AgentLoop, PlannerBackend};
-pub use dsl::{ActionCommand, DslError, parse_action_line};
+pub use dsl::{ActionCommand, DslError, MediaAction, SnapDirection, parse_action_line};
+pub use fast_path::{FastPathPlan, FastPathStep, format_action_command, try_resolve_local};
 pub use safety::{RiskTier, SafetyDecision, SafetyGate};
 pub use traits::{CapturedFrame, InputInjector, ScreenSource, UiElement, UiaProvider, WindowInfo};
 
