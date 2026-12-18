@@ -7,7 +7,7 @@ use zerodrag_core::{CapturedFrame, PlannerBackend};
 use zerodrag_llm::anthropic::AnthropicClient;
 use zerodrag_llm::gemini::{
     Content, CreateInteractionRequest, DEFAULT_GEMINI_MODEL, GeminiClient, GenerateContentRequest,
-    InlineData, InteractionInput, Part,
+    GenerationConfig, InlineData, InteractionInput, Part,
 };
 use zerodrag_llm::openai_compat::OpenAiCompatClient;
 use zerodrag_llm::{ModelProvider, ProviderKind};
@@ -48,7 +48,13 @@ Rules:
 - For multi-stage chaining (e.g. \"close calculator, open spotify and play shape of you\"): execute each stage in order (e.g. close \"Calculator\", launch \"Spotify\", press \"ctrl+l\", type \"Shape of You{ENTER}\", click #ID on the play/result element, then done \"...\").
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
 - Prefer numbered #ID elements from <foreground_elements> over raw coordinates.
-- If the goal is already satisfied, output: done \"...\"";
+- If the goal is already satisfied, output: done \"...\"
+
+Google Workspace & Office Productivity Guide:
+- Reading Gmail emails: inspect visible screenshot text and <foreground_elements> (sender, subject, snippet/body), then emit done \"<concise summary>\".
+- Drafting or replying to emails: open compose via open_url \"https://mail.google.com/mail/?view=cm&fs=1\" (with &su=... if subject is clear) or click Reply #ID, fill recipient/subject/body, and STOP before clicking Send (ask \"Ready to send this email?\" or let safety rules confirm).
+- Updating Excel / Google Sheets cells: navigate to the target cell via click #ID or the Name Box (e.g. click Name Box, type \"B4{ENTER}\"), then type the value/formula with {ENTER} and verify in the formula bar/cell before done \"...\".
+- Editing Word / Google Docs & PowerPoint / Google Slides: click #ID inside the document canvas or slide text box to focus, type text (or use clipboard_write + press \"ctrl+v\" for multi-line blocks), and verify before saving or emitting done \"...\".";
 
 #[derive(Debug, Clone)]
 pub struct PlannerConfig {
@@ -101,7 +107,7 @@ pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, St
             role: Some("user".to_string()),
             parts: vec![
                 Part::Text {
-                    text: "Transcribe this English spoken Windows desktop command into plain English text (Latin alphabet only). Return only the spoken words, or an empty string if only noise or silence.".to_string(),
+                    text: "Transcribe this English spoken Windows desktop command into clean plain English text (Latin alphabet only) with standard casing and punctuation. Do not add wrapping quotes, markdown, or explanations. Return only the spoken words, or an empty string if there is only silence or background noise.".to_string(),
                 },
                 Part::InlineData {
                     inline_data: InlineData {
@@ -112,7 +118,10 @@ pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, St
             ],
         }],
         system_instruction: None,
-        generation_config: None,
+        generation_config: Some(GenerationConfig {
+            temperature: Some(0.0),
+            max_output_tokens: Some(256),
+        }),
     };
 
     let mut stream = client
@@ -123,7 +132,37 @@ pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, St
     while let Some(chunk) = stream.next().await {
         text.push_str(&chunk.map_err(|e| e.to_string())?);
     }
-    Ok(text.trim().to_string())
+    Ok(normalize_transcript(&text))
+}
+
+/// Cleans a raw speech-to-text response by stripping whitespace, markdown code fences,
+/// and wrapping quotes/backticks that LLMs occasionally emit.
+pub fn normalize_transcript(raw: &str) -> String {
+    let mut s = raw.trim();
+
+    if let Some(rest) = s.strip_prefix("```") {
+        // Strip optional language tag on the opening fence line.
+        let inner = match rest.find('\n') {
+            Some(idx) => &rest[idx + 1..],
+            None => rest,
+        };
+        s = inner.trim_end().strip_suffix("```").unwrap_or(inner).trim();
+    }
+
+    loop {
+        let next = if let Some(inner) = s.strip_prefix('`').and_then(|v| v.strip_suffix('`')) {
+            inner.trim()
+        } else if let Some(inner) = s.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+            inner.trim()
+        } else if let Some(inner) = s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+            inner.trim()
+        } else {
+            break;
+        };
+        s = next;
+    }
+
+    s.to_string()
 }
 
 fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Vec<u8> {
@@ -279,5 +318,56 @@ impl PlannerBackend for MultiProviderPlanner {
         };
 
         normalize_single_command(&raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_transcript;
+
+    #[test]
+    fn normalize_transcript_trims_and_preserves_plain_text() {
+        assert_eq!(
+            normalize_transcript("  Open Calculator.  "),
+            "Open Calculator."
+        );
+    }
+
+    #[test]
+    fn normalize_transcript_strips_wrapping_quotes_and_backticks() {
+        assert_eq!(normalize_transcript("\"Open Notepad\""), "Open Notepad");
+        assert_eq!(normalize_transcript("'Play music'"), "Play music");
+        assert_eq!(normalize_transcript("`volume 50`"), "volume 50");
+        assert_eq!(
+            normalize_transcript("\"`Close Telegram`\""),
+            "Close Telegram"
+        );
+    }
+
+    #[test]
+    fn normalize_transcript_strips_markdown_code_fence() {
+        assert_eq!(
+            normalize_transcript("```\nOpen Spotify\n```"),
+            "Open Spotify"
+        );
+        assert_eq!(
+            normalize_transcript("```text\nMute audio.\n```"),
+            "Mute audio."
+        );
+    }
+
+    #[test]
+    fn normalize_transcript_handles_empty_and_unmatched_chars() {
+        assert_eq!(normalize_transcript("   \n\t  "), "");
+        assert_eq!(normalize_transcript("\"\""), "");
+        assert_eq!(normalize_transcript("```\n```"), "");
+        assert_eq!(
+            normalize_transcript("don't close Chrome"),
+            "don't close Chrome"
+        );
+        assert_eq!(
+            normalize_transcript("Type \"hello world\""),
+            "Type \"hello world\""
+        );
     }
 }
