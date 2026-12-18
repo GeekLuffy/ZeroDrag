@@ -123,6 +123,8 @@ html, body {
   font-size: 11.5px;
   color: var(--text-secondary);
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -135,6 +137,20 @@ html, body {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--accent-emerald);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pill-status {
+  max-width: 280px;
+  overflow: hidden;
+}
+
+#statusText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status-dot, .voice-dot {
@@ -164,6 +180,8 @@ html, body {
   border-radius: var(--radius-pill);
   font-size: 11.5px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
 }
@@ -311,6 +329,16 @@ input:focus {
   background: var(--accent-emerald);
   border-color: transparent;
   color: #042f2e;
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+.btn-danger:hover {
+  background: rgba(239, 68, 68, 0.28);
 }
 
 .btn-ghost {

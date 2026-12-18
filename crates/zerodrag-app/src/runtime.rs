@@ -228,9 +228,7 @@ pub fn spawn_runtime_workers(
                         }
                     };
 
-                    worker_safety
-                        .agent_driving
-                        .store(mode == AgentMode::Drive, Ordering::SeqCst);
+                    worker_safety.set_driving(mode == AgentMode::Drive);
 
                     for _ in 0..MAX_AGENT_STEPS {
                         if worker_safety.is_aborted() {
@@ -284,7 +282,7 @@ pub fn spawn_runtime_workers(
                         }
                     }
 
-                    worker_safety.agent_driving.store(false, Ordering::SeqCst);
+                    worker_safety.set_driving(false);
                 }
             });
         })

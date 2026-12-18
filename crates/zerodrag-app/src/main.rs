@@ -206,6 +206,13 @@ fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), 
 }
 
 #[tauri::command]
+fn abort_agent(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.safety_state.aborted.store(true, Ordering::SeqCst);
+    state.safety_state.set_driving(false);
+    Ok(())
+}
+
+#[tauri::command]
 async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let line = state
         .pending_action
@@ -392,6 +399,7 @@ fn run_gui() {
             submit_goal,
             set_mode,
             toggle_voice,
+            abort_agent,
             approve_pending_action,
             reject_pending_action,
             save_provider_key,

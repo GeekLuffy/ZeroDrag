@@ -84,10 +84,29 @@ where
         let elements = self.uia.snapshot_foreground().await.unwrap_or_default();
         let windows = self.uia.list_windows().await.unwrap_or_default();
 
-        let ui_list = elements
+        // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
+        // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
+        let mut ranked: Vec<(usize, &crate::UiElement)> = elements
             .iter()
-            .take(48)
             .enumerate()
+            .filter(|(_, e)| !e.name.trim().is_empty() || e.control_type == "Edit")
+            .collect();
+        ranked.sort_by_key(|(idx, e)| {
+            let in_content_area = e.bounds[1] >= 120;
+            let is_primary_interactive = matches!(
+                e.control_type.as_str(),
+                "Link" | "Button" | "Edit" | "ListItem" | "MenuItem"
+            );
+            (
+                u8::from(!in_content_area),
+                u8::from(!is_primary_interactive),
+                *idx,
+            )
+        });
+
+        let ui_list = ranked
+            .into_iter()
+            .take(96)
             .map(|(idx, e)| {
                 format!(
                     "#{} [{}] \"{}\" {:?}{}",

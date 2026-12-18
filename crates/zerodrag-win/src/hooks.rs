@@ -9,6 +9,10 @@ pub const ZERODRAG_EXTRA_INFO: usize = 0x5A44_5247; // "ZDRG"
 /// Maximum gap (ms) between two physical `Esc` presses to trip the kill switch.
 pub const DOUBLE_ESC_WINDOW_MS: u64 = 400;
 
+/// Grace window (ms) after arming Drive mode so releasing the Run button click
+/// does not immediately trigger a false-positive user takeover.
+pub const TAKEOVER_GRACE_MS: u64 = 450;
+
 /// Lock-free safety state shared between the dedicated `WH_KEYBOARD_LL` / `WH_MOUSE_LL`
 /// hook thread and the async agent loop.
 #[derive(Debug, Default)]
@@ -16,6 +20,7 @@ pub struct SafetyHookState {
     pub aborted: AtomicBool,
     pub user_takeover: AtomicBool,
     pub agent_driving: AtomicBool,
+    driving_armed_ms: AtomicU64,
     last_esc_ms: AtomicU64,
 }
 
@@ -34,6 +39,15 @@ impl SafetyHookState {
         self.last_esc_ms.store(0, Ordering::SeqCst);
     }
 
+    /// Arms or disarms Drive mode, recording the timestamp for the takeover grace window.
+    pub fn set_driving(&self, driving: bool) {
+        if driving {
+            self.driving_armed_ms
+                .store(now_epoch_ms(), Ordering::SeqCst);
+        }
+        self.agent_driving.store(driving, Ordering::SeqCst);
+    }
+
     /// Processes a physical `Esc` key-down timestamp (ms). Returns `true` if double-`Esc` tripped.
     pub fn record_physical_esc(&self, now_ms: u64) -> bool {
         let prev = self.last_esc_ms.swap(now_ms, Ordering::SeqCst);
@@ -44,9 +58,13 @@ impl SafetyHookState {
         false
     }
 
-    /// Marks physical user takeover if the agent is currently driving.
+    /// Marks physical user takeover if the agent is currently driving outside the grace window.
     pub fn record_physical_input(&self) -> bool {
         if self.agent_driving.load(Ordering::SeqCst) {
+            let armed_at = self.driving_armed_ms.load(Ordering::SeqCst);
+            if armed_at != 0 && now_epoch_ms().saturating_sub(armed_at) < TAKEOVER_GRACE_MS {
+                return false;
+            }
             self.user_takeover.store(true, Ordering::SeqCst);
             return true;
         }

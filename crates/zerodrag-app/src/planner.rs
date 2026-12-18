@@ -37,7 +37,7 @@ Rules:
 - Never repeat the exact same action twice in a row. Check <recent_steps> first.
 - To open an app (Calculator, Telegram, Spotify, Notepad, Chrome, Terminal), use launch \"AppName\".
 - For Calculator math (e.g. 2 + 2): once Calculator is open/focused, you can type \"2+2=\" or click #ID buttons, then verify the result on screen and emit done \"...\".
-- To open YouTube and search/play a video (e.g. Ed Sheeran Shape of You): use open_url \"https://www.youtube.com/results?search_query=Ed+Sheeran+Shape+of+You\", wait 1500 if still loading, then click #ID on the video title/thumbnail.
+- To open YouTube and search/play a video (e.g. Ed Sheeran Shape of You): use open_url \"https://www.youtube.com/results?search_query=Ed+Sheeran+Shape+of+You\", wait 2000 if still loading, then click #ID on the matching video [Link] in <foreground_elements> (never click the top search bar or filter chips). Verify the video page opened before emitting done \"...\".
 - For Spotify: use launch \"Spotify\", then click #ID or press \"ctrl+l\" and type the song name + {ENTER}, or press \"space\" to play/pause.
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
 - Prefer numbered #ID elements from <foreground_elements> over raw coordinates.

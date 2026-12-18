@@ -300,6 +300,12 @@
       await invoke("submit_goal", { goal });
     });
 
+    document.getElementById("stopAgentBtn").addEventListener("click", async () => {
+      appendLog("abort", "Stop requested from UI");
+      setStatus("Stopping...");
+      if (invoke) await invoke("abort_agent");
+    });
+
     document.querySelectorAll(".chip[data-goal]").forEach((c) => {
       c.addEventListener("click", async () => {
         const goal = c.dataset.goal;
