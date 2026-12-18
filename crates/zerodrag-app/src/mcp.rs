@@ -10,6 +10,8 @@ use zerodrag_win::hooks::SafetyHookState;
 use zerodrag_win::input::WinInputInjector;
 use zerodrag_win::uia::{WinUiaProvider, enumerate_visible_windows};
 
+use crate::workspace;
+
 fn jsonrpc_ok(id: Value, result: Value) -> String {
     json!({
         "jsonrpc": "2.0",
@@ -71,6 +73,123 @@ fn tools_list_result() -> Value {
                         }
                     },
                     "required": ["command"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "office_read_csv",
+                "description": "Read a local CSV file headlessly without opening Excel. Returns headers, up to 200 rows, and truncated flag.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path to the local CSV file."
+                        },
+                        "max_rows": {
+                            "type": "integer",
+                            "description": "Maximum number of data rows to return (default 50, max 200)."
+                        }
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "gmail_list_threads",
+                "description": "List Gmail threads for the authenticated Google Workspace account (read-only).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum number of threads to return (default 20, clamped to 1..=100)."
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "gmail_get_message",
+                "description": "Get metadata for a Gmail message by message ID (read-only).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "message_id": {
+                            "type": "string",
+                            "description": "Gmail message ID."
+                        }
+                    },
+                    "required": ["message_id"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "gmail_create_draft",
+                "description": "Create a Gmail draft (draft-only; never sends email automatically).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "to": {
+                            "type": "string",
+                            "description": "Recipient email address."
+                        },
+                        "subject": {
+                            "type": "string",
+                            "description": "Email subject line."
+                        },
+                        "body": {
+                            "type": "string",
+                            "description": "Plain-text email body."
+                        }
+                    },
+                    "required": ["to", "subject", "body"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "sheets_read_range",
+                "description": "Read cell values from a Google Sheets A1 range.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "spreadsheet_id": {
+                            "type": "string",
+                            "description": "Google Sheets spreadsheet ID."
+                        },
+                        "range": {
+                            "type": "string",
+                            "description": "A1 notation range (e.g. 'Sheet1!A1:C10')."
+                        }
+                    },
+                    "required": ["spreadsheet_id", "range"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "sheets_update_range",
+                "description": "Update cell values in a Google Sheets A1 range using USER_ENTERED input option.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "spreadsheet_id": {
+                            "type": "string",
+                            "description": "Google Sheets spreadsheet ID."
+                        },
+                        "range": {
+                            "type": "string",
+                            "description": "A1 notation range (e.g. 'Sheet1!A1:C2')."
+                        },
+                        "values": {
+                            "type": "array",
+                            "description": "2D array of cell values (rows of columns).",
+                            "items": {
+                                "type": "array",
+                                "items": {}
+                            }
+                        }
+                    },
+                    "required": ["spreadsheet_id", "range", "values"],
                     "additionalProperties": false
                 }
             }
@@ -193,6 +312,142 @@ async fn execute_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> 
             }
             Ok(tool_text_result(done_summary, false))
         }
+        "office_read_csv" => {
+            let Some(path) = args.get("path").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'path' string argument".into(),
+                    true,
+                ));
+            };
+            let max_rows = args.get("max_rows").and_then(Value::as_u64).unwrap_or(50) as usize;
+            match workspace::office_read_csv(path, max_rows) {
+                Ok(val) => Ok(tool_text_result(
+                    serde_json::to_string_pretty(&val)
+                        .map_err(|e| (-32603, format!("Serialization failed: {e}")))?,
+                    false,
+                )),
+                Err(err) => Ok(tool_text_result(err, true)),
+            }
+        }
+        "gmail_list_threads" => {
+            let max_results = args
+                .get("max_results")
+                .and_then(Value::as_u64)
+                .unwrap_or(20)
+                .min(u32::MAX as u64) as u32;
+            match workspace::gmail_list_threads(max_results).await {
+                Ok(val) => Ok(tool_text_result(
+                    serde_json::to_string_pretty(&val)
+                        .map_err(|e| (-32603, format!("Serialization failed: {e}")))?,
+                    false,
+                )),
+                Err(err) => Ok(tool_text_result(err, true)),
+            }
+        }
+        "gmail_get_message" => {
+            let Some(message_id) = args.get("message_id").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'message_id' string argument".into(),
+                    true,
+                ));
+            };
+            match workspace::gmail_get_message(message_id).await {
+                Ok(val) => Ok(tool_text_result(
+                    serde_json::to_string_pretty(&val)
+                        .map_err(|e| (-32603, format!("Serialization failed: {e}")))?,
+                    false,
+                )),
+                Err(err) => Ok(tool_text_result(err, true)),
+            }
+        }
+        "gmail_create_draft" => {
+            let Some(to) = args.get("to").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'to' string argument".into(),
+                    true,
+                ));
+            };
+            let Some(subject) = args.get("subject").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'subject' string argument".into(),
+                    true,
+                ));
+            };
+            let Some(body) = args.get("body").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'body' string argument".into(),
+                    true,
+                ));
+            };
+            match workspace::gmail_create_draft(to, subject, body).await {
+                Ok(val) => Ok(tool_text_result(
+                    serde_json::to_string_pretty(&val)
+                        .map_err(|e| (-32603, format!("Serialization failed: {e}")))?,
+                    false,
+                )),
+                Err(err) => Ok(tool_text_result(err, true)),
+            }
+        }
+        "sheets_read_range" => {
+            let Some(spreadsheet_id) = args.get("spreadsheet_id").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'spreadsheet_id' string argument".into(),
+                    true,
+                ));
+            };
+            let Some(range) = args.get("range").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'range' string argument".into(),
+                    true,
+                ));
+            };
+            match workspace::sheets_read_range(spreadsheet_id, range).await {
+                Ok(val) => Ok(tool_text_result(
+                    serde_json::to_string_pretty(&val)
+                        .map_err(|e| (-32603, format!("Serialization failed: {e}")))?,
+                    false,
+                )),
+                Err(err) => Ok(tool_text_result(err, true)),
+            }
+        }
+        "sheets_update_range" => {
+            let Some(spreadsheet_id) = args.get("spreadsheet_id").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'spreadsheet_id' string argument".into(),
+                    true,
+                ));
+            };
+            let Some(range) = args.get("range").and_then(Value::as_str) else {
+                return Ok(tool_text_result(
+                    "Missing required 'range' string argument".into(),
+                    true,
+                ));
+            };
+            let Some(raw_rows) = args.get("values").and_then(Value::as_array) else {
+                return Ok(tool_text_result(
+                    "Missing required 'values' 2D array argument".into(),
+                    true,
+                ));
+            };
+            let mut values = Vec::with_capacity(raw_rows.len());
+            for row in raw_rows {
+                let Some(cols) = row.as_array() else {
+                    return Ok(tool_text_result(
+                        "Invalid 'values' argument: each row must be an array".into(),
+                        true,
+                    ));
+                };
+                values.push(cols.clone());
+            }
+            match workspace::sheets_update_range(spreadsheet_id, range, values).await {
+                Ok(val) => Ok(tool_text_result(
+                    serde_json::to_string_pretty(&val)
+                        .map_err(|e| (-32603, format!("Serialization failed: {e}")))?,
+                    false,
+                )),
+                Err(err) => Ok(tool_text_result(err, true)),
+            }
+        }
         _ => Err((-32602, format!("Unknown tool: {name}"))),
     }
 }
@@ -257,12 +512,12 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_exposes_three_tools() {
+    fn tools_list_exposes_nine_tools() {
         let resp = handle_mcp_request(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
             .expect("tools/list should respond");
         let parsed: Value = serde_json::from_str(&resp).unwrap();
         let tools = parsed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 9);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -270,6 +525,12 @@ mod tests {
                 "zerodrag_list_windows",
                 "zerodrag_snapshot_uia",
                 "zerodrag_fast_action",
+                "office_read_csv",
+                "gmail_list_threads",
+                "gmail_get_message",
+                "gmail_create_draft",
+                "sheets_read_range",
+                "sheets_update_range",
             ]
         );
     }

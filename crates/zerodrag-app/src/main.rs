@@ -3,6 +3,7 @@
 mod mcp;
 mod planner;
 mod runtime;
+mod workspace;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

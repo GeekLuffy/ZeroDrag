@@ -1,0 +1,303 @@
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde_json::{Value, json};
+use zerodrag_win::vault;
+
+const GOOGLE_VAULT_PROVIDER: &str = "google_workspace";
+const GOOGLE_VAULT_PROFILE: &str = "oauth_access_token";
+const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CSV_ROWS: usize = 200;
+const MAX_ERROR_BODY_LEN: usize = 500;
+
+/// Reads the Google Workspace OAuth2 access token from Windows Credential Manager (DPAPI).
+pub fn read_google_oauth_token() -> Result<String, String> {
+    let target = vault::target_name(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE);
+    match vault::read_secret(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE) {
+        Ok(token) if token.trim().is_empty() => Err(format!(
+            "Google Workspace OAuth2 access token is empty in Windows Credential Manager (target: {target}). Store a valid access token before calling Google Workspace tools."
+        )),
+        Ok(token) => Ok(token.trim().to_string()),
+        Err(vault::VaultError::NotFound(_)) => Err(format!(
+            "Google Workspace OAuth2 access token not found in Windows Credential Manager (target: {target}). Store a valid OAuth2 access token under provider '{GOOGLE_VAULT_PROVIDER}' and profile '{GOOGLE_VAULT_PROFILE}'."
+        )),
+        Err(err) => Err(format!(
+            "Failed to read Google Workspace OAuth2 access token from Windows Credential Manager: {err}"
+        )),
+    }
+}
+
+fn build_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(HTTP_TIMEOUT)
+        .build()
+        .map_err(|err| format!("Failed to initialize HTTP client: {err}"))
+}
+
+fn percent_encode_path_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => {
+                out.push('%');
+                out.push_str(&format!("{byte:02X}"));
+            }
+        }
+    }
+    out
+}
+
+fn sanitize_header(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").trim().to_string()
+}
+
+/// Builds an RFC-2822 plain-text message and encodes it with base64url (no padding)
+/// for the Gmail `users.drafts.create` endpoint.
+pub fn build_gmail_draft_raw(to: &str, subject: &str, body: &str) -> String {
+    let to_clean = sanitize_header(to);
+    let subject_clean = sanitize_header(subject);
+    let mime = format!(
+        "To: {to_clean}\r\nSubject: {subject_clean}\r\nContent-Type: text/plain; charset=utf-8\r\nMIME-Version: 1.0\r\n\r\n{body}"
+    );
+    URL_SAFE_NO_PAD.encode(mime.as_bytes())
+}
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_quotes = false;
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    current.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' && current.is_empty() {
+            in_quotes = true;
+        } else if ch == ',' {
+            fields.push(std::mem::take(&mut current));
+        } else {
+            current.push(ch);
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+/// Safe local headless CSV reader returning `{ headers, rows, truncated }`.
+/// `max_rows` is clamped to at most 200 data rows.
+pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("CSV path must not be empty.".into());
+    }
+    let content = std::fs::read_to_string(trimmed)
+        .map_err(|err| format!("Failed to read CSV file '{trimmed}': {err}"))?;
+
+    let limit = max_rows.min(MAX_CSV_ROWS);
+    let mut lines = content.lines().filter(|l| !l.trim().is_empty());
+    let Some(header_line) = lines.next() else {
+        return Ok(json!({
+            "headers": [],
+            "rows": [],
+            "truncated": false,
+        }));
+    };
+
+    let headers = parse_csv_line(header_line);
+    let mut rows = Vec::new();
+    let mut truncated = false;
+
+    for line in lines {
+        if rows.len() >= limit {
+            truncated = true;
+            break;
+        }
+        rows.push(parse_csv_line(line));
+    }
+
+    Ok(json!({
+        "headers": headers,
+        "rows": rows,
+        "truncated": truncated,
+    }))
+}
+
+async fn send_json_request(req: reqwest::RequestBuilder, label: &str) -> Result<Value, String> {
+    let resp = req
+        .send()
+        .await
+        .map_err(|err| format!("{label} request failed: {err}"))?;
+    let status = resp.status();
+    let body = resp
+        .text()
+        .await
+        .map_err(|err| format!("{label} failed to read response body: {err}"))?;
+
+    if !status.is_success() {
+        let snippet: String = body.chars().take(MAX_ERROR_BODY_LEN).collect();
+        return Err(format!("{label} returned HTTP {status}: {snippet}"));
+    }
+
+    serde_json::from_str(&body).map_err(|err| format!("{label} returned invalid JSON: {err}"))
+}
+
+/// Lists Gmail threads for the authenticated user (read-only).
+pub async fn gmail_list_threads(max_results: u32) -> Result<Value, String> {
+    let token = read_google_oauth_token()?;
+    let client = build_http_client()?;
+    let capped = max_results.clamp(1, 100);
+    let url = format!("https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={capped}");
+    send_json_request(client.get(url).bearer_auth(token), "gmail_list_threads").await
+}
+
+/// Fetches Gmail message metadata by message ID (read-only).
+pub async fn gmail_get_message(message_id: &str) -> Result<Value, String> {
+    let id = message_id.trim();
+    if id.is_empty() {
+        return Err("message_id must not be empty.".into());
+    }
+    let token = read_google_oauth_token()?;
+    let client = build_http_client()?;
+    let encoded_id = percent_encode_path_segment(id);
+    let url = format!(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/{encoded_id}?format=metadata"
+    );
+    send_json_request(client.get(url).bearer_auth(token), "gmail_get_message").await
+}
+
+/// Creates a Gmail draft (strictly draft-only; never auto-sends).
+pub async fn gmail_create_draft(to: &str, subject: &str, body: &str) -> Result<Value, String> {
+    if to.trim().is_empty() {
+        return Err("Recipient 'to' must not be empty.".into());
+    }
+    let token = read_google_oauth_token()?;
+    let client = build_http_client()?;
+    let raw = build_gmail_draft_raw(to, subject, body);
+    let payload = json!({
+        "message": {
+            "raw": raw,
+        }
+    });
+    send_json_request(
+        client
+            .post("https://gmail.googleapis.com/gmail/v1/users/me/drafts")
+            .bearer_auth(token)
+            .json(&payload),
+        "gmail_create_draft",
+    )
+    .await
+}
+
+/// Reads values from a Google Sheets A1 range.
+pub async fn sheets_read_range(spreadsheet_id: &str, range: &str) -> Result<Value, String> {
+    let id = spreadsheet_id.trim();
+    let rng = range.trim();
+    if id.is_empty() || rng.is_empty() {
+        return Err("spreadsheet_id and range must not be empty.".into());
+    }
+    let token = read_google_oauth_token()?;
+    let client = build_http_client()?;
+    let encoded_id = percent_encode_path_segment(id);
+    let encoded_range = percent_encode_path_segment(rng);
+    let url = format!(
+        "https://sheets.googleapis.com/v4/spreadsheets/{encoded_id}/values/{encoded_range}"
+    );
+    send_json_request(client.get(url).bearer_auth(token), "sheets_read_range").await
+}
+
+/// Updates values in a Google Sheets A1 range with `valueInputOption=USER_ENTERED`.
+pub async fn sheets_update_range(
+    spreadsheet_id: &str,
+    range: &str,
+    values: Vec<Vec<Value>>,
+) -> Result<Value, String> {
+    let id = spreadsheet_id.trim();
+    let rng = range.trim();
+    if id.is_empty() || rng.is_empty() {
+        return Err("spreadsheet_id and range must not be empty.".into());
+    }
+    let token = read_google_oauth_token()?;
+    let client = build_http_client()?;
+    let encoded_id = percent_encode_path_segment(id);
+    let encoded_range = percent_encode_path_segment(rng);
+    let url = format!(
+        "https://sheets.googleapis.com/v4/spreadsheets/{encoded_id}/values/{encoded_range}?valueInputOption=USER_ENTERED"
+    );
+    let payload = json!({ "values": values });
+    send_json_request(
+        client.put(url).bearer_auth(token).json(&payload),
+        "sheets_update_range",
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_gmail_draft_raw_encodes_rfc2822_base64url_no_pad() {
+        let raw = build_gmail_draft_raw("alice@example.com", "Hello\r\nInjected", "Body text");
+        assert!(!raw.contains('='));
+        assert!(!raw.contains('+'));
+        assert!(!raw.contains('/'));
+
+        let decoded = URL_SAFE_NO_PAD
+            .decode(raw.as_bytes())
+            .expect("valid base64url no-pad");
+        let text = String::from_utf8(decoded).expect("valid utf-8");
+        assert!(text.contains("To: alice@example.com\r\n"));
+        assert!(text.contains("Subject: Hello  Injected\r\n"));
+        assert!(text.contains("Content-Type: text/plain; charset=utf-8\r\n"));
+        assert!(text.ends_with("\r\n\r\nBody text"));
+    }
+
+    #[test]
+    fn office_read_csv_parses_quotes_and_clamps_max_rows() {
+        let path = std::env::temp_dir().join(format!(
+            "zerodrag_workspace_test_{}.csv",
+            std::process::id()
+        ));
+        let mut csv = String::from("name,note,amount\n\"Smith, John\",\"say \"\"hi\"\"\",10\n");
+        for i in 1..=205 {
+            csv.push_str(&format!("row{i},ok,{i}\n"));
+        }
+        std::fs::write(&path, csv).expect("write temp csv");
+
+        let path_str = path.to_str().unwrap();
+        let limited = office_read_csv(path_str, 2).expect("read csv with limit 2");
+        assert_eq!(limited["headers"], json!(["name", "note", "amount"]));
+        assert_eq!(limited["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            limited["rows"][0],
+            json!(["Smith, John", "say \"hi\"", "10"])
+        );
+        assert_eq!(limited["truncated"], true);
+
+        let clamped = office_read_csv(path_str, 500).expect("read csv clamped to 200");
+        assert_eq!(clamped["rows"].as_array().unwrap().len(), 200);
+        assert_eq!(clamped["truncated"], true);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn office_read_csv_handles_missing_file() {
+        let err = office_read_csv("Z:\\nonexistent\\__zerodrag_missing__.csv", 10)
+            .expect_err("missing file should error");
+        assert!(err.contains("Failed to read CSV file"));
+    }
+}
