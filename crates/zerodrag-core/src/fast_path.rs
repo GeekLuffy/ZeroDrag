@@ -106,7 +106,14 @@ fn is_window_changing(cmd: &ActionCommand) -> bool {
 }
 
 fn split_compound_clauses(input: &str) -> Option<Vec<&str>> {
-    const SEPARATORS: &[&str] = &[", then ", " then ", ", and ", ", "];
+    const SEPARATORS: &[&str] = &[
+        ", and then ",
+        " and then ",
+        ", then ",
+        " then ",
+        ", and ",
+        ", ",
+    ];
     let lower = input.to_ascii_lowercase();
     let mut clauses = Vec::new();
     let mut start = 0;
@@ -142,7 +149,12 @@ fn split_compound_clauses(input: &str) -> Option<Vec<&str>> {
 }
 
 fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
-    let trimmed = goal.trim();
+    let raw_trimmed = goal.trim();
+    let trimmed = if raw_trimmed.contains("://") {
+        raw_trimmed.trim_end_matches(['.', '!']).trim()
+    } else {
+        raw_trimmed.trim_end_matches(['.', '!', '?']).trim()
+    };
     if trimmed.is_empty() {
         return None;
     }
@@ -242,9 +254,8 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         return None;
     }
 
-    // YouTube search: "search youtube for <q>" / "youtube <q>"
+    // YouTube search: "search youtube for <q>"
     if let Some(query) = strip_prefix_ci(trimmed, &lower, "search youtube for ")
-        .or_else(|| strip_prefix_ci(trimmed, &lower, "youtube "))
         && !query.is_empty()
     {
         return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
@@ -285,13 +296,28 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         && !target.is_empty()
         && !target.contains(char::is_whitespace)
     {
+        const FILE_EXTENSIONS: &[&str] = &[
+            ".txt", ".rs", ".md", ".json", ".toml", ".yaml", ".yml", ".pdf", ".docx", ".xlsx",
+            ".csv", ".png", ".jpg", ".jpeg", ".exe", ".zip", ".py", ".js", ".ts", ".html", ".css",
+        ];
         let target_lower = target.to_ascii_lowercase();
         if target_lower.starts_with("http://") || target_lower.starts_with("https://") {
             return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
                 url: target.to_string(),
             }));
         }
+        if target_lower.starts_with("localhost:") {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: format!("http://{target}"),
+            }));
+        }
         if target.contains('.') {
+            if FILE_EXTENSIONS
+                .iter()
+                .any(|ext| target_lower.ends_with(ext))
+            {
+                return None;
+            }
             return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
                 url: format!("https://{target}"),
             }));
@@ -305,6 +331,18 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         && !app.is_empty()
         && !lower.contains(" and ")
     {
+        let app_lower = app.to_ascii_lowercase();
+        const BAD_PREFIXES: &[&str] = &["a ", "an ", "the ", "my "];
+        const BAD_PREPOSITIONS: &[&str] = &[
+            " in ", " to ", " from ", " with ", " for ", " into ", " about ", " on ", " at ",
+        ];
+        const NON_APPS: &[&str] = &["recording", "timer", "new tab", "search"];
+        if BAD_PREFIXES.iter().any(|p| app_lower.starts_with(p))
+            || BAD_PREPOSITIONS.iter().any(|p| app_lower.contains(p))
+            || NON_APPS.contains(&app_lower.as_str())
+        {
+            return None;
+        }
         return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
             target: app.to_string(),
         }));
@@ -314,7 +352,16 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
     if let Some(title) = strip_prefix_ci(trimmed, &lower, "focus ")
         .or_else(|| strip_prefix_ci(trimmed, &lower, "switch to "))
         && !title.is_empty()
+        && !lower.contains(" and ")
     {
+        let title_lower = title.to_ascii_lowercase();
+        const BAD_TARGETS: &[&str] = &["dark mode", "light mode", "incognito"];
+        const BAD_PREFIXES: &[&str] = &["tab ", "the ", "a ", "an "];
+        if BAD_TARGETS.contains(&title_lower.as_str())
+            || BAD_PREFIXES.iter().any(|p| title_lower.starts_with(p))
+        {
+            return None;
+        }
         return Some(FastPathPlan::Single(ActionCommand::FocusWindow {
             title: title.to_string(),
         }));
@@ -325,6 +372,25 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         && !title.is_empty()
         && !lower.contains(" and ")
     {
+        let title_lower = title.to_ascii_lowercase();
+        let stripped_article = title_lower
+            .strip_prefix("the ")
+            .or_else(|| title_lower.strip_prefix("a "))
+            .or_else(|| title_lower.strip_prefix("an "))
+            .unwrap_or(&title_lower);
+        const UI_ELEMENTS: &[&str] = &[
+            "popup",
+            "dialog",
+            "modal",
+            "tab",
+            "menu",
+            "banner",
+            "notification",
+            "sidebar",
+        ];
+        if UI_ELEMENTS.contains(&stripped_article) {
+            return None;
+        }
         return Some(FastPathPlan::Single(ActionCommand::CloseWindow {
             title: title.to_string(),
         }));
@@ -511,16 +577,17 @@ mod tests {
                 url: "https://www.youtube.com/results?search_query=Rust+Async+%26+Tokio".into()
             }))
         );
-        assert_eq!(
-            try_resolve_local("youtube LoFi Beats"),
-            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
-                url: "https://www.youtube.com/results?search_query=LoFi+Beats".into()
-            }))
-        );
+        assert_eq!(try_resolve_local("youtube LoFi Beats"), None);
         assert_eq!(
             try_resolve_local("open https://example.com/MyPath"),
             Some(FastPathPlan::Single(ActionCommand::OpenUrl {
                 url: "https://example.com/MyPath".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open localhost:3000"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "http://localhost:3000".into()
             }))
         );
         assert_eq!(
@@ -741,11 +808,75 @@ mod tests {
         );
 
         assert!(try_resolve_local("close calculator, then open spotify").is_some());
+        assert!(try_resolve_local("close calculator and then open spotify").is_some());
         assert!(try_resolve_local("close calculator then open spotify").is_some());
         assert!(try_resolve_local("close calculator, and open spotify").is_some());
         assert_eq!(
             try_resolve_local("close calculator, open spotify and play shape of you"),
             None
         );
+    }
+
+    #[test]
+    fn handles_trailing_sentence_punctuation() {
+        assert_eq!(
+            try_resolve_local("Open Calculator."),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "Calculator".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("Mute."),
+            Some(FastPathPlan::Single(ActionCommand::ToggleMute))
+        );
+        assert_eq!(
+            try_resolve_local("Copy that."),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+c".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("volume 50."),
+            Some(FastPathPlan::Single(ActionCommand::SetVolume {
+                percent: 50
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open example.com."),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://example.com".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("close calculator."),
+            Some(FastPathPlan::Single(ActionCommand::CloseWindow {
+                title: "calculator".into()
+            }))
+        );
+        assert!(try_resolve_local("calculate 2 + 2.").is_some());
+        assert_eq!(
+            try_resolve_local("Play pause."),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open https://example.com/search?q=1"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://example.com/search?q=1".into()
+            }))
+        );
+    }
+
+    #[test]
+    fn rejects_false_positive_phrases() {
+        assert_eq!(try_resolve_local("open a new tab in chrome"), None);
+        assert_eq!(try_resolve_local("start recording"), None);
+        assert_eq!(try_resolve_local("close the popup"), None);
+        assert_eq!(try_resolve_local("switch to chrome and open gmail"), None);
+        assert_eq!(try_resolve_local("youtube video about rust"), None);
+        assert_eq!(try_resolve_local("open main.rs"), None);
+        assert_eq!(try_resolve_local("switch to dark mode"), None);
+        assert_eq!(try_resolve_local("focus the editor"), None);
     }
 }
