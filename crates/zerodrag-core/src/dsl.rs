@@ -71,7 +71,7 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
                 ));
             }
             Ok(ActionCommand::Press {
-                combo: rest.to_string(),
+                combo: unquote(rest),
             })
         }
         "invoke" => {

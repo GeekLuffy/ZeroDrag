@@ -31,10 +31,11 @@ pub fn parse_agent_mode(label: &str) -> AgentMode {
 pub fn build_live_agent(
     mode: AgentMode,
     api_key: &str,
+    model: &str,
     safety_state: Arc<SafetyHookState>,
     events: mpsc::Sender<AgentEvent>,
 ) -> Result<AgentLoop<DxgiScreenCapture, WinUiaProvider, GeminiPlanner, WinInputInjector>, String> {
-    let planner = GeminiPlanner::from_api_key(api_key)?;
+    let planner = GeminiPlanner::with_model(api_key, model)?;
     let screen = DxgiScreenCapture::new(0);
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state));
@@ -48,6 +49,7 @@ pub fn build_live_agent(
         gate: SafetyGate,
         abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
         events,
+        step_history: Vec::new(),
     })
 }
 
@@ -57,6 +59,7 @@ pub fn spawn_runtime_workers(
     safety_state: Arc<SafetyHookState>,
     voice_enabled: Arc<AtomicBool>,
     active_mode: Arc<Mutex<String>>,
+    active_model: Arc<Mutex<String>>,
     ui_tx: std::sync::mpsc::Sender<UiUpdate>,
 ) -> (
     mpsc::UnboundedSender<(String, String)>,
@@ -196,9 +199,14 @@ pub fn spawn_runtime_workers(
                     )));
 
                     let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(32);
+                    let selected_model = active_model
+                        .lock()
+                        .map(|m| m.clone())
+                        .unwrap_or_else(|_| zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string());
                     let mut agent = match build_live_agent(
                         mode,
                         &api_key,
+                        &selected_model,
                         Arc::clone(&worker_safety),
                         event_tx,
                     ) {
@@ -223,7 +231,9 @@ pub fn spawn_runtime_workers(
                             break;
                         }
                         match agent.run_step(&goal).await {
-                            Ok(true) => {}
+                            Ok(true) => {
+                                tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                            }
                             Ok(false) => break,
                             Err(err) => {
                                 let _ = ui_tx.send(UiUpdate::Status(format!("Step error: {err}")));
@@ -233,19 +243,23 @@ pub fn spawn_runtime_workers(
                         while let Ok(ev) = event_rx.try_recv() {
                             match ev {
                                 AgentEvent::PlannedAction { line, decision } => {
+                                    append_log("PLAN", &format!("{line} ({decision:?})"));
                                     let _ = ui_tx.send(UiUpdate::Preview {
                                         action: line,
                                         risk: format!("{decision:?}"),
                                     });
                                 }
                                 AgentEvent::ExecutedAction { line } => {
+                                    append_log("EXEC", &line);
                                     let _ =
                                         ui_tx.send(UiUpdate::Status(format!("Executed: {line}")));
                                 }
                                 AgentEvent::Status(s) | AgentEvent::Error(s) => {
+                                    append_log("INFO", &s);
                                     let _ = ui_tx.send(UiUpdate::Status(s));
                                 }
                                 AgentEvent::Aborted(s) => {
+                                    append_log("ABORT", &s);
                                     let _ = ui_tx.send(UiUpdate::Status(s));
                                 }
                                 AgentEvent::ModeChanged(_) => {}
@@ -261,6 +275,28 @@ pub fn spawn_runtime_workers(
         .expect("failed to spawn zerodrag-agent-runtime thread");
 
     (goal_tx, capture_handle)
+}
+
+fn append_log(tag: &str, message: &str) {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let log_dir = base.join("ZeroDrag").join("logs");
+    if std::fs::create_dir_all(&log_dir).is_ok() {
+        let log_file = log_dir.join("zerodrag.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file)
+        {
+            use std::io::Write;
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let _ = writeln!(file, "[{secs}] [{tag}] {message}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -279,7 +315,13 @@ mod tests {
     fn build_live_agent_rejects_empty_api_key() {
         let (tx, _rx) = mpsc::channel(4);
         let state = SafetyHookState::new();
-        let res = build_live_agent(AgentMode::Guide, "   ", state, tx);
+        let res = build_live_agent(
+            AgentMode::Guide,
+            "   ",
+            zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL,
+            state,
+            tx,
+        );
         assert!(res.is_err());
     }
 }

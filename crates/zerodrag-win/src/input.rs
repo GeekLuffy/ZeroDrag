@@ -14,14 +14,17 @@ const WHEEL_DELTA: i32 = 120;
 /// Parses a `+`-separated key combination (e.g. `"ctrl+l"`, `"win+r"`, `"enter"`)
 /// into a sequence of Windows Virtual-Key (`VK_*`) codes.
 pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
-    let trimmed = combo.trim();
+    let trimmed = combo.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`');
     if trimmed.is_empty() {
         return Err("empty key combo".into());
     }
 
     let mut vks = Vec::new();
     for raw in trimmed.split('+') {
-        let token = raw.trim().to_ascii_lowercase();
+        let token = raw
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+            .to_ascii_lowercase();
         if token.is_empty() {
             return Err(format!("empty key token in combo: {combo}"));
         }
@@ -109,10 +112,20 @@ impl InputInjector for WinInputInjector {
                 {
                     use windows::Win32::UI::Input::KeyboardAndMouse::{
                         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-                        KEYEVENTF_UNICODE, SendInput,
+                        KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
                     };
 
-                    for unit in text.encode_utf16() {
+                    let mut press_enter_after = false;
+                    let mut clean_text = text.as_str();
+                    for suffix in ["{ENTER}", "{enter}", "\\n", "\n"] {
+                        if let Some(stripped) = clean_text.strip_suffix(suffix) {
+                            clean_text = stripped;
+                            press_enter_after = true;
+                            break;
+                        }
+                    }
+
+                    for unit in clean_text.encode_utf16() {
                         self.ensure_safe()?;
                         let inputs = [
                             INPUT {
@@ -149,6 +162,39 @@ impl InputInjector for WinInputInjector {
                             );
                         }
                         tokio::time::sleep(Duration::from_millis(TYPE_PACING_MS)).await;
+                    }
+
+                    if press_enter_after {
+                        self.ensure_safe()?;
+                        let enter_seq = [
+                            INPUT {
+                                r#type: INPUT_KEYBOARD,
+                                Anonymous: INPUT_0 {
+                                    ki: KEYBDINPUT {
+                                        wVk: VIRTUAL_KEY(0x0D),
+                                        wScan: 0,
+                                        dwFlags: Default::default(),
+                                        time: 0,
+                                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                    },
+                                },
+                            },
+                            INPUT {
+                                r#type: INPUT_KEYBOARD,
+                                Anonymous: INPUT_0 {
+                                    ki: KEYBDINPUT {
+                                        wVk: VIRTUAL_KEY(0x0D),
+                                        wScan: 0,
+                                        dwFlags: KEYEVENTF_KEYUP,
+                                        time: 0,
+                                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                    },
+                                },
+                            },
+                        ];
+                        unsafe {
+                            SendInput(&enter_seq, std::mem::size_of::<INPUT>() as i32);
+                        }
                     }
                     Ok(())
                 }

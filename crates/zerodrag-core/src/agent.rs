@@ -50,6 +50,7 @@ where
     pub gate: SafetyGate,
     pub abort_flag: Arc<AtomicBool>,
     pub events: mpsc::Sender<AgentEvent>,
+    pub step_history: Vec<String>,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -81,17 +82,37 @@ where
         }
 
         let elements = self.uia.snapshot_foreground().await.unwrap_or_default();
-        let ui_summary = elements
+        let ui_list = elements
             .iter()
             .take(32)
             .map(|e| format!("{} [{}] {:?}", e.name, e.control_type, e.bounds))
             .collect::<Vec<_>>()
             .join("\n");
 
+        let ui_summary = if self.step_history.is_empty() {
+            ui_list
+        } else {
+            format!(
+                "<recent_steps>\n{}\n</recent_steps>\n\n{}",
+                self.step_history.join("\n"),
+                ui_list
+            )
+        };
+
         let line = self
             .planner
             .plan_next_line(goal, frame.as_ref(), &ui_summary)
             .await?;
+
+        if self.step_history.last().is_some_and(|prev| prev == &line) {
+            let _ = self
+                .events
+                .send(AgentEvent::Status(format!(
+                    "Stopped: avoided repeating `{line}`"
+                )))
+                .await;
+            return Ok(false);
+        }
 
         let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
         let decision = self.gate.evaluate(self.mode, &cmd);
@@ -110,6 +131,7 @@ where
                     return Ok(false);
                 }
                 self.injector.execute(&cmd).await?;
+                self.step_history.push(line.clone());
                 let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
                 Ok(true)
             }
@@ -192,6 +214,7 @@ mod tests {
             gate: SafetyGate,
             abort_flag: abort,
             events: tx,
+            step_history: Vec::new(),
         };
 
         let cont = agent.run_step("test").await.unwrap();
