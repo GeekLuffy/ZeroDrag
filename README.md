@@ -4,10 +4,11 @@
 
 <br />
 
-[![Rust](https://img.shields.io/badge/Rust-2024_Edition-101010?style=flat-square&logo=rust)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/Platform-Windows_11-161616?style=flat-square&logo=windows)](https://www.microsoft.com/windows)
-[![License: MIT](https://img.shields.io/badge/License-MIT-161616?style=flat-square)](LICENSE)
-[![Runtime Deps](https://img.shields.io/badge/Runtime_Deps-Zero-161616?style=flat-square)](#why-zerodrag)
+[![Version](https://img.shields.io/badge/Version-v1.0.0-c9956b?style=flat-square&labelColor=242426)](CHANGELOG.md)
+[![Rust](https://img.shields.io/badge/Rust-2024_Edition-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
+[![Runtime Deps](https://img.shields.io/badge/Runtime_Deps-Zero-2d9b8f?style=flat-square&labelColor=242426)](#why-zerodrag)
 
 [Why ZeroDrag](#why-zerodrag) · [Architecture](#architecture) · [Providers & BYOK](#supported-model-providers--byok-vault) · [Quick Start](#quick-start) · [MCP Server](#mcp-server-mode---mcp) · [Shortcuts](#keyboard-shortcuts) · [Community](#community--contributing)
 
@@ -195,8 +196,29 @@ Run ZeroDrag as a headless stdio [Model Context Protocol](https://modelcontextpr
 
 ---
 
+## Configuration
+
+ZeroDrag runs with sensible defaults out of the box and supports optional JSON overrides at `%APPDATA%\ZeroDrag\config.json` (no rebuild required):
+
+```json
+{
+  "fast_path_enabled": true,
+  "vad_rms_threshold": 0.025,
+  "barge_in_speech_ms": 380,
+  "post_action_cooldown_ms": 650,
+  "max_agent_steps": 20,
+  "step_delay_ms": 180,
+  "custom_aliases": {
+    "my mail": "open Gmail"
+  }
+}
+```
+
+---
+
 ## Community & Contributing
 
+- **Changelog:** See [CHANGELOG.md](CHANGELOG.md) for version history and release highlights.
 - **Contributing:** Pull requests, bug reports, and feature proposals are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for Windows setup, verification checks, and the cleanroom originality policy.
 - **Security:** To report a vulnerability privately or review ZeroDrag's security boundaries, see [SECURITY.md](SECURITY.md).
 
