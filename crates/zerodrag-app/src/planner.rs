@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::StreamExt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use tokio::sync::RwLock;
 use zerodrag_core::{CapturedFrame, PlannerBackend};
 use zerodrag_llm::anthropic::AnthropicClient;
@@ -95,13 +96,60 @@ impl MultiProviderPlanner {
     }
 }
 
-/// Transcribes mono 16kHz PCM16 audio into a user command using Gemini.
+const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
+const TRANSCRIBE_RETRY_BACKOFF: Duration = Duration::from_millis(300);
+const TRANSCRIBE_MAX_ATTEMPTS: usize = 2;
+
+fn cached_transcribe_client(api_key: &str, model: &str) -> Result<GeminiClient, String> {
+    static CLIENT_CACHE: OnceLock<Mutex<Option<(String, String, GeminiClient)>>> = OnceLock::new();
+    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_key, cached_model, client)) = guard.as_ref()
+        && cached_key == api_key
+        && cached_model == model
+    {
+        return Ok(client.clone());
+    }
+    let client = GeminiClient::new(api_key, model).map_err(|e| e.to_string())?;
+    *guard = Some((api_key.to_string(), model.to_string(), client.clone()));
+    Ok(client)
+}
+
+fn is_transient_transcription_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("429")
+        || lower.contains("500")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("timeout")
+        || lower.contains("timed out")
+}
+
+/// Transcribes mono 16kHz PCM16 audio into a user command using Gemini's default model.
+#[allow(dead_code)]
 pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, String> {
+    transcribe_pcm16_with_model(api_key, DEFAULT_GEMINI_MODEL, pcm16).await
+}
+
+/// Transcribes mono 16kHz PCM16 audio into a user command using a pooled Gemini client.
+pub async fn transcribe_pcm16_with_model(
+    api_key: &str,
+    model: &str,
+    pcm16: &[i16],
+) -> Result<String, String> {
     if pcm16.is_empty() {
         return Ok(String::new());
     }
+    let effective_model = if model.trim().is_empty() {
+        DEFAULT_GEMINI_MODEL
+    } else {
+        model.trim()
+    };
     let wav = encode_wav_pcm16(pcm16, 16_000);
-    let client = GeminiClient::new(api_key, DEFAULT_GEMINI_MODEL).map_err(|e| e.to_string())?;
+    let client = cached_transcribe_client(api_key, effective_model)?;
     let req = GenerateContentRequest {
         contents: vec![Content {
             role: Some("user".to_string()),
@@ -124,15 +172,40 @@ pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, St
         }),
     };
 
-    let mut stream = client
-        .stream_generate(&req)
+    for attempt in 0..TRANSCRIBE_MAX_ATTEMPTS {
+        let result = tokio::time::timeout(TRANSCRIBE_TIMEOUT, async {
+            let mut stream = client
+                .stream_generate(&req)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut text = String::new();
+            while let Some(chunk) = stream.next().await {
+                text.push_str(&chunk.map_err(|e| e.to_string())?);
+            }
+            Ok::<String, String>(text)
+        })
         .await
-        .map_err(|e| e.to_string())?;
-    let mut text = String::new();
-    while let Some(chunk) = stream.next().await {
-        text.push_str(&chunk.map_err(|e| e.to_string())?);
+        .map_err(|_| {
+            format!(
+                "transcription timed out after {}s",
+                TRANSCRIBE_TIMEOUT.as_secs()
+            )
+        })
+        .and_then(|inner| inner);
+
+        match result {
+            Ok(text) => return Ok(normalize_transcript(&text)),
+            Err(err)
+                if attempt + 1 < TRANSCRIBE_MAX_ATTEMPTS
+                    && is_transient_transcription_error(&err) =>
+            {
+                tokio::time::sleep(TRANSCRIBE_RETRY_BACKOFF).await;
+            }
+            Err(err) => return Err(err),
+        }
     }
-    Ok(normalize_transcript(&text))
+
+    unreachable!("TRANSCRIBE_MAX_ATTEMPTS must be >= 1")
 }
 
 /// Cleans a raw speech-to-text response by stripping whitespace, markdown code fences,
@@ -323,7 +396,42 @@ impl PlannerBackend for MultiProviderPlanner {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_transcript;
+    use super::{is_transient_transcription_error, normalize_transcript};
+
+    #[test]
+    fn is_transient_transcription_error_matches_retryable_conditions() {
+        for msg in [
+            "Gemini HTTP 429 Too Many Requests",
+            "Gemini HTTP 500 Internal Server Error",
+            "Gemini HTTP 502 Bad Gateway",
+            "Gemini HTTP 503 Service Unavailable",
+            "Gemini HTTP 504 Gateway Timeout",
+            "request timeout while reading stream",
+            "transcription timed out after 15s",
+        ] {
+            assert!(
+                is_transient_transcription_error(msg),
+                "expected transient error for: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn is_transient_transcription_error_rejects_permanent_errors() {
+        for msg in [
+            "Gemini HTTP 400 Bad Request",
+            "Gemini HTTP 401 Unauthorized",
+            "Gemini HTTP 403 Forbidden",
+            "Gemini HTTP 404 Not Found",
+            "missing API key",
+            "invalid API key header value",
+        ] {
+            assert!(
+                !is_transient_transcription_error(msg),
+                "expected non-transient error for: {msg}"
+            );
+        }
+    }
 
     #[test]
     fn normalize_transcript_trims_and_preserves_plain_text() {

@@ -145,6 +145,7 @@ pub fn spawn_runtime_workers(
     let voice_goal_tx = goal_tx.clone();
     let voice_safety = Arc::clone(&safety_state);
     let voice_ui_tx = ui_tx.clone();
+    let voice_planner_config = Arc::clone(&planner_config);
     let last_action_ms = Arc::new(AtomicU64::new(0));
     let voice_last_action_ms = Arc::clone(&last_action_ms);
 
@@ -235,7 +236,21 @@ pub fn spawn_runtime_workers(
                                     let _ = voice_ui_tx.send(UiEvent::Status {
                                         message: "Transcribing voice command...".to_string(),
                                     });
-                                    match crate::planner::transcribe_pcm16(&key, &utterance).await {
+                                    let model = {
+                                        let cfg = voice_planner_config.read().await;
+                                        if cfg.provider == zerodrag_llm::ProviderKind::Gemini
+                                            && !cfg.model.trim().is_empty()
+                                        {
+                                            cfg.model.clone()
+                                        } else {
+                                            zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
+                                        }
+                                    };
+                                    match crate::planner::transcribe_pcm16_with_model(
+                                        &key, &model, &utterance,
+                                    )
+                                    .await
+                                    {
                                         Ok(goal) if is_noise_transcript(&goal) => {
                                             let _ = voice_ui_tx.send(UiEvent::Status {
                                                 message: "Listening...".to_string(),
