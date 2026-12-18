@@ -233,6 +233,7 @@ unsafe fn collect_cached_subtree(
 }
 
 #[cfg(windows)]
+#[allow(non_upper_case_globals)]
 fn control_type_name(id: windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID) -> String {
     use windows::Win32::UI::Accessibility::*;
 

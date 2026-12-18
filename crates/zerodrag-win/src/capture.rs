@@ -167,9 +167,7 @@ impl DxgiScreenCapture {
         use windows::Win32::Graphics::Direct3D11::{
             D3D11CreateDevice, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
         };
-        use windows::Win32::Graphics::Dxgi::{
-            DXGI_OUTDUPL_DESC, IDXGIAdapter, IDXGIDevice, IDXGIOutput1,
-        };
+        use windows::Win32::Graphics::Dxgi::{IDXGIAdapter, IDXGIDevice, IDXGIOutput1};
 
         unsafe {
             let mut device = None;
