@@ -9,6 +9,9 @@ const PASSWORD_REDACT_PADDING_PX: i64 = 4;
 /// Default timeout in milliseconds when polling DXGI Desktop Duplication for a frame.
 const DEFAULT_ACQUIRE_TIMEOUT_MS: u32 = 50;
 
+/// Maximum width in pixels for captured screenshots before JPEG encoding.
+const MAX_CAPTURE_WIDTH_PX: u32 = 1280;
+
 /// Redacts password bounding rectangles in a BGRA8888 frame buffer in place.
 ///
 /// Each `[left, top, right, bottom]` rectangle is inflated by 4 pixels on every side,
@@ -84,6 +87,78 @@ fn bgra_to_bgr(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
         bgr.push(px[2]);
     }
     bgr
+}
+
+/// Downscales a BGRA8888 frame buffer using bilinear interpolation so its width
+/// does not exceed `max_width`, preserving aspect ratio.
+pub fn downscale_bgra_bilinear(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+) -> (Vec<u8>, u32, u32) {
+    let expected_len = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if width <= max_width
+        || width == 0
+        || height == 0
+        || max_width == 0
+        || bgra.len() < expected_len
+    {
+        return (bgra.to_vec(), width, height);
+    }
+
+    let dst_w = max_width;
+    let dst_h = ((height as u64 * dst_w as u64) / width as u64).max(1) as u32;
+    let src_stride = (width as usize) * 4;
+    let dst_stride = (dst_w as usize) * 4;
+    let mut out = vec![0u8; dst_stride * (dst_h as usize)];
+
+    let max_src_x = (width - 1) as f64;
+    let max_src_y = (height - 1) as f64;
+    let scale_x = (width as f64) / (dst_w as f64);
+    let scale_y = (height as f64) / (dst_h as f64);
+
+    let x_lut: Vec<(usize, usize, f64)> = (0..dst_w)
+        .map(|dx| {
+            let src_x = ((dx as f64 + 0.5) * scale_x - 0.5).clamp(0.0, max_src_x);
+            let x0 = src_x.floor() as usize;
+            let x1 = (x0 + 1).min(width as usize - 1);
+            (x0 * 4, x1 * 4, src_x - x0 as f64)
+        })
+        .collect();
+
+    for dy in 0..(dst_h as usize) {
+        let src_y = ((dy as f64 + 0.5) * scale_y - 0.5).clamp(0.0, max_src_y);
+        let y0 = src_y.floor() as usize;
+        let y1 = (y0 + 1).min(height as usize - 1);
+        let fy = src_y - y0 as f64;
+        let inv_fy = 1.0 - fy;
+
+        let row0 = &bgra[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &bgra[y1 * src_stride..(y1 + 1) * src_stride];
+        let dst_row = &mut out[dy * dst_stride..(dy + 1) * dst_stride];
+
+        for (dx, &(x0_off, x1_off, fx)) in x_lut.iter().enumerate() {
+            let inv_fx = 1.0 - fx;
+            let w00 = inv_fx * inv_fy;
+            let w10 = fx * inv_fy;
+            let w01 = inv_fx * fy;
+            let w11 = fx * fy;
+            let dst_off = dx * 4;
+
+            for c in 0..4 {
+                let v = (row0[x0_off + c] as f64) * w00
+                    + (row0[x1_off + c] as f64) * w10
+                    + (row1[x0_off + c] as f64) * w01
+                    + (row1[x1_off + c] as f64) * w11;
+                dst_row[dst_off + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    (out, dst_w, dst_h)
 }
 
 /// Windows DXGI Desktop Duplication screen capture with password-box redaction
@@ -447,11 +522,20 @@ fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>,
         let frame_encode =
             frame_encode.ok_or_else(|| "WIC CreateNewFrame returned None".to_string())?;
 
+        let (scaled, out_w, out_h): (std::borrow::Cow<'_, [u8]>, u32, u32) =
+            if width <= MAX_CAPTURE_WIDTH_PX || width == 0 || height == 0 {
+                (std::borrow::Cow::Borrowed(bgra), width, height)
+            } else {
+                let (buf, w, h) =
+                    downscale_bgra_bilinear(bgra, width, height, MAX_CAPTURE_WIDTH_PX);
+                (std::borrow::Cow::Owned(buf), w, h)
+            };
+
         frame_encode
             .Initialize(prop_bag.as_ref())
             .map_err(|e| format!("WIC frame Initialize failed: {e}"))?;
         frame_encode
-            .SetSize(width, height)
+            .SetSize(out_w, out_h)
             .map_err(|e| format!("WIC SetSize failed: {e}"))?;
 
         let mut pixel_format = GUID_WICPixelFormat24bppBGR;
@@ -459,10 +543,10 @@ fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>,
             .SetPixelFormat(&mut pixel_format)
             .map_err(|e| format!("WIC SetPixelFormat failed: {e}"))?;
 
-        let bgr = bgra_to_bgr(bgra, width, height);
-        let stride = width * 3;
+        let bgr = bgra_to_bgr(&scaled, out_w, out_h);
+        let stride = out_w * 3;
         frame_encode
-            .WritePixels(height, stride, &bgr)
+            .WritePixels(out_h, stride, &bgr)
             .map_err(|e| format!("WIC WritePixels failed: {e}"))?;
 
         frame_encode
@@ -573,5 +657,31 @@ mod tests {
 
         // Non-empty dirty rect -> emit.
         assert!(should_emit_frame(&[[0, 0, 5, 5]], 0, false));
+    }
+
+    #[test]
+    fn downscale_bgra_bilinear_noop_when_within_max_width() {
+        let width = 800u32;
+        let height = 600u32;
+        let bgra = vec![0x42u8; (width * height * 4) as usize];
+
+        let (out, out_w, out_h) = downscale_bgra_bilinear(&bgra, width, height, 1280);
+        assert_eq!(out_w, 800);
+        assert_eq!(out_h, 600);
+        assert_eq!(out.len(), bgra.len());
+        assert_eq!(out, bgra);
+    }
+
+    #[test]
+    fn downscale_bgra_bilinear_1080p_to_720p() {
+        let width = 1920u32;
+        let height = 1080u32;
+        let bgra = vec![0x7Fu8; (width * height * 4) as usize];
+
+        let (out, out_w, out_h) = downscale_bgra_bilinear(&bgra, width, height, 1280);
+        assert_eq!(out_w, 1280);
+        assert_eq!(out_h, 720);
+        assert_eq!(out.len(), 1280 * 720 * 4);
+        assert!(out.iter().all(|&b| b == 0x7F));
     }
 }
