@@ -25,3 +25,4 @@ venv/
 Thumbs.db
 Desktop.ini
 AGENTS.md
+docs/DESIGN_SYSTEM.md

@@ -1,4 +1,5 @@
 pub mod hooks;
+pub mod input;
 pub mod vault;
 
 /// Initializes Per-Monitor v2 DPI awareness on Windows before any window or D3D init.

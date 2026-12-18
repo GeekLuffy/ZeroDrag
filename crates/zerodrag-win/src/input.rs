@@ -1,0 +1,218 @@
+use async_trait::async_trait;
+use std::sync::Arc;
+use std::time::Duration;
+use zerodrag_core::{ActionCommand, InputInjector};
+
+use crate::hooks::{SafetyHookState, ZERODRAG_EXTRA_INFO};
+
+/// Inter-keystroke pacing delay to prevent dropped characters in Electron/Win32 apps.
+const TYPE_PACING_MS: u64 = 15;
+
+/// Windows `SendInput` executor with self-injection tagging (`ZERODRAG_EXTRA_INFO`)
+/// and abort/takeover checks before every character or click.
+pub struct WinInputInjector {
+    safety: Arc<SafetyHookState>,
+}
+
+impl WinInputInjector {
+    pub fn new(safety: Arc<SafetyHookState>) -> Self {
+        Self { safety }
+    }
+
+    fn ensure_safe(&self) -> Result<(), String> {
+        if self.safety.is_aborted() {
+            return Err("aborted by double-Esc kill switch".into());
+        }
+        if self.safety.user_takeover.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("paused due to physical user takeover".into());
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl InputInjector for WinInputInjector {
+    async fn execute(&self, cmd: &ActionCommand) -> Result<(), String> {
+        self.ensure_safe()?;
+
+        match cmd {
+            ActionCommand::Wait { ms } => {
+                tokio::time::sleep(Duration::from_millis(*ms)).await;
+                Ok(())
+            }
+            ActionCommand::Type { text } => {
+                #[cfg(windows)]
+                {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+                        KEYEVENTF_UNICODE, SendInput,
+                    };
+
+                    for unit in text.encode_utf16() {
+                        self.ensure_safe()?;
+                        let inputs = [
+                            INPUT {
+                                r#type: INPUT_KEYBOARD,
+                                Anonymous: INPUT_0 {
+                                    ki: KEYBDINPUT {
+                                        wVk: Default::default(),
+                                        wScan: unit,
+                                        dwFlags: KEYEVENTF_UNICODE,
+                                        time: 0,
+                                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                    },
+                                },
+                            },
+                            INPUT {
+                                r#type: INPUT_KEYBOARD,
+                                Anonymous: INPUT_0 {
+                                    ki: KEYBDINPUT {
+                                        wVk: Default::default(),
+                                        wScan: unit,
+                                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                        time: 0,
+                                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                    },
+                                },
+                            },
+                        ];
+                        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+                        if sent == 0 {
+                            let _ = self.release_all_modifiers().await;
+                            return Err("SendInput failed (target window may be elevated / UIPI)".into());
+                        }
+                        tokio::time::sleep(Duration::from_millis(TYPE_PACING_MS)).await;
+                    }
+                    Ok(())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = text;
+                    Err("SendInput requires Windows".into())
+                }
+            }
+            ActionCommand::Click { x, y }
+            | ActionCommand::DoubleClick { x, y }
+            | ActionCommand::RightClick { x, y }
+            | ActionCommand::Move { x, y } => {
+                #[cfg(windows)]
+                {
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+                        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+                        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
+                    };
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+                        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+                    };
+
+                    let (vx, vy, vw, vh) = unsafe {
+                        (
+                            GetSystemMetrics(SM_XVIRTUALSCREEN),
+                            GetSystemMetrics(SM_YVIRTUALSCREEN),
+                            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+                        )
+                    };
+                    let norm_x = (((*x - vx) as i64 * 65535) / vw as i64).clamp(0, 65535) as i32;
+                    let norm_y = (((*y - vy) as i64 * 65535) / vh as i64).clamp(0, 65535) as i32;
+
+                    let make_mouse = |flags| INPUT {
+                        r#type: INPUT_MOUSE,
+                        Anonymous: INPUT_0 {
+                            mi: MOUSEINPUT {
+                                dx: norm_x,
+                                dy: norm_y,
+                                mouseData: 0,
+                                dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                                time: 0,
+                                dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                            },
+                        },
+                    };
+
+                    let mut seq = vec![make_mouse(MOUSEEVENTF_MOVE)];
+                    match cmd {
+                        ActionCommand::Click { .. } => {
+                            seq.push(make_mouse(MOUSEEVENTF_LEFTDOWN));
+                            seq.push(make_mouse(MOUSEEVENTF_LEFTUP));
+                        }
+                        ActionCommand::DoubleClick { .. } => {
+                            seq.push(make_mouse(MOUSEEVENTF_LEFTDOWN));
+                            seq.push(make_mouse(MOUSEEVENTF_LEFTUP));
+                            seq.push(make_mouse(MOUSEEVENTF_LEFTDOWN));
+                            seq.push(make_mouse(MOUSEEVENTF_LEFTUP));
+                        }
+                        ActionCommand::RightClick { .. } => {
+                            seq.push(make_mouse(MOUSEEVENTF_RIGHTDOWN));
+                            seq.push(make_mouse(MOUSEEVENTF_RIGHTUP));
+                        }
+                        _ => {}
+                    }
+
+                    let sent = unsafe { SendInput(&seq, std::mem::size_of::<INPUT>() as i32) };
+                    if sent == 0 {
+                        return Err("SendInput mouse action blocked (UIPI/elevation)".into());
+                    }
+                    Ok(())
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = (x, y);
+                    Err("SendInput requires Windows".into())
+                }
+            }
+            _ => Err(format!("command not yet implemented in WinInputInjector: {cmd:?}")),
+        }
+    }
+
+    async fn release_all_modifiers(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+                VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+            };
+
+            let vks = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
+            let inputs: Vec<INPUT> = vks
+                .into_iter()
+                .map(|vk| INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT {
+                            wVk: vk,
+                            wScan: 0,
+                            dwFlags: KEYEVENTF_KEYUP,
+                            time: 0,
+                            dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                        },
+                    },
+                })
+                .collect();
+
+            unsafe {
+                let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn aborted_injector_refuses_execution() {
+        let state = SafetyHookState::new();
+        state.aborted.store(true, std::sync::atomic::Ordering::SeqCst);
+        let injector = WinInputInjector::new(state);
+        let err = injector
+            .execute(&ActionCommand::Click { x: 100, y: 100 })
+            .await
+            .unwrap_err();
+        assert!(err.contains("aborted"));
+    }
+}

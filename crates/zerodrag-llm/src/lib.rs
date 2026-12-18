@@ -4,9 +4,9 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProviderKind {
+    Gemini,
     OpenAi,
     Anthropic,
-    Gemini,
     DeepSeek,
     Qwen,
     Glm,
@@ -24,6 +24,9 @@ pub struct ProviderPreset {
     pub display_name: String,
     pub default_base_url: String,
     pub requires_key: bool,
+    pub recommended: bool,
+    pub supports_live_chat: bool,
+    pub note: String,
 }
 
 #[derive(Debug, Error)]
@@ -42,62 +45,89 @@ pub trait ModelProvider: Send + Sync {
     async fn complete_line(&self, prompt: &str) -> Result<String, ProviderError>;
 }
 
-/// Built-in provider presets (Western, Chinese, OpenRouter, and Local).
+/// Built-in provider presets (Gemini highlighted as primary recommended BYOK + Live Chat).
 pub fn default_presets() -> Vec<ProviderPreset> {
     vec![
+        ProviderPreset {
+            kind: ProviderKind::Gemini,
+            display_name: "Google Gemini".into(),
+            default_base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
+            requires_key: true,
+            recommended: true,
+            supports_live_chat: true,
+            note: "Recommended: fast, user-friendly, native Multimodal Live voice & screen chat".into(),
+        },
         ProviderPreset {
             kind: ProviderKind::OpenAi,
             display_name: "OpenAI".into(),
             default_base_url: "https://api.openai.com/v1".into(),
             requires_key: true,
+            recommended: false,
+            supports_live_chat: true,
+            note: "Responses API + Realtime WebSocket".into(),
         },
         ProviderPreset {
             kind: ProviderKind::Anthropic,
             display_name: "Anthropic (Claude)".into(),
             default_base_url: "https://api.anthropic.com/v1".into(),
             requires_key: true,
-        },
-        ProviderPreset {
-            kind: ProviderKind::Gemini,
-            display_name: "Google Gemini".into(),
-            default_base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
-            requires_key: true,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Messages API + Computer Use".into(),
         },
         ProviderPreset {
             kind: ProviderKind::DeepSeek,
             display_name: "DeepSeek".into(),
             default_base_url: "https://api.deepseek.com/v1".into(),
             requires_key: true,
+            recommended: false,
+            supports_live_chat: false,
+            note: "OpenAI-compatible (echoes reasoning_content)".into(),
         },
         ProviderPreset {
             kind: ProviderKind::Qwen,
             display_name: "Qwen (DashScope Intl)".into(),
             default_base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into(),
             requires_key: true,
+            recommended: false,
+            supports_live_chat: false,
+            note: "OpenAI-compatible (Intl / Mainland region-matched)".into(),
         },
         ProviderPreset {
             kind: ProviderKind::Glm,
             display_name: "GLM (Zhipu AI)".into(),
             default_base_url: "https://open.bigmodel.cn/api/paas/v4".into(),
             requires_key: true,
+            recommended: false,
+            supports_live_chat: false,
+            note: "OpenAI-compatible v4 endpoint".into(),
         },
         ProviderPreset {
             kind: ProviderKind::Kimi,
             display_name: "Kimi (Moonshot)".into(),
             default_base_url: "https://api.moonshot.ai/v1".into(),
             requires_key: true,
+            recommended: false,
+            supports_live_chat: false,
+            note: "OpenAI-compatible endpoint".into(),
         },
         ProviderPreset {
             kind: ProviderKind::OpenRouter,
             display_name: "OpenRouter".into(),
             default_base_url: "https://openrouter.ai/api/v1".into(),
             requires_key: true,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Multi-vendor router".into(),
         },
         ProviderPreset {
             kind: ProviderKind::Ollama,
             display_name: "Ollama (Local)".into(),
             default_base_url: "http://127.0.0.1:11434/v1".into(),
             requires_key: false,
+            recommended: false,
+            supports_live_chat: false,
+            note: "100% offline local models".into(),
         },
     ]
 }
@@ -105,6 +135,14 @@ pub fn default_presets() -> Vec<ProviderPreset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_is_recommended_with_live_chat() {
+        let presets = default_presets();
+        let gemini = presets.iter().find(|p| p.kind == ProviderKind::Gemini).unwrap();
+        assert!(gemini.recommended);
+        assert!(gemini.supports_live_chat);
+    }
 
     #[test]
     fn includes_western_chinese_and_local_presets() {
