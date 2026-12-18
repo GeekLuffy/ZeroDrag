@@ -1,0 +1,147 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+}
+
+fn read_repo_file(rel: &str) -> String {
+    let path = repo_root().join(rel);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+}
+
+fn extract_quoted_args(haystack: &str, needle: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut rest = haystack;
+    while let Some(idx) = rest.find(needle) {
+        let after = &rest[idx + needle.len()..];
+        let mut chars = after.chars();
+        if let Some(quote) = chars.next()
+            && (quote == '"' || quote == '\'')
+        {
+            let value_start = &after[quote.len_utf8()..];
+            if let Some(end) = value_start.find(quote) {
+                found.insert(value_start[..end].to_string());
+            }
+        }
+        rest = after;
+    }
+    found
+}
+
+#[test]
+fn every_get_element_by_id_exists_in_index_html() {
+    let html = read_repo_file("ui/index.html");
+    let js = read_repo_file("ui/app.js");
+
+    let referenced_ids = extract_quoted_args(&js, "getElementById(");
+    assert!(
+        !referenced_ids.is_empty(),
+        "expected getElementById calls in ui/app.js"
+    );
+
+    let missing: Vec<String> = referenced_ids
+        .into_iter()
+        .filter(|id| {
+            !html.contains(&format!("id=\"{id}\"")) && !html.contains(&format!("id='{id}'"))
+        })
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "ui/app.js references DOM IDs missing from ui/index.html: {missing:?}"
+    );
+}
+
+#[test]
+fn default_mode_is_drive_across_html_js_and_rust() {
+    let html = read_repo_file("ui/index.html");
+    let js = read_repo_file("ui/app.js");
+    let main_rs = read_repo_file("crates/zerodrag-app/src/main.rs");
+
+    assert!(
+        html.contains("class=\"seg-btn active\" data-mode=\"Drive\""),
+        "ui/index.html should mark Drive segmented button as active by default"
+    );
+    assert!(
+        js.contains("mode: \"Drive\""),
+        "ui/app.js initial state should default mode to \"Drive\""
+    );
+    assert!(
+        main_rs.contains("\"Drive\".to_string()"),
+        "crates/zerodrag-app/src/main.rs should initialize active_mode to \"Drive\""
+    );
+}
+
+#[test]
+fn brand_logo_and_multires_ico_are_valid() {
+    let html = read_repo_file("ui/index.html");
+    let build_rs = read_repo_file("crates/zerodrag-app/build.rs");
+
+    assert!(
+        html.contains("logo.svg"),
+        "ui/index.html should reference logo.svg"
+    );
+    assert!(
+        !html.contains(">ZD<"),
+        "ui/index.html should not contain legacy >ZD< placeholder"
+    );
+    assert!(
+        repo_root().join("ui/logo.svg").is_file(),
+        "ui/logo.svg must exist"
+    );
+    assert!(
+        repo_root().join("assets/zerodrag-logo.svg").is_file(),
+        "assets/zerodrag-logo.svg must exist"
+    );
+    assert!(
+        build_rs.contains("cargo:rerun-if-changed=icons/icon.ico"),
+        "build.rs must rerun when icons/icon.ico changes"
+    );
+
+    let ico_path = repo_root().join("crates/zerodrag-app/icons/icon.ico");
+    let ico = fs::read(&ico_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", ico_path.display()));
+    assert!(ico.len() >= 22, "icon.ico too small");
+    assert_eq!(&ico[0..4], &[0x00, 0x00, 0x01, 0x00], "invalid ICO header");
+
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    assert!(count >= 4, "expected >= 4 icon entries, got {count}");
+    assert!(ico.len() >= 6 + count * 16, "truncated ICO directory");
+
+    let has_256 = (0..count).any(|i| {
+        let base = 6 + i * 16;
+        ico[base] == 0 && ico[base + 1] == 0
+    });
+    assert!(has_256, "icon.ico must include a 256x256 frame");
+}
+
+#[test]
+fn hud_mode_and_light_theme_styles_present() {
+    let css = read_repo_file("ui/styles.css");
+
+    assert!(
+        css.contains("body.hud-mode"),
+        "ui/styles.css must define compact HUD mode styles"
+    );
+    assert!(
+        css.contains("[data-theme=\"light\"]"),
+        "ui/styles.css must define light theme contrast overrides"
+    );
+}
+
+#[test]
+fn tauri_window_defaults_are_compact_and_unmaximized() {
+    let raw = read_repo_file("crates/zerodrag-app/tauri.conf.json");
+    let json: serde_json::Value =
+        serde_json::from_str(&raw).expect("tauri.conf.json must be valid JSON");
+    let win = &json["app"]["windows"][0];
+
+    assert_eq!(win["maximized"].as_bool(), Some(false));
+    assert_eq!(win["center"].as_bool(), Some(true));
+    assert!(win["width"].as_u64().unwrap_or(u64::MAX) < 1000);
+    assert!(win["height"].as_u64().unwrap_or(u64::MAX) < 700);
+}
