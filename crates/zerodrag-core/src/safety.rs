@@ -161,6 +161,41 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         ActionCommand::ClipboardWrite { .. } => {
             (RiskTier::Tier1Low, "Write text to clipboard".into())
         }
+        ActionCommand::SetVolume { .. }
+        | ActionCommand::ToggleMute
+        | ActionCommand::MediaKey { .. }
+        | ActionCommand::WindowSnap { .. } => {
+            (RiskTier::Tier1Low, "System media or window control".into())
+        }
+        ActionCommand::RunPowershellSafe { script } => {
+            let lower = script.to_ascii_lowercase();
+            let critical_tokens = [
+                "remove-item",
+                "del ",
+                "rm ",
+                "stop-process",
+                "set-",
+                "invoke-expression",
+                "iex",
+                "invoke-webrequest",
+                "curl",
+                "start-process",
+                "-enc",
+                "reg ",
+                "format-",
+            ];
+            if critical_tokens.iter().any(|tok| lower.contains(tok)) {
+                (
+                    RiskTier::Tier3Critical,
+                    "Destructive or networked PowerShell command".into(),
+                )
+            } else {
+                (
+                    RiskTier::Tier2High,
+                    "PowerShell script execution requires confirmation".into(),
+                )
+            }
+        }
         ActionCommand::Move { .. } | ActionCommand::Scroll { .. } => {
             (RiskTier::Tier1Low, "Pointer movement or scroll".into())
         }
@@ -197,6 +232,47 @@ mod tests {
         );
         assert!(matches!(
             decision,
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn native_system_controls_are_tier1_and_powershell_is_gated() {
+        let gate = SafetyGate;
+        assert_eq!(
+            gate.evaluate(AgentMode::Drive, &ActionCommand::SetVolume { percent: 50 }),
+            SafetyDecision::Allow
+        );
+        assert_eq!(
+            gate.evaluate(AgentMode::Drive, &ActionCommand::ToggleMute),
+            SafetyDecision::Allow
+        );
+        assert!(matches!(
+            gate.evaluate(AgentMode::Guide, &ActionCommand::ToggleMute),
+            SafetyDecision::Block { .. }
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::RunPowershellSafe {
+                    script: "Get-Date".into()
+                }
+            ),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier2High,
+                ..
+            }
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::RunPowershellSafe {
+                    script: "Remove-Item C:\\temp\\test.txt".into()
+                }
+            ),
             SafetyDecision::RequireConfirm {
                 tier: RiskTier::Tier3Critical,
                 ..

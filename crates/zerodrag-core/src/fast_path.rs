@@ -581,10 +581,7 @@ mod tests {
             format_action_command(&ActionCommand::SetVolume { percent: 40 }),
             "set_volume 40"
         );
-        assert_eq!(
-            format_action_command(&ActionCommand::ToggleMute),
-            "mute"
-        );
+        assert_eq!(format_action_command(&ActionCommand::ToggleMute), "mute");
         assert_eq!(
             format_action_command(&ActionCommand::MediaKey {
                 action: MediaAction::Next

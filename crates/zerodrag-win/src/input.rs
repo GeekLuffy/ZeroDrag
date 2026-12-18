@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::time::Duration;
-use zerodrag_core::{ActionCommand, InputInjector};
+use zerodrag_core::{ActionCommand, InputInjector, MediaAction, SnapDirection};
 
 use crate::hooks::{SafetyHookState, ZERODRAG_EXTRA_INFO};
 
@@ -96,6 +96,54 @@ impl WinInputInjector {
             return Err("paused due to physical user takeover".into());
         }
         Ok(())
+    }
+
+    async fn send_vk_combo(&self, vks: &[u16]) -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+            };
+
+            let make_key = |vk: u16, up: bool| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(vk),
+                        wScan: 0,
+                        dwFlags: if up {
+                            KEYEVENTF_KEYUP
+                        } else {
+                            Default::default()
+                        },
+                        time: 0,
+                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                    },
+                },
+            };
+
+            let mut inputs = Vec::with_capacity(vks.len() * 2);
+            for &vk in vks {
+                inputs.push(make_key(vk, false));
+            }
+            for &vk in vks.iter().rev() {
+                inputs.push(make_key(vk, true));
+            }
+
+            let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+            if sent == 0 {
+                let _ = self.release_all_modifiers().await;
+                return Err(
+                    "SendInput key combo failed (target window may be elevated / UIPI)".into(),
+                );
+            }
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = vks;
+            Err("SendInput requires Windows".into())
+        }
     }
 }
 
@@ -280,53 +328,7 @@ impl InputInjector for WinInputInjector {
             }
             ActionCommand::Press { combo } => {
                 let vks = parse_key_combo(combo)?;
-                #[cfg(windows)]
-                {
-                    use windows::Win32::UI::Input::KeyboardAndMouse::{
-                        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-                        VIRTUAL_KEY,
-                    };
-
-                    let make_key = |vk: u16, up: bool| INPUT {
-                        r#type: INPUT_KEYBOARD,
-                        Anonymous: INPUT_0 {
-                            ki: KEYBDINPUT {
-                                wVk: VIRTUAL_KEY(vk),
-                                wScan: 0,
-                                dwFlags: if up {
-                                    KEYEVENTF_KEYUP
-                                } else {
-                                    Default::default()
-                                },
-                                time: 0,
-                                dwExtraInfo: ZERODRAG_EXTRA_INFO,
-                            },
-                        },
-                    };
-
-                    let mut inputs = Vec::with_capacity(vks.len() * 2);
-                    for &vk in &vks {
-                        inputs.push(make_key(vk, false));
-                    }
-                    for &vk in vks.iter().rev() {
-                        inputs.push(make_key(vk, true));
-                    }
-
-                    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
-                    if sent == 0 {
-                        let _ = self.release_all_modifiers().await;
-                        return Err(
-                            "SendInput key combo failed (target window may be elevated / UIPI)"
-                                .into(),
-                        );
-                    }
-                    Ok(())
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = vks;
-                    Err("SendInput requires Windows".into())
-                }
+                self.send_vk_combo(&vks).await
             }
             ActionCommand::Scroll { dx, dy } => {
                 #[cfg(windows)]
@@ -400,6 +402,58 @@ impl InputInjector for WinInputInjector {
             }
             ActionCommand::ClipboardRead => read_clipboard_text().map(|_| ()),
             ActionCommand::ClipboardWrite { text } => write_clipboard_text(text),
+            ActionCommand::ToggleMute => self.send_vk_combo(&[0xAD]).await, // VK_VOLUME_MUTE
+            ActionCommand::SetVolume { percent } => {
+                let clamped = (*percent).min(100);
+                // Windows volume keys step by 2% per press: 50x VK_VOLUME_DOWN resets to 0%.
+                for _ in 0..50 {
+                    self.ensure_safe()?;
+                    self.send_vk_combo(&[0xAE]).await?; // VK_VOLUME_DOWN
+                }
+                let up_steps = (clamped as usize).div_ceil(2);
+                for _ in 0..up_steps {
+                    self.ensure_safe()?;
+                    self.send_vk_combo(&[0xAF]).await?; // VK_VOLUME_UP
+                }
+                Ok(())
+            }
+            ActionCommand::MediaKey { action } => {
+                let vk = match action {
+                    MediaAction::PlayPause => 0xB3, // VK_MEDIA_PLAY_PAUSE
+                    MediaAction::Next => 0xB0,      // VK_MEDIA_NEXT_TRACK
+                    MediaAction::Prev => 0xB1,      // VK_MEDIA_PREV_TRACK
+                };
+                self.send_vk_combo(&[vk]).await
+            }
+            ActionCommand::WindowSnap { direction } => {
+                let dir_vk = match direction {
+                    SnapDirection::Left => 0x25,     // VK_LEFT
+                    SnapDirection::Right => 0x27,    // VK_RIGHT
+                    SnapDirection::Maximize => 0x26, // VK_UP
+                    SnapDirection::Minimize => 0x28, // VK_DOWN
+                };
+                self.send_vk_combo(&[0x5B, dir_vk]).await // VK_LWIN + arrow
+            }
+            ActionCommand::RunPowershellSafe { script } => {
+                let mut command = tokio::process::Command::new("powershell.exe");
+                command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+                match tokio::time::timeout(Duration::from_secs(5), command.output()).await {
+                    Ok(Ok(output)) => {
+                        if output.status.success() {
+                            Ok(())
+                        } else {
+                            let stderr = String::from_utf8_lossy(&output.stderr);
+                            Err(format!(
+                                "PowerShell exited with {}: {}",
+                                output.status,
+                                stderr.trim()
+                            ))
+                        }
+                    }
+                    Ok(Err(e)) => Err(format!("failed to spawn powershell.exe: {e}")),
+                    Err(_) => Err("PowerShell command timed out after 5s".into()),
+                }
+            }
             _ => Err(format!(
                 "command not supported in WinInputInjector: {cmd:?}"
             )),

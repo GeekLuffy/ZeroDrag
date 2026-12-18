@@ -29,6 +29,11 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
   scroll dx dy
   clipboard_read
   clipboard_write \"text\"
+  set_volume 40            (set system volume 0-100)
+  mute                     (toggle system audio mute)
+  media \"play_pause\"       (media key: \"play_pause\", \"next\", or \"prev\")
+  window_snap \"left\"       (snap active window: \"left\", \"right\", \"max\", or \"min\")
+  run_ps \"Get-Date\"        (run a PowerShell command; requires user confirmation)
   wait ms
   ask \"question\"
   done \"summary\"

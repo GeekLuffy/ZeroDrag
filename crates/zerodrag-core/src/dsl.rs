@@ -1,6 +1,23 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Media playback control key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaAction {
+    PlayPause,
+    Next,
+    Prev,
+}
+
+/// Window snap direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnapDirection {
+    Left,
+    Right,
+    Maximize,
+    Minimize,
+}
+
 /// Constrained 1-command-per-line action DSL emitted by the planner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionCommand {
@@ -19,6 +36,11 @@ pub enum ActionCommand {
     LaunchApp { target: String },
     ClipboardRead,
     ClipboardWrite { text: String },
+    SetVolume { percent: u8 },
+    ToggleMute,
+    MediaKey { action: MediaAction },
+    WindowSnap { direction: SnapDirection },
+    RunPowershellSafe { script: String },
     Wait { ms: u64 },
     AskUser { question: String },
     Done { summary: String },
@@ -155,6 +177,51 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         "clipboard_write" => Ok(ActionCommand::ClipboardWrite {
             text: unquote(rest),
         }),
+        "set_volume" => {
+            let raw = unquote(rest);
+            let cleaned = raw.trim().trim_end_matches('%').trim();
+            let percent = cleaned
+                .parse::<u8>()
+                .ok()
+                .filter(|&p| p <= 100)
+                .ok_or_else(|| DslError::InvalidArgs("set_volume".into(), rest.to_string()))?;
+            Ok(ActionCommand::SetVolume { percent })
+        }
+        "mute" | "toggle_mute" => Ok(ActionCommand::ToggleMute),
+        "media" => {
+            let action = match unquote(rest).to_ascii_lowercase().as_str() {
+                "play_pause" | "playpause" | "play" | "pause" => MediaAction::PlayPause,
+                "next" | "next_track" => MediaAction::Next,
+                "prev" | "previous" | "prev_track" => MediaAction::Prev,
+                _ => return Err(DslError::InvalidArgs("media".into(), rest.to_string())),
+            };
+            Ok(ActionCommand::MediaKey { action })
+        }
+        "window_snap" => {
+            let direction = match unquote(rest).to_ascii_lowercase().as_str() {
+                "left" => SnapDirection::Left,
+                "right" => SnapDirection::Right,
+                "max" | "maximize" => SnapDirection::Maximize,
+                "min" | "minimize" => SnapDirection::Minimize,
+                _ => {
+                    return Err(DslError::InvalidArgs(
+                        "window_snap".into(),
+                        rest.to_string(),
+                    ));
+                }
+            };
+            Ok(ActionCommand::WindowSnap { direction })
+        }
+        "run_ps" => {
+            let script = unquote(rest);
+            if script.is_empty() {
+                return Err(DslError::InvalidArgs(
+                    "run_ps".into(),
+                    "missing script".into(),
+                ));
+            }
+            Ok(ActionCommand::RunPowershellSafe { script })
+        }
         "wait" => {
             let ms = rest
                 .parse::<u64>()
@@ -256,5 +323,81 @@ mod tests {
             parse_action_line("clipboard_read").unwrap(),
             ActionCommand::ClipboardRead
         );
+    }
+
+    #[test]
+    fn parses_native_windows_system_actions() {
+        assert_eq!(
+            parse_action_line("set_volume 40").unwrap(),
+            ActionCommand::SetVolume { percent: 40 }
+        );
+        assert!(matches!(
+            parse_action_line("set_volume 120"),
+            Err(DslError::InvalidArgs(_, _))
+        ));
+        assert_eq!(
+            parse_action_line("mute").unwrap(),
+            ActionCommand::ToggleMute
+        );
+        assert_eq!(
+            parse_action_line(r#"media "play_pause""#).unwrap(),
+            ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"media "next""#).unwrap(),
+            ActionCommand::MediaKey {
+                action: MediaAction::Next
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"media "prev""#).unwrap(),
+            ActionCommand::MediaKey {
+                action: MediaAction::Prev
+            }
+        );
+        assert!(matches!(
+            parse_action_line(r#"media "shuffle""#),
+            Err(DslError::InvalidArgs(_, _))
+        ));
+        assert_eq!(
+            parse_action_line(r#"window_snap "left""#).unwrap(),
+            ActionCommand::WindowSnap {
+                direction: SnapDirection::Left
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"window_snap "right""#).unwrap(),
+            ActionCommand::WindowSnap {
+                direction: SnapDirection::Right
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"window_snap "max""#).unwrap(),
+            ActionCommand::WindowSnap {
+                direction: SnapDirection::Maximize
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"window_snap "min""#).unwrap(),
+            ActionCommand::WindowSnap {
+                direction: SnapDirection::Minimize
+            }
+        );
+        assert!(matches!(
+            parse_action_line(r#"window_snap "up""#),
+            Err(DslError::InvalidArgs(_, _))
+        ));
+        assert_eq!(
+            parse_action_line(r#"run_ps "Get-Date""#).unwrap(),
+            ActionCommand::RunPowershellSafe {
+                script: "Get-Date".into()
+            }
+        );
+        assert!(matches!(
+            parse_action_line("run_ps"),
+            Err(DslError::InvalidArgs(_, _))
+        ));
     }
 }
