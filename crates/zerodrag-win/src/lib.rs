@@ -1,3 +1,4 @@
+pub mod app_resolver;
 pub mod audio;
 pub mod capture;
 pub mod hooks;

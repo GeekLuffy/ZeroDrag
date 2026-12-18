@@ -390,7 +390,9 @@ impl InputInjector for WinInputInjector {
                 }
                 shell_open(url)
             }
-            ActionCommand::LaunchApp { target } => shell_open(target),
+            ActionCommand::LaunchApp { target } => {
+                crate::app_resolver::launch_app(target, shell_open)
+            }
             ActionCommand::ClipboardRead => read_clipboard_text().map(|_| ()),
             ActionCommand::ClipboardWrite { text } => write_clipboard_text(text),
             _ => Err(format!(

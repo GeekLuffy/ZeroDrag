@@ -346,13 +346,31 @@ unsafe fn collect_cached_subtree(
         .map(|b| b.as_bool())
         .unwrap_or(false);
 
-    out.push(sanitize_ui_element(UiElement {
-        name,
-        control_type,
-        bounds,
-        is_enabled,
-        is_password,
-    }));
+    let has_area = bounds[2] > bounds[0] && bounds[3] > bounds[1];
+    let is_interactive = matches!(
+        control_type.as_str(),
+        "Button"
+            | "Edit"
+            | "ComboBox"
+            | "CheckBox"
+            | "RadioButton"
+            | "MenuItem"
+            | "TabItem"
+            | "ListItem"
+            | "Hyperlink"
+            | "Document"
+            | "Slider"
+    );
+
+    if has_area && (is_interactive || !name.trim().is_empty()) {
+        out.push(sanitize_ui_element(UiElement {
+            name,
+            control_type,
+            bounds,
+            is_enabled,
+            is_password,
+        }));
+    }
 
     if let Ok(children) = unsafe { element.GetCachedChildren() } {
         let len = unsafe { children.Length() }.unwrap_or(0);

@@ -1,0 +1,141 @@
+use std::path::{Path, PathBuf};
+
+use crate::uia::focus_window_by_query;
+
+/// Resolves and launches a Windows 11 application by friendly name, executable, URI scheme,
+/// or Start Menu shortcut. If a matching window is already open, focuses it first.
+pub fn launch_app<F>(target: &str, shell_open: F) -> Result<(), String>
+where
+    F: Fn(&str) -> Result<(), String>,
+{
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err("application target cannot be empty".into());
+    }
+
+    // 1. If a visible window already matches (e.g. Telegram or Spotify already running), focus it.
+    let base_query = trimmed.strip_suffix(".exe").unwrap_or(trimmed);
+    if focus_window_by_query(base_query).is_ok() {
+        return Ok(());
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+
+    // 2. Well-known Windows 11 aliases, install paths, and protocol URIs.
+    if let Some(candidates) = known_app_candidates(&lower) {
+        for candidate in candidates {
+            if candidate.contains(':') && !candidate.contains('\\') {
+                if shell_open(&candidate).is_ok() {
+                    return Ok(());
+                }
+            } else if Path::new(&candidate).exists() || !candidate.contains('\\') {
+                if shell_open(&candidate).is_ok() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    // 3. Start Menu `.lnk` shortcut lookup.
+    if let Some(shortcut) = find_start_menu_shortcut(&lower)
+        && shell_open(&shortcut.to_string_lossy()).is_ok()
+    {
+        return Ok(());
+    }
+
+    // 4. Direct ShellExecuteW fallback.
+    shell_open(trimmed)
+}
+
+fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let localappdata = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let programfiles = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+
+    match lower {
+        "calculator" | "calc" | "calc.exe" => Some(vec!["calc.exe".into()]),
+        "notepad" | "notepad.exe" => Some(vec!["notepad.exe".into()]),
+        "paint" | "mspaint" | "mspaint.exe" => Some(vec!["mspaint.exe".into()]),
+        "terminal" | "windows terminal" | "wt" | "wt.exe" => Some(vec!["wt.exe".into()]),
+        "explorer" | "file explorer" | "explorer.exe" => Some(vec!["explorer.exe".into()]),
+        "spotify" | "spotify.exe" => Some(vec![
+            format!(r"{appdata}\Spotify\Spotify.exe"),
+            "spotify:".into(),
+        ]),
+        "telegram" | "telegram desktop" | "telegram.exe" => Some(vec![
+            format!(r"{appdata}\Telegram Desktop\Telegram.exe"),
+            "tg:".into(),
+        ]),
+        "discord" | "discord.exe" => Some(vec![
+            format!(r"{localappdata}\Discord\Update.exe"),
+            "discord:".into(),
+        ]),
+        "chrome" | "google chrome" | "chrome.exe" => Some(vec![
+            "chrome.exe".into(),
+            format!(r"{programfiles}\Google\Chrome\Application\chrome.exe"),
+        ]),
+        "edge" | "microsoft edge" | "msedge" | "msedge.exe" => Some(vec!["msedge.exe".into()]),
+        "code" | "vscode" | "vs code" | "visual studio code" => Some(vec![
+            format!(r"{localappdata}\Programs\Microsoft VS Code\Code.exe"),
+            "code".into(),
+        ]),
+        _ => None,
+    }
+}
+
+fn find_start_menu_shortcut(needle_lower: &str) -> Option<PathBuf> {
+    let mut roots = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        roots.push(PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+    if let Ok(progdata) = std::env::var("ProgramData") {
+        roots.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+    }
+
+    for root in roots {
+        if let Some(found) = walk_for_lnk(&root, needle_lower, 0) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn walk_for_lnk(dir: &Path, needle_lower: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 4 || !dir.is_dir() {
+        return None;
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = walk_for_lnk(&path, needle_lower, depth + 1) {
+                return Some(found);
+            }
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+            && path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.to_ascii_lowercase().contains(needle_lower))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_known_calculator_and_spotify_candidates() {
+        let calc = known_app_candidates("calculator").unwrap();
+        assert!(calc.iter().any(|c| c == "calc.exe"));
+
+        let spotify = known_app_candidates("spotify").unwrap();
+        assert!(spotify.iter().any(|c| c == "spotify:"));
+    }
+}
