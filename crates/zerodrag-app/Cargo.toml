@@ -1,0 +1,16 @@
+[package]
+name = "zerodrag-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zerodrag"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+tracing.workspace = true
+zerodrag-core = { path = "../zerodrag-core" }
+zerodrag-llm = { path = "../zerodrag-llm" }
+zerodrag-win = { path = "../zerodrag-win" }

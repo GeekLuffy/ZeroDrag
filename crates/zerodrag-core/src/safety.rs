@@ -1,0 +1,145 @@
+use crate::{AgentMode, dsl::ActionCommand};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum RiskTier {
+    /// Read-only / overlay guidance.
+    Tier0ReadOnly,
+    /// Reversible UI interaction.
+    Tier1Low,
+    /// State-changing (terminals, installers, system settings).
+    Tier2High,
+    /// Irreversible / external (Shift+Delete, payments, sending messages).
+    Tier3Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SafetyDecision {
+    Allow,
+    Block { reason: String },
+    RequireConfirm { tier: RiskTier, reason: String },
+}
+
+/// Deterministic client-side policy guard evaluated before any OS input injection.
+#[derive(Debug, Default)]
+pub struct SafetyGate;
+
+impl SafetyGate {
+    pub fn evaluate(&self, mode: AgentMode, cmd: &ActionCommand) -> SafetyDecision {
+        if matches!(cmd, ActionCommand::AskUser { .. } | ActionCommand::Done { .. } | ActionCommand::Wait { .. }) {
+            return SafetyDecision::Allow;
+        }
+
+        if mode == AgentMode::Guide {
+            return SafetyDecision::Block {
+                reason: "Guide mode never injects OS input".into(),
+            };
+        }
+
+        let (tier, reason) = classify_risk(cmd);
+
+        if mode == AgentMode::DryRun {
+            return SafetyDecision::RequireConfirm {
+                tier,
+                reason: format!("Dry-run preview: {reason}"),
+            };
+        }
+
+        match tier {
+            RiskTier::Tier0ReadOnly | RiskTier::Tier1Low => SafetyDecision::Allow,
+            RiskTier::Tier2High | RiskTier::Tier3Critical => {
+                SafetyDecision::RequireConfirm { tier, reason }
+            }
+        }
+    }
+}
+
+fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
+    match cmd {
+        ActionCommand::Press { combo } => {
+            let norm = combo.to_ascii_lowercase();
+            if norm.contains("shift") && norm.contains("del") {
+                return (
+                    RiskTier::Tier3Critical,
+                    "Permanent delete shortcut (Shift+Delete)".into(),
+                );
+            }
+            if norm.contains("alt+f4") {
+                return (RiskTier::Tier2High, "Close active window (Alt+F4)".into());
+            }
+            (RiskTier::Tier1Low, format!("Key combo: {combo}"))
+        }
+        ActionCommand::Type { text } => {
+            let lower = text.to_ascii_lowercase();
+            let critical_tokens = [
+                "remove-item",
+                "rd /s",
+                "del /f",
+                "format ",
+                "reg delete",
+                "shutdown",
+            ];
+            if critical_tokens.iter().any(|tok| lower.contains(tok)) {
+                return (
+                    RiskTier::Tier3Critical,
+                    "Potentially destructive shell command".into(),
+                );
+            }
+            let high_tokens = ["powershell", "cmd.exe", "winget ", "msiexec"];
+            if high_tokens.iter().any(|tok| lower.contains(tok)) {
+                return (
+                    RiskTier::Tier2High,
+                    "System shell or package installer invocation".into(),
+                );
+            }
+            (RiskTier::Tier1Low, "Text entry".into())
+        }
+        ActionCommand::FocusWindow { title } => {
+            let lower = title.to_ascii_lowercase();
+            if lower.contains("powershell") || lower.contains("command prompt") || lower.contains("terminal") {
+                return (RiskTier::Tier2High, format!("Focus terminal window: {title}"));
+            }
+            (RiskTier::Tier1Low, format!("Focus window: {title}"))
+        }
+        ActionCommand::Move { .. } | ActionCommand::Scroll { .. } => {
+            (RiskTier::Tier1Low, "Pointer movement or scroll".into())
+        }
+        ActionCommand::Click { .. }
+        | ActionCommand::DoubleClick { .. }
+        | ActionCommand::RightClick { .. }
+        | ActionCommand::InvokeElement { .. } => (RiskTier::Tier1Low, "UI interaction".into()),
+        ActionCommand::Wait { .. } | ActionCommand::AskUser { .. } | ActionCommand::Done { .. } => {
+            (RiskTier::Tier0ReadOnly, "Non-mutating control step".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guide_mode_blocks_input() {
+        let gate = SafetyGate;
+        let decision = gate.evaluate(AgentMode::Guide, &ActionCommand::Click { x: 10, y: 10 });
+        assert!(matches!(decision, SafetyDecision::Block { .. }));
+    }
+
+    #[test]
+    fn shift_delete_requires_critical_confirmation() {
+        let gate = SafetyGate;
+        let decision = gate.evaluate(
+            AgentMode::Drive,
+            &ActionCommand::Press {
+                combo: "Shift+Delete".into(),
+            },
+        );
+        assert!(matches!(
+            decision,
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
+        ));
+    }
+}

@@ -1,0 +1,12 @@
+pub mod vault;
+
+/// Initializes Per-Monitor v2 DPI awareness on Windows before any window or D3D init.
+pub fn init_dpi_awareness() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+        };
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
