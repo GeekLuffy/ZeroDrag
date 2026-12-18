@@ -6,7 +6,7 @@ pub mod traits;
 pub use agent::{AgentEvent, AgentLoop, PlannerBackend};
 pub use dsl::{ActionCommand, DslError, parse_action_line};
 pub use safety::{RiskTier, SafetyDecision, SafetyGate};
-pub use traits::{CapturedFrame, InputInjector, ScreenSource, UiElement, UiaProvider};
+pub use traits::{CapturedFrame, InputInjector, ScreenSource, UiElement, UiaProvider, WindowInfo};
 
 /// Operating mode of the ZeroDrag agent.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

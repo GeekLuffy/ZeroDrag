@@ -21,6 +21,16 @@ pub struct UiElement {
     pub is_password: bool,
 }
 
+/// Top-level visible Windows window metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowInfo {
+    pub hwnd: isize,
+    pub title: String,
+    pub process_name: String,
+    pub bounds: [i32; 4],
+    pub is_foreground: bool,
+}
+
 #[async_trait]
 pub trait ScreenSource: Send + Sync {
     async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String>;
@@ -29,6 +39,9 @@ pub trait ScreenSource: Send + Sync {
 #[async_trait]
 pub trait UiaProvider: Send + Sync {
     async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String>;
+    async fn list_windows(&self) -> Result<Vec<WindowInfo>, String> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait]

@@ -72,7 +72,7 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
             }
             (RiskTier::Tier1Low, format!("Key combo: {combo}"))
         }
-        ActionCommand::Type { text } => {
+        ActionCommand::Type { text } | ActionCommand::TypeElement { text, .. } => {
             let lower = text.to_ascii_lowercase();
             let critical_tokens = [
                 "remove-item",
@@ -110,10 +110,42 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
             }
             (RiskTier::Tier1Low, format!("Focus window: {title}"))
         }
+        ActionCommand::OpenUrl { url } => {
+            let lower = url.to_ascii_lowercase();
+            if lower.starts_with("https://") || lower.starts_with("http://") {
+                (RiskTier::Tier1Low, format!("Open URL: {url}"))
+            } else {
+                (
+                    RiskTier::Tier3Critical,
+                    format!("Non-HTTP URL scheme requires confirmation: {url}"),
+                )
+            }
+        }
+        ActionCommand::LaunchApp { target } => {
+            let lower = target.to_ascii_lowercase();
+            if lower.contains("powershell")
+                || lower.contains("cmd")
+                || lower.contains("regedit")
+                || lower.contains("diskpart")
+            {
+                return (
+                    RiskTier::Tier3Critical,
+                    format!("Privileged/shell executable launch: {target}"),
+                );
+            }
+            (RiskTier::Tier2High, format!("Launch application: {target}"))
+        }
+        ActionCommand::ClipboardRead => {
+            (RiskTier::Tier0ReadOnly, "Read system clipboard".into())
+        }
+        ActionCommand::ClipboardWrite { .. } => {
+            (RiskTier::Tier1Low, "Write text to clipboard".into())
+        }
         ActionCommand::Move { .. } | ActionCommand::Scroll { .. } => {
             (RiskTier::Tier1Low, "Pointer movement or scroll".into())
         }
         ActionCommand::Click { .. }
+        | ActionCommand::ClickElement { .. }
         | ActionCommand::DoubleClick { .. }
         | ActionCommand::RightClick { .. }
         | ActionCommand::InvokeElement { .. } => (RiskTier::Tier1Low, "UI interaction".into()),

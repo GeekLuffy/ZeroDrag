@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use std::sync::mpsc;
 use tokio::sync::oneshot;
-use zerodrag_core::{UiElement, UiaProvider};
+use zerodrag_core::{UiElement, UiaProvider, WindowInfo};
 
 /// Maximum number of UI Automation elements collected per foreground snapshot.
 const MAX_UIA_ELEMENTS: usize = 512;
@@ -84,6 +84,142 @@ impl UiaProvider for WinUiaProvider {
 
         Ok(sanitize_ui_elements(elements))
     }
+
+    async fn list_windows(&self) -> Result<Vec<WindowInfo>, String> {
+        Ok(enumerate_visible_windows())
+    }
+}
+
+/// Enumerates visible top-level application windows on Windows 11.
+pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+        use windows::core::{BOOL, PWSTR};
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
+            GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+
+        struct EnumCtx {
+            fg: HWND,
+            list: Vec<WindowInfo>,
+        }
+
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            unsafe {
+                if !IsWindowVisible(hwnd).as_bool() {
+                    return BOOL(1);
+                }
+                let len = GetWindowTextLengthW(hwnd);
+                if len <= 0 {
+                    return BOOL(1);
+                }
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = GetWindowTextW(hwnd, &mut buf);
+                if copied <= 0 {
+                    return BOOL(1);
+                }
+                let title = String::from_utf16_lossy(&buf[..copied as usize]).trim().to_string();
+                if title.is_empty() || title == "Program Manager" {
+                    return BOOL(1);
+                }
+
+                let mut rect = RECT::default();
+                if GetWindowRect(hwnd, &mut rect).is_err() {
+                    return BOOL(1);
+                }
+                if rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0 {
+                    return BOOL(1);
+                }
+
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                let mut process_name = String::new();
+                if pid != 0
+                    && let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                {
+                    let mut pbuf = [0u16; 260];
+                    let mut plen = pbuf.len() as u32;
+                    if QueryFullProcessImageNameW(
+                        proc_handle,
+                        PROCESS_NAME_WIN32,
+                        PWSTR(pbuf.as_mut_ptr()),
+                        &mut plen,
+                    )
+                    .is_ok()
+                    {
+                        let full = String::from_utf16_lossy(&pbuf[..plen as usize]);
+                        process_name = full
+                            .rsplit('\\')
+                            .next()
+                            .unwrap_or(&full)
+                            .to_string();
+                    }
+                    let _ = windows::Win32::Foundation::CloseHandle(proc_handle);
+                }
+
+                let ctx = &mut *(lparam.0 as *mut EnumCtx);
+                ctx.list.push(WindowInfo {
+                    hwnd: hwnd.0 as isize,
+                    title,
+                    process_name,
+                    bounds: [rect.left, rect.top, rect.right, rect.bottom],
+                    is_foreground: hwnd == ctx.fg,
+                });
+                BOOL(1)
+            }
+        }
+
+        let fg = unsafe { GetForegroundWindow() };
+        let mut ctx = EnumCtx {
+            fg,
+            list: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut EnumCtx as isize));
+        }
+        ctx.list
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// Focuses the first visible window whose title or process name matches `query` (case-insensitive).
+pub fn focus_window_by_query(query: &str) -> Result<WindowInfo, String> {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return Err("window focus query cannot be empty".into());
+    }
+    let windows = enumerate_visible_windows();
+    let target = windows
+        .into_iter()
+        .find(|w| {
+            w.title.to_ascii_lowercase().contains(&needle)
+                || w.process_name.to_ascii_lowercase().contains(&needle)
+        })
+        .ok_or_else(|| format!("no visible window matching \"{query}\""))?;
+
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+        };
+        let hwnd = HWND(target.hwnd as *mut std::ffi::c_void);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+
+    Ok(target)
 }
 
 #[cfg(windows)]

@@ -82,22 +82,55 @@ where
         }
 
         let elements = self.uia.snapshot_foreground().await.unwrap_or_default();
+        let windows = self.uia.list_windows().await.unwrap_or_default();
+
         let ui_list = elements
             .iter()
-            .take(32)
-            .map(|e| format!("{} [{}] {:?}", e.name, e.control_type, e.bounds))
+            .take(48)
+            .enumerate()
+            .map(|(idx, e)| {
+                format!(
+                    "#{} [{}] \"{}\" {:?}{}",
+                    idx + 1,
+                    e.control_type,
+                    e.name,
+                    e.bounds,
+                    if e.is_enabled { "" } else { " (disabled)" }
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
 
-        let ui_summary = if self.step_history.is_empty() {
-            ui_list
-        } else {
-            format!(
-                "<recent_steps>\n{}\n</recent_steps>\n\n{}",
-                self.step_history.join("\n"),
-                ui_list
-            )
-        };
+        let win_list = windows
+            .iter()
+            .take(16)
+            .map(|w| {
+                format!(
+                    "- [{}] \"{}\" ({}x{}){}",
+                    w.process_name,
+                    w.title,
+                    (w.bounds[2] - w.bounds[0]).max(0),
+                    (w.bounds[3] - w.bounds[1]).max(0),
+                    if w.is_foreground { " [FOREGROUND]" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut sections = Vec::new();
+        if !self.step_history.is_empty() {
+            sections.push(format!(
+                "<recent_steps>\n{}\n</recent_steps>",
+                self.step_history.join("\n")
+            ));
+        }
+        if !win_list.is_empty() {
+            sections.push(format!("<open_windows>\n{win_list}\n</open_windows>"));
+        }
+        if !ui_list.is_empty() {
+            sections.push(format!("<foreground_elements>\n{ui_list}\n</foreground_elements>"));
+        }
+        let ui_summary = sections.join("\n\n");
 
         let line = self
             .planner
@@ -130,7 +163,7 @@ where
                 if matches!(cmd, crate::ActionCommand::Done { .. }) {
                     return Ok(false);
                 }
-                self.injector.execute(&cmd).await?;
+                self.execute_command(&cmd, &elements).await?;
                 self.step_history.push(line.clone());
                 let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
                 Ok(true)
@@ -144,6 +177,74 @@ where
                 Ok(false)
             }
         }
+    }
+
+    async fn execute_command(
+        &self,
+        cmd: &crate::ActionCommand,
+        snapshot: &[crate::UiElement],
+    ) -> Result<(), String> {
+        match cmd {
+            crate::ActionCommand::ClickElement { id } => {
+                let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
+                self.injector
+                    .execute(&crate::ActionCommand::Click { x: cx, y: cy })
+                    .await
+            }
+            crate::ActionCommand::TypeElement { id, text } => {
+                let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
+                self.injector
+                    .execute(&crate::ActionCommand::Click { x: cx, y: cy })
+                    .await?;
+                self.injector
+                    .execute(&crate::ActionCommand::Type { text: text.clone() })
+                    .await
+            }
+            other => self.injector.execute(other).await,
+        }
+    }
+
+    async fn resolve_verified_center(
+        &self,
+        id: usize,
+        initial_snapshot: &[crate::UiElement],
+    ) -> Result<(i32, i32), String> {
+        let idx = id
+            .checked_sub(1)
+            .ok_or_else(|| "element id must be >= 1".to_string())?;
+        let initial = initial_snapshot
+            .get(idx)
+            .ok_or_else(|| format!("element #{id} not found in foreground UIA tree"))?;
+        if !initial.is_enabled {
+            return Err(format!("element #{id} ({}) is disabled", initial.name));
+        }
+
+        // Pre-action bounds verification inspired by Freefall: re-snapshot and ensure
+        // the target element hasn't shifted significantly before clicking.
+        let verified = match self.uia.snapshot_foreground().await {
+            Ok(fresh) => match fresh.get(idx) {
+                Some(el) if el.name == initial.name && el.control_type == initial.control_type => {
+                    let dx = (el.bounds[0] - initial.bounds[0]).abs();
+                    let dy = (el.bounds[1] - initial.bounds[1]).abs();
+                    if dx > 48 || dy > 48 {
+                        return Err(format!(
+                            "aborted: element #{id} ({}) shifted by ({dx}, {dy})px before action",
+                            el.name
+                        ));
+                    }
+                    el.bounds
+                }
+                _ => initial.bounds,
+            },
+            Err(_) => initial.bounds,
+        };
+
+        let width = verified[2] - verified[0];
+        let height = verified[3] - verified[1];
+        if width <= 0 || height <= 0 {
+            return Err(format!("element #{id} has zero-area bounds {verified:?}"));
+        }
+        Ok((verified[0] + width / 2, verified[1] + height / 2))
     }
 }
 

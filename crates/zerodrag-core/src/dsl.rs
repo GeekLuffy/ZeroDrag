@@ -7,12 +7,18 @@ pub enum ActionCommand {
     Click { x: i32, y: i32 },
     DoubleClick { x: i32, y: i32 },
     RightClick { x: i32, y: i32 },
+    ClickElement { id: usize },
+    TypeElement { id: usize, text: String },
     Move { x: i32, y: i32 },
     Scroll { dx: i32, dy: i32 },
     Type { text: String },
     Press { combo: String },
     InvokeElement { name: String },
     FocusWindow { title: String },
+    OpenUrl { url: String },
+    LaunchApp { target: String },
+    ClipboardRead,
+    ClipboardWrite { text: String },
     Wait { ms: u64 },
     AskUser { question: String },
     Done { summary: String },
@@ -41,8 +47,17 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
 
     match verb.as_str() {
         "click" => {
-            let (x, y) = parse_xy("click", rest)?;
-            Ok(ActionCommand::Click { x, y })
+            if let Some(id) = try_parse_element_id(rest) {
+                Ok(ActionCommand::ClickElement { id })
+            } else {
+                let (x, y) = parse_xy("click", rest)?;
+                Ok(ActionCommand::Click { x, y })
+            }
+        }
+        "click_el" => {
+            let id = try_parse_element_id(rest)
+                .ok_or_else(|| DslError::InvalidArgs("click_el".into(), rest.to_string()))?;
+            Ok(ActionCommand::ClickElement { id })
         }
         "double_click" => {
             let (x, y) = parse_xy("double_click", rest)?;
@@ -60,9 +75,29 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
             let (dx, dy) = parse_xy("scroll", rest)?;
             Ok(ActionCommand::Scroll { dx, dy })
         }
-        "type" => Ok(ActionCommand::Type {
-            text: unquote(rest),
-        }),
+        "type" => {
+            let mut split = rest.splitn(2, char::is_whitespace);
+            if let (Some(first), Some(tail)) = (split.next(), split.next())
+                && let Some(id) = try_parse_element_id(first)
+            {
+                return Ok(ActionCommand::TypeElement {
+                    id,
+                    text: unquote(tail),
+                });
+            }
+            Ok(ActionCommand::Type {
+                text: unquote(rest),
+            })
+        }
+        "type_el" => {
+            let mut split = rest.splitn(2, char::is_whitespace);
+            let id = split
+                .next()
+                .and_then(try_parse_element_id)
+                .ok_or_else(|| DslError::InvalidArgs("type_el".into(), rest.to_string()))?;
+            let text = split.next().map(unquote).unwrap_or_default();
+            Ok(ActionCommand::TypeElement { id, text })
+        }
         "press" => {
             if rest.is_empty() {
                 return Err(DslError::InvalidArgs(
@@ -96,6 +131,30 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
                 title: unquote(rest),
             })
         }
+        "open_url" => {
+            let url = unquote(rest);
+            if url.is_empty() {
+                return Err(DslError::InvalidArgs(
+                    "open_url".into(),
+                    "missing URL".into(),
+                ));
+            }
+            Ok(ActionCommand::OpenUrl { url })
+        }
+        "launch" | "launch_app" => {
+            let target = unquote(rest);
+            if target.is_empty() {
+                return Err(DslError::InvalidArgs(
+                    "launch".into(),
+                    "missing application target".into(),
+                ));
+            }
+            Ok(ActionCommand::LaunchApp { target })
+        }
+        "clipboard_read" => Ok(ActionCommand::ClipboardRead),
+        "clipboard_write" => Ok(ActionCommand::ClipboardWrite {
+            text: unquote(rest),
+        }),
         "wait" => {
             let ms = rest
                 .parse::<u64>()
@@ -110,6 +169,13 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         }),
         _ => Err(DslError::UnknownCommand(verb)),
     }
+}
+
+fn try_parse_element_id(token: &str) -> Option<usize> {
+    let trimmed = token.trim();
+    let num = trimmed.strip_prefix('#')?;
+    let id = num.parse::<usize>().ok()?;
+    (id > 0).then_some(id)
 }
 
 fn parse_xy(verb: &str, rest: &str) -> Result<(i32, i32), DslError> {
@@ -159,5 +225,36 @@ mod tests {
             parse_action_line("eval rm -rf /"),
             Err(DslError::UnknownCommand(_))
         ));
+    }
+
+    #[test]
+    fn parses_element_and_windows_actions() {
+        assert_eq!(
+            parse_action_line("click #4").unwrap(),
+            ActionCommand::ClickElement { id: 4 }
+        );
+        assert_eq!(
+            parse_action_line(r#"type #2 "search query""#).unwrap(),
+            ActionCommand::TypeElement {
+                id: 2,
+                text: "search query".into()
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"open_url "https://www.youtube.com""#).unwrap(),
+            ActionCommand::OpenUrl {
+                url: "https://www.youtube.com".into()
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"launch "notepad.exe""#).unwrap(),
+            ActionCommand::LaunchApp {
+                target: "notepad.exe".into()
+            }
+        );
+        assert_eq!(
+            parse_action_line("clipboard_read").unwrap(),
+            ActionCommand::ClipboardRead
+        );
     }
 }

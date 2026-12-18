@@ -380,8 +380,21 @@ impl InputInjector for WinInputInjector {
                     Err("SendInput requires Windows".into())
                 }
             }
+            ActionCommand::FocusWindow { title } => {
+                crate::uia::focus_window_by_query(title).map(|_| ())
+            }
+            ActionCommand::OpenUrl { url } => {
+                let lower = url.to_ascii_lowercase();
+                if !lower.starts_with("https://") && !lower.starts_with("http://") {
+                    return Err(format!("blocked non-HTTP URL scheme: {url}"));
+                }
+                shell_open(url)
+            }
+            ActionCommand::LaunchApp { target } => shell_open(target),
+            ActionCommand::ClipboardRead => read_clipboard_text().map(|_| ()),
+            ActionCommand::ClipboardWrite { text } => write_clipboard_text(text),
             _ => Err(format!(
-                "command not yet implemented in WinInputInjector: {cmd:?}"
+                "command not supported in WinInputInjector: {cmd:?}"
             )),
         }
     }
@@ -416,6 +429,117 @@ impl InputInjector for WinInputInjector {
             }
         }
         Ok(())
+    }
+}
+
+fn shell_open(target: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::PCWSTR;
+
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(op.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res.0 as isize) <= 32 {
+            return Err(format!("ShellExecuteW failed for \"{target}\" (code {})", res.0 as isize));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err("ShellExecuteW requires Windows".into())
+    }
+}
+
+/// Reads Unicode text from the Windows clipboard.
+pub fn read_clipboard_text() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, OpenClipboard,
+        };
+        use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+
+        const CF_UNICODETEXT: u32 = 13;
+        unsafe {
+            OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+            let result = (|| -> Result<String, String> {
+                let handle: HANDLE = GetClipboardData(CF_UNICODETEXT)
+                    .map_err(|_| "Clipboard does not contain Unicode text".to_string())?;
+                let hglobal = windows::Win32::Foundation::HGLOBAL(handle.0);
+                let ptr = GlobalLock(hglobal) as *const u16;
+                if ptr.is_null() {
+                    return Err("GlobalLock failed on clipboard handle".into());
+                }
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let text = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                let _ = GlobalUnlock(hglobal);
+                Ok(text)
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Clipboard requires Windows".into())
+    }
+}
+
+/// Writes Unicode text to the Windows clipboard.
+pub fn write_clipboard_text(text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+
+        const CF_UNICODETEXT: u32 = 13;
+        let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let byte_len = utf16.len() * std::mem::size_of::<u16>();
+
+        unsafe {
+            OpenClipboard(None).map_err(|e| format!("OpenClipboard failed: {e}"))?;
+            let result = (|| -> Result<(), String> {
+                EmptyClipboard().map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+                let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len)
+                    .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+                let dst = GlobalLock(hmem) as *mut u16;
+                if dst.is_null() {
+                    return Err("GlobalLock failed".into());
+                }
+                std::ptr::copy_nonoverlapping(utf16.as_ptr(), dst, utf16.len());
+                let _ = GlobalUnlock(hmem);
+                SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0)))
+                    .map_err(|e| format!("SetClipboardData failed: {e}"))?;
+                Ok(())
+            })();
+            let _ = CloseClipboard();
+            result
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = text;
+        Err("Clipboard requires Windows".into())
     }
 }
 
