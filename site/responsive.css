@@ -1,0 +1,497 @@
+/* ==========================================================================
+   ZeroDrag — Complete Multi-Screen Responsive Optimization (responsive.css)
+   Tested across 320px / 390px / 430px / 768px / 1024px / 1280px / 1440px / 1920px+
+   Uses overflow-x: clip (never hidden) so GSAP ScrollTrigger pinning & sticky stay intact.
+   ========================================================================== */
+
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
+/* Keep decorative hero corner images strictly inside the hero bounds */
+.zd-hero-accents {
+  overflow: hidden;
+  max-width: 100%;
+}
+
+/* Ensure compare table wrapper never widens its parent container */
+.compare-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Fix download verification bar globally so it never overflows narrow viewports */
+.dl-foot,
+.dl-verify {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.dl-verify {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dl-verify code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  -webkit-overflow-scrolling: touch;
+}
+
+.dl-verify .copy-btn {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 12px;
+}
+
+/* Roadmap items: natural inline wrap around <code> without stretched gaps */
+.roadmap-item {
+  display: block;
+  position: relative;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+
+.roadmap-item .rm-dot {
+  position: absolute;
+  left: 0;
+  top: 0.56em;
+  transform: translateY(-50%);
+}
+
+/* --------------------------------------------------------------------------
+   Ultrawide Screens (1600px - 1920px+)
+   -------------------------------------------------------------------------- */
+@media (min-width: 1600px) {
+  .container {
+    width: min(1240px, 100% - 64px);
+  }
+  .nav-wrap .nav {
+    width: min(1080px, 100%);
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Small Laptop / Landscape Tablet (960px - 1180px)
+   -------------------------------------------------------------------------- */
+@media (max-width: 1180px) and (min-width: 960px) {
+  .desk-stage {
+    grid-template-columns: minmax(0, 1.65fr) minmax(260px, 300px);
+    gap: 14px;
+    padding: 16px 16px 24px;
+  }
+  .ytr-rrow {
+    grid-template-columns: 152px 1fr;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Tablet Portrait (<= 959px)
+   -------------------------------------------------------------------------- */
+@media (max-width: 959px) {
+  .container {
+    width: calc(100% - 36px);
+  }
+
+  /* Hide scrollbars cleanly on touch-scrollable pinned ribbon */
+  .zd-pin-viewport {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 18px 0 22px;
+  }
+  .zd-pin-viewport::-webkit-scrollbar {
+    display: none;
+  }
+  .zd-pin-track {
+    padding-left: 20px;
+    padding-right: 28px;
+    gap: 18px;
+  }
+  .zd-pin-word {
+    font-size: clamp(38px, 7.5vw, 68px);
+  }
+  .zd-pin-chip {
+    padding: 11px 20px;
+    border-radius: 14px;
+    font-size: clamp(16px, 2.8vw, 24px);
+  }
+
+  /* Better vertical breathing room on tablet stacked demo */
+  .desk-stage {
+    grid-template-columns: 1fr;
+    gap: 16px;
+    padding: 16px;
+    min-height: auto;
+  }
+  .desk-panel {
+    height: auto;
+  }
+  .hd-scene {
+    height: 410px;
+  }
+
+  /* Hide pinned-step desktop hint on touch tablets */
+  .sys-pin-badge {
+    display: none !important;
+  }
+
+  /* Compare table readable padding */
+  .compare-table th,
+  .compare-table td {
+    padding: 13px 14px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Mobile & Large Phones (<= 640px)
+   -------------------------------------------------------------------------- */
+@media (max-width: 640px) {
+  .container {
+    width: calc(100% - 28px);
+  }
+
+  /* Floating Pill Navbar — generous spacing, zero overlap, crisp touch targets */
+  .nav-wrap {
+    top: 10px;
+    padding: 0 12px;
+  }
+  .nav-wrap .nav {
+    width: 100%;
+    height: 52px;
+    padding: 0 6px 0 14px;
+    gap: 8px;
+  }
+  .nav-left {
+    gap: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .brand {
+    font-size: 14.5px;
+    gap: 7px;
+  }
+  .nav-actions {
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .nav-icon-link {
+    min-width: 38px;
+    min-height: 38px;
+    justify-content: center;
+    padding: 6px;
+  }
+  .nav-gh {
+    padding: 6px 10px !important;
+    min-height: 36px;
+  }
+  .nav-dl-link {
+    padding: 8px 13px !important;
+    min-height: 36px;
+    font-size: 12.5px !important;
+  }
+
+  /* Hero Copy & Spacing */
+  .hero.hero-flagship {
+    padding: 82px 0 46px;
+  }
+  .hero-center-copy h1 {
+    font-size: clamp(34px, 9.8vw, 46px);
+    line-height: 1.06;
+    margin-top: 16px;
+  }
+  .lead.lead-center {
+    font-size: 15.5px;
+    line-height: 1.56;
+  }
+  .hero-meta-strip {
+    gap: 6px 12px;
+    font-size: 11px;
+  }
+
+  /* Hero Desktop Stage — readable scrollable tabs (zero truncation!) */
+  .desk-shell {
+    border-radius: 16px;
+    padding: 6px;
+  }
+  .desk-topbar {
+    padding: 4px 4px 8px;
+  }
+  .desk-tabs {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    padding: 4px;
+    gap: 4px;
+  }
+  .desk-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .desk-tabs .hd-tab {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 7px 13px;
+    font-size: 12.5px;
+  }
+
+  .desk-stage {
+    padding: 12px 10px 18px;
+    gap: 14px;
+    border-radius: 12px;
+  }
+  .desk-screen {
+    padding: 0 0 54px;
+  }
+  .hd-scene {
+    height: 372px;
+  }
+
+  /* Voice Pill fits comfortably on phones */
+  .desk-voice-pill {
+    font-size: 11.5px;
+    padding: 7px 14px 7px 11px;
+    max-width: calc(100% - 8px);
+    white-space: nowrap;
+  }
+
+  /* Companion Panel touch targets */
+  .dp-seg .mock-seg-btn {
+    min-height: 34px;
+    font-size: 12px;
+  }
+  .dp-now-head .ui-stop-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+  }
+
+  /* Authentic App Mockups — graceful mobile framing */
+  .w11-br-tab {
+    max-width: 122px;
+    padding: 5px 8px;
+    font-size: 10px;
+  }
+  .w11-br-new,
+  .w11-br-nav {
+    display: none;
+  }
+  .ytr-topbar {
+    gap: 7px;
+  }
+  .ytr-brand {
+    font-size: 12px;
+  }
+  .ytr-brand img {
+    width: 17px;
+    height: 17px;
+  }
+  .ytr-mic-btn,
+  .ytr-actions {
+    display: none;
+  }
+  .ytr-home-grid {
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .ytr-home-grid .ytr-hcard:nth-child(3) {
+    display: none;
+  }
+  .ytr-hmeta strong {
+    font-size: 10.5px;
+  }
+  .ytr-rrow {
+    grid-template-columns: 118px 1fr;
+    gap: 9px;
+  }
+  .ytr-rmeta strong {
+    font-size: 11.5px;
+  }
+  .ytr-rdesc {
+    display: none;
+  }
+  .w11r-devs {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 7px;
+  }
+  .w11r-devs .w11r-tile:nth-child(3) {
+    display: none;
+  }
+
+  /* Mode Switcher — keep all 4 tabs crisp on 1 row */
+  .sw-mode-shell {
+    padding: 22px 16px 20px;
+    border-radius: 20px;
+  }
+  .sw-bubble-in,
+  .sw-bubble-out {
+    max-width: 94%;
+    font-size: 13.5px;
+    padding: 12px 15px;
+  }
+  .sw-mode-tabs {
+    width: 100%;
+    justify-content: space-between;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .sw-mode-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .sw-mode-tab {
+    flex: 1 0 auto;
+    white-space: nowrap;
+    padding: 8px 11px;
+    font-size: 12px;
+    min-height: 36px;
+    text-align: center;
+  }
+  .sw-mode-caption {
+    font-size: 11.5px;
+  }
+
+  /* Tilted Keyboard — crisp key labels on phones */
+  .sw-kb-stage {
+    height: 208px;
+  }
+  .sw-kb-chassis {
+    padding: 8px;
+    gap: 5px;
+    border-radius: 14px;
+  }
+  .sw-kb-row {
+    gap: 4px;
+  }
+  .sw-key {
+    height: 36px;
+    min-width: 0;
+    border-radius: 7px;
+  }
+  .sw-key-in {
+    font-size: 8.5px;
+    border-radius: 5px;
+  }
+  .sw-key.app img {
+    width: 17px;
+    height: 17px;
+  }
+  .sw-key.w-wide {
+    flex: 1.5;
+  }
+  .sw-key.w-space {
+    flex: 3.4;
+  }
+  .sw-key.w-space .sw-key-in {
+    font-size: 8px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 4px;
+  }
+
+  /* How It Works — full-width readable preview text */
+  .ui-diff-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .ui-diff-meta {
+    width: 100%;
+  }
+  .ui-badge {
+    margin-left: 0;
+  }
+
+  /* Download Footer & Verify Hash Bar — ZERO overflow! */
+  .dl-foot {
+    width: 100%;
+    padding: 0;
+    text-align: center;
+  }
+  .dl-foot p {
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-wrap: break-word;
+  }
+  .dl-foot-links {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+  .dl-verify {
+    width: 100%;
+    padding: 8px 8px 8px 12px;
+    border-radius: 12px;
+  }
+  .dl-verify code {
+    font-size: 11px;
+  }
+  .dl-verify .copy-btn {
+    min-height: 38px;
+    min-width: 58px;
+    font-size: 12.5px;
+  }
+
+  /* Slightly larger mobile tap targets on footer & links */
+  .footer-col a {
+    padding: 4px 0;
+    font-size: 14px;
+  }
+  .inline-link {
+    padding: 6px 0;
+    display: inline-block;
+  }
+
+  /* Readable micro-text floor on mobile */
+  .speed-bar-meta {
+    font-size: 11.5px;
+  }
+  .sys-stage-bar {
+    font-size: 11.5px;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Compact Phones (<= 400px, e.g., iPhone SE / 360px Android)
+   -------------------------------------------------------------------------- */
+@media (max-width: 400px) {
+  .container {
+    width: calc(100% - 22px);
+  }
+  .nav-wrap .nav {
+    padding: 0 5px 0 11px;
+    gap: 5px;
+  }
+  .brand span {
+    font-size: 13.5px;
+  }
+  .nav-gh {
+    padding: 6px 8px !important;
+  }
+  .nav-dl-link {
+    padding: 7px 11px !important;
+    font-size: 12px !important;
+  }
+  .nav-dl-link svg {
+    display: none;
+  }
+  .sw-key.w-space .sw-key-in {
+    font-size: 7.5px;
+  }
+  .trust-seals {
+    justify-content: center;
+  }
+  .trust-seal {
+    width: 72px;
+    height: 72px;
+  }
+}
