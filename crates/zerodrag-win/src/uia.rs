@@ -209,25 +209,59 @@ pub fn focus_window_by_query(query: &str) -> Result<WindowInfo, String> {
         return Err("window focus query cannot be empty".into());
     }
     let windows = enumerate_visible_windows();
-    let target = windows
+    let mut matches: Vec<WindowInfo> = windows
         .into_iter()
-        .find(|w| {
+        .filter(|w| {
             w.title.to_ascii_lowercase().contains(&needle)
                 || w.process_name.to_ascii_lowercase().contains(&needle)
         })
-        .ok_or_else(|| format!("no visible window matching \"{query}\""))?;
+        .collect();
+    if matches.is_empty() {
+        return Err(format!("no visible window matching \"{query}\""));
+    }
+    // Prefer largest matching window (avoids small hidden/helper windows) and exact process match.
+    matches.sort_by_key(|w| {
+        let proc_lower = w.process_name.to_ascii_lowercase();
+        let exact_proc = proc_lower == needle || proc_lower == format!("{needle}.exe");
+        let area = ((w.bounds[2] - w.bounds[0]).max(0) as i64)
+            * ((w.bounds[3] - w.bounds[1]).max(0) as i64);
+        (
+            std::cmp::Reverse(u8::from(exact_proc)),
+            std::cmp::Reverse(area),
+        )
+    });
+    let mut target = matches.remove(0);
 
     #[cfg(windows)]
     unsafe {
         use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
         use windows::Win32::UI::WindowsAndMessaging::{
-            IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+            BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, SW_RESTORE,
+            SW_SHOW, SetForegroundWindow, ShowWindow,
         };
         let hwnd = HWND(target.hwnd as *mut std::ffi::c_void);
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         let _ = SetForegroundWindow(hwnd);
+        if GetForegroundWindow() != hwnd {
+            let fg = GetForegroundWindow();
+            let fg_thread = GetWindowThreadProcessId(fg, None);
+            let cur_thread = GetCurrentThreadId();
+            let attached = if fg_thread != 0 && fg_thread != cur_thread {
+                AttachThreadInput(cur_thread, fg_thread, true).as_bool()
+            } else {
+                false
+            };
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+            if attached {
+                let _ = AttachThreadInput(cur_thread, fg_thread, false);
+            }
+        }
+        target.is_foreground = GetForegroundWindow() == hwnd;
     }
 
     Ok(target)

@@ -388,7 +388,7 @@ pub fn spawn_runtime_workers(
                         }
 
                         worker_safety.set_driving(false);
-                        if completed {
+                        if completed && total_steps > 1 {
                             append_log("INFO", &done_summary);
                             let _ = ui_tx.send(UiEvent::Status {
                                 message: done_summary,
