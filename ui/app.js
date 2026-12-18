@@ -1,0 +1,418 @@
+(() => {
+  const invoke = window.__TAURI__?.core?.invoke;
+  const listen = window.__TAURI__?.event?.listen;
+  const appWindow = window.__TAURI__?.window?.getCurrentWindow?.();
+
+  const state = {
+    mode: "Guide",
+    voiceEnabled: true,
+    activePage: "command",
+    logFilter: "all",
+    providers: [],
+    selectedProvider: "Gemini",
+    activeProvider: "Gemini",
+    activeModel: "gemini-3.5-flash-lite",
+    logs: [],
+  };
+
+  function escHtml(s) {
+    return String(s ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  // Persist & restore appearance preferences (Davish legibility + Dualnet density)
+  function applyPref(attr, key, val) {
+    document.documentElement.setAttribute(attr, val);
+    localStorage.setItem(key, val);
+  }
+
+  function restorePrefs() {
+    const theme = localStorage.getItem("zd.theme") || "dark";
+    const contrast = localStorage.getItem("zd.contrast") || "normal";
+    const density = localStorage.getItem("zd.density") || "comfortable";
+    const motion = localStorage.getItem("zd.motion") || "full";
+    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-contrast", contrast);
+    document.documentElement.setAttribute("data-density", density);
+    document.documentElement.setAttribute("data-motion", motion);
+    document.getElementById("contrastToggleBtn").textContent = contrast === "high" ? "High" : "Normal";
+    document.getElementById("densityToggleBtn").textContent = density === "compact" ? "Compact" : "Comfortable";
+    document.getElementById("motionToggleBtn").textContent = motion === "reduced" ? "Reduced" : "Full";
+  }
+
+  // Davish-style resting-center raised-cosine dock magnification
+  function initDockMagnification() {
+    const dock = document.getElementById("osDock");
+    const items = Array.from(dock.querySelectorAll(".dock-item"));
+    let restingCenters = [];
+    let targetScales = items.map(() => 1);
+    let currentScales = items.map(() => 1);
+    let rafId = null;
+
+    function measureCenters() {
+      restingCenters = items.map((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left + r.width / 2;
+      });
+    }
+
+    function animate() {
+      let moving = false;
+      for (let i = 0; i < items.length; i++) {
+        const diff = targetScales[i] - currentScales[i];
+        currentScales[i] += diff * 0.22;
+        if (Math.abs(diff) > 0.002) moving = true;
+        else currentScales[i] = targetScales[i];
+        const lift = (currentScales[i] - 1) * 18;
+        items[i].style.transform = `translateY(${-lift.toFixed(2)}px) scale(${currentScales[i].toFixed(3)})`;
+      }
+      if (moving) rafId = requestAnimationFrame(animate);
+      else rafId = null;
+    }
+
+    dock.addEventListener("mouseenter", measureCenters);
+    dock.addEventListener("mousemove", (e) => {
+      if (document.documentElement.getAttribute("data-motion") === "reduced") return;
+      if (!restingCenters.length) measureCenters();
+      const radius = 140;
+      targetScales = restingCenters.map((cx) => {
+        const d = Math.abs(e.clientX - cx);
+        if (d >= radius) return 1;
+        const t = 0.5 * (1 + Math.cos((Math.PI * d) / radius));
+        return 1 + 0.18 * t;
+      });
+      if (!rafId) rafId = requestAnimationFrame(animate);
+    });
+
+    dock.addEventListener("mouseleave", () => {
+      targetScales = items.map(() => 1);
+      if (!rafId) rafId = requestAnimationFrame(animate);
+    });
+  }
+
+  function switchPage(page) {
+    state.activePage = page;
+    document.querySelectorAll(".page").forEach((p) => {
+      p.classList.toggle("active", p.id === `page-${page}`);
+    });
+    document.querySelectorAll(".dock-item").forEach((d) => {
+      d.classList.toggle("active", d.dataset.page === page);
+    });
+    if (page === "windows") refreshWindows();
+    if (page === "command") refreshUia();
+  }
+
+  function appendLog(kind, text) {
+    const entry = { kind, text, ts: new Date().toLocaleTimeString() };
+    state.logs.push(entry);
+    if (state.logs.length > 250) state.logs.shift();
+    renderStreams();
+  }
+
+  function renderStreams() {
+    const stepStream = document.getElementById("stepStream");
+    const logStream = document.getElementById("logStream");
+
+    const recent = state.logs.slice(-24).reverse();
+    stepStream.innerHTML = recent.length
+      ? recent.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
+      : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
+
+    const filtered = state.logs.filter((l) => state.logFilter === "all" || l.kind === state.logFilter).slice().reverse();
+    logStream.innerHTML = filtered.length
+      ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
+      : `<div class="empty-state">No log entries matching filter.</div>`;
+  }
+
+  function renderProviders() {
+    const list = document.getElementById("providerList");
+    list.innerHTML = state.providers
+      .map((p) => {
+        const active = p.kind === state.selectedProvider ? "active" : "";
+        const badge = p.requires_key
+          ? (p.has_key ? `<span class="badge badge-emerald">Stored</span>` : `<span class="badge">Not Set</span>`)
+          : `<span class="badge badge-emerald">Local</span>`;
+        return `<div class="provider-item ${active}" data-kind="${escHtml(p.kind)}">
+          <div>
+            <strong>${escHtml(p.display_name)}</strong>
+            ${p.kind === state.activeProvider ? `<span class="badge badge-emerald">Active</span>` : ""}
+          </div>
+          ${badge}
+        </div>`;
+      })
+      .join("");
+
+    list.querySelectorAll(".provider-item").forEach((el) => {
+      el.addEventListener("click", () => selectProviderCard(el.dataset.kind));
+    });
+  }
+
+  function selectProviderCard(kind) {
+    state.selectedProvider = kind;
+    const p = state.providers.find((x) => x.kind === kind);
+    if (!p) return;
+    document.getElementById("selectedProviderTitle").textContent = p.display_name;
+    document.getElementById("selectedProviderNote").textContent = p.note || "";
+    const statusEl = document.getElementById("selectedProviderStatus");
+    if (!p.requires_key) {
+      statusEl.textContent = "Local Endpoint";
+      statusEl.className = "badge badge-emerald";
+    } else if (p.has_key) {
+      statusEl.textContent = "DPAPI Key Stored";
+      statusEl.className = "badge badge-emerald";
+    } else {
+      statusEl.textContent = "Key Required";
+      statusEl.className = "badge";
+    }
+    document.getElementById("modelInput").value = p.default_model || "";
+    document.getElementById("baseUrlInput").value = p.default_base_url || "";
+    document.getElementById("apiKeyInput").value = "";
+
+    const row = document.getElementById("modelPresetsRow");
+    row.innerHTML = (p.suggested_models || [])
+      .map((m) => `<button type="button" class="chip" data-model="${escHtml(m)}">${escHtml(m)}</button>`)
+      .join("");
+    row.querySelectorAll(".chip").forEach((c) => {
+      c.addEventListener("click", () => {
+        document.getElementById("modelInput").value = c.dataset.model;
+      });
+    });
+    renderProviders();
+  }
+
+  async function refreshUia() {
+    if (!invoke) return;
+    try {
+      const elements = await invoke("snapshot_uia");
+      document.getElementById("uiaCountBadge").textContent = `${elements.length} elements`;
+      const container = document.getElementById("uiaList");
+      container.innerHTML = elements.length
+        ? elements.slice(0, 48).map((el, i) => `
+          <div class="uia-item">
+            <span class="uia-id">#${i + 1}</span>
+            <span class="uia-type">[${escHtml(el.control_type)}]</span>
+            <span>${escHtml(el.name || "(unnamed)")}</span>
+          </div>`).join("")
+        : `<div class="empty-state">No UIA elements returned for foreground window.</div>`;
+    } catch (e) {
+      appendLog("error", `UIA snapshot error: ${e}`);
+    }
+  }
+
+  async function refreshWindows() {
+    if (!invoke) return;
+    try {
+      const wins = await invoke("list_windows");
+      const container = document.getElementById("windowList");
+      container.innerHTML = wins.length
+        ? wins.map((w) => `
+          <div class="win-item">
+            <div>
+              <strong>${escHtml(w.title)}</strong>
+              <div class="mono-muted">${escHtml(w.process_name)} ${w.is_foreground ? "· FOREGROUND" : ""}</div>
+            </div>
+            <button class="btn btn-xs btn-ghost focus-win-btn" data-title="${escHtml(w.title)}">Focus</button>
+          </div>`).join("")
+        : `<div class="empty-state">No visible windows enumerated.</div>`;
+      container.querySelectorAll(".focus-win-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await invoke("focus_window", { query: btn.dataset.title });
+          refreshWindows();
+        });
+      });
+    } catch (e) {
+      appendLog("error", `Window list error: ${e}`);
+    }
+  }
+
+  async function bootstrap() {
+    restorePrefs();
+    initDockMagnification();
+
+    // Window controls
+    document.getElementById("winMinBtn").addEventListener("click", () => appWindow?.minimize());
+    document.getElementById("winMaxBtn").addEventListener("click", () => appWindow?.toggleMaximize());
+    document.getElementById("winCloseBtn").addEventListener("click", () => appWindow?.close());
+
+    // Appearance toggles
+    document.getElementById("themeToggleBtn").addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyPref("data-theme", "zd.theme", next);
+    });
+    document.getElementById("contrastToggleBtn").addEventListener("click", (e) => {
+      const next = document.documentElement.getAttribute("data-contrast") === "high" ? "normal" : "high";
+      applyPref("data-contrast", "zd.contrast", next);
+      e.target.textContent = next === "high" ? "High" : "Normal";
+    });
+    document.getElementById("densityToggleBtn").addEventListener("click", (e) => {
+      const next = document.documentElement.getAttribute("data-density") === "compact" ? "comfortable" : "compact";
+      applyPref("data-density", "zd.density", next);
+      e.target.textContent = next === "compact" ? "Compact" : "Comfortable";
+    });
+    document.getElementById("motionToggleBtn").addEventListener("click", (e) => {
+      const next = document.documentElement.getAttribute("data-motion") === "reduced" ? "full" : "reduced";
+      applyPref("data-motion", "zd.motion", next);
+      e.target.textContent = next === "reduced" ? "Reduced" : "Full";
+    });
+
+    // Dock & Ctrl+1..4 navigation
+    document.querySelectorAll(".dock-item").forEach((btn) => {
+      btn.addEventListener("click", () => switchPage(btn.dataset.page));
+    });
+    document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && e.key >= "1" && e.key <= "4") {
+        const map = { "1": "command", "2": "logs", "3": "byok", "4": "windows" };
+        switchPage(map[e.key]);
+      }
+    });
+
+    // Mode switcher
+    document.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.mode = btn.dataset.mode;
+        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        if (invoke) await invoke("set_mode", { mode: state.mode });
+      });
+    });
+
+    // Voice toggle
+    document.getElementById("voiceToggleBtn").addEventListener("click", async (e) => {
+      state.voiceEnabled = !state.voiceEnabled;
+      const btn = e.currentTarget;
+      btn.classList.toggle("active", state.voiceEnabled);
+      document.getElementById("voiceLabel").textContent = state.voiceEnabled ? "Voice On" : "Voice Off";
+      if (invoke) await invoke("toggle_voice", { enabled: state.voiceEnabled });
+    });
+
+    // Goal submission & quick chips
+    document.getElementById("goalForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("goalInput");
+      const goal = input.value.trim();
+      if (!goal || !invoke) return;
+      input.value = "";
+      appendLog("info", `Goal: ${goal}`);
+      await invoke("submit_goal", { goal });
+    });
+
+    document.querySelectorAll(".chip[data-goal]").forEach((c) => {
+      c.addEventListener("click", async () => {
+        const goal = c.dataset.goal;
+        appendLog("info", `Goal: ${goal}`);
+        if (invoke) await invoke("submit_goal", { goal });
+      });
+    });
+
+    document.getElementById("refreshPerceptionBtn").addEventListener("click", refreshUia);
+    document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
+    document.getElementById("approveActionBtn").addEventListener("click", async () => {
+      document.getElementById("approvalCard").classList.add("hidden");
+      if (invoke) await invoke("approve_pending_action");
+    });
+    document.getElementById("rejectActionBtn").addEventListener("click", async () => {
+      document.getElementById("approvalCard").classList.add("hidden");
+      if (invoke) await invoke("reject_pending_action");
+    });
+
+    // Logs filters
+    document.querySelectorAll(".filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.logFilter = btn.dataset.filter;
+        document.querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderStreams();
+      });
+    });
+    document.getElementById("clearLogsBtn").addEventListener("click", async () => {
+      state.logs = [];
+      renderStreams();
+      if (invoke) await invoke("clear_logs");
+    });
+
+    // BYOK & Router actions
+    document.getElementById("saveKeyBtn").addEventListener("click", async () => {
+      const key = document.getElementById("apiKeyInput").value.trim();
+      const fb = document.getElementById("byokFeedback");
+      if (!key || !invoke) return;
+      fb.textContent = "Verifying & encrypting...";
+      try {
+        await invoke("save_provider_key", { provider: state.selectedProvider, key });
+        document.getElementById("apiKeyInput").value = "";
+        fb.textContent = "Saved to Windows DPAPI Vault ✓";
+        const boot = await invoke("get_bootstrap_state");
+        state.providers = boot.providers;
+        selectProviderCard(state.selectedProvider);
+      } catch (err) {
+        fb.textContent = `Error: ${err}`;
+      }
+    });
+
+    document.getElementById("applyRouterBtn").addEventListener("click", async () => {
+      const model = document.getElementById("modelInput").value.trim();
+      const baseUrl = document.getElementById("baseUrlInput").value.trim();
+      const fb = document.getElementById("byokFeedback");
+      if (!model || !invoke) return;
+      try {
+        await invoke("select_provider_model", {
+          provider: state.selectedProvider,
+          model,
+          baseUrl: baseUrl || null,
+        });
+        state.activeProvider = state.selectedProvider;
+        state.activeModel = model;
+        document.getElementById("activeModelPill").textContent = `${state.activeProvider.toLowerCase()} · ${model}`;
+        fb.textContent = `Active: ${state.activeProvider} / ${model}`;
+        renderProviders();
+      } catch (err) {
+        fb.textContent = `Error: ${err}`;
+      }
+    });
+
+    // Tauri backend bootstrap & event stream
+    if (invoke) {
+      const boot = await invoke("get_bootstrap_state");
+      state.mode = boot.mode;
+      state.voiceEnabled = boot.voice_enabled;
+      state.activeProvider = boot.active_provider;
+      state.activeModel = boot.active_model;
+      state.providers = boot.providers || [];
+      document.getElementById("diskLogPath").textContent = boot.log_path;
+      document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
+      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+      selectProviderCard(boot.active_provider);
+      refreshUia();
+    }
+
+    if (listen) {
+      await listen("zerodrag://event", (ev) => {
+        const p = ev.payload;
+        if (!p) return;
+        if (p.kind === "status") {
+          document.getElementById("statusText").textContent = p.message;
+          appendLog("info", p.message);
+        } else if (p.kind === "executed") {
+          appendLog("action", `Executed: ${p.line}`);
+          refreshUia();
+        } else if (p.kind === "error") {
+          document.getElementById("statusText").textContent = "Error";
+          appendLog("error", p.message);
+        } else if (p.kind === "aborted") {
+          document.getElementById("statusText").textContent = "Aborted";
+          appendLog("error", `ABORTED: ${p.message}`);
+        } else if (p.kind === "confirm") {
+          document.getElementById("approvalCommand").textContent = p.line;
+          document.getElementById("approvalReason").textContent = p.reason;
+          document.getElementById("approvalRiskBadge").textContent = p.tier;
+          document.getElementById("approvalCard").classList.remove("hidden");
+          appendLog("info", `Awaiting approval (${p.tier}): ${p.line}`);
+        }
+      });
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", bootstrap);
+})();

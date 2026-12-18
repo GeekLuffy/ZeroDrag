@@ -1,368 +1,424 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod planner;
 mod runtime;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use serde_json::json;
-use tokio::sync::mpsc;
+use serde::Serialize;
+use tauri::{Emitter, Manager};
+use tokio::sync::{RwLock, mpsc};
 use zerodrag_core::{
-    ActionCommand, AgentEvent, AgentLoop, AgentMode, CapturedFrame, InputInjector, PlannerBackend,
-    SafetyGate, ScreenSource, UiElement, UiaProvider,
+    AgentEvent, AgentMode, InputInjector, UiElement, UiaProvider, WindowInfo, parse_action_line,
 };
-use zerodrag_llm::default_presets;
-use zerodrag_ui::ThemeMode;
-use zerodrag_ui::dashboard::{DashboardState, ZeroDragDashboard};
-use zerodrag_ui::gpui::{
-    App, AppContext, Bounds, TaskExt, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowOptions, px, size,
-};
-use zerodrag_win::hooks::{HookHandle, SafetyHookState};
-use zerodrag_win::init_dpi_awareness;
-use zerodrag_win::vault::{self, VaultError};
+use zerodrag_llm::gemini::{DEFAULT_GEMINI_MODEL, GeminiClient};
+use zerodrag_llm::{ProviderKind, default_presets};
+use zerodrag_win::audio::WasapiCaptureHandle;
+use zerodrag_win::hooks::SafetyHookState;
+#[cfg(windows)]
+use zerodrag_win::hooks::HookHandle;
+use zerodrag_win::input::WinInputInjector;
+use zerodrag_win::uia::{WinUiaProvider, enumerate_visible_windows, focus_window_by_query};
+use zerodrag_win::vault;
 
-/// Execution mode selected via CLI flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use crate::planner::PlannerConfig;
+use crate::runtime::{UiEvent, build_live_agent, log_file_path, spawn_runtime_workers};
+
+#[derive(Debug, PartialEq, Eq)]
 enum RunMode {
     Gui,
-    HeadlessDemo,
+    HeadlessDemo { goal: String },
 }
 
-fn main() {
-    init_dpi_awareness();
-
-    let run_mode = parse_cli_args(std::env::args());
-    let safety_state = SafetyHookState::new();
-    let gemini_key_configured = check_gemini_key_configured();
-    let initial_state =
-        build_initial_dashboard_state(gemini_key_configured, !safety_state.is_aborted());
-
-    match run_mode {
-        RunMode::HeadlessDemo => {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("failed to create Tokio runtime for headless demo");
-            if let Err(err) = rt.block_on(run_headless_demo(&initial_state, &safety_state)) {
-                eprintln!("ZeroDrag headless demo failed: {err}");
-                std::process::exit(1);
-            }
-        }
-        RunMode::Gui => {
-            let _hook_guard = match HookHandle::spawn(Arc::clone(&safety_state)) {
-                Ok(handle) => Some(handle),
-                Err(err) => {
-                    eprintln!("Warning: low-level safety hooks unavailable: {err}");
-                    None
-                }
-            };
-            run_gui(initial_state, safety_state);
-        }
-    }
-}
-
-/// Parses CLI arguments to choose between default GUI mode and `--demo` / `--headless` mode.
-fn parse_cli_args<I, S>(args: I) -> RunMode
+fn parse_args<I>(args: I) -> RunMode
 where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
+    I: IntoIterator<Item = String>,
 {
-    for arg in args.into_iter().skip(1) {
-        match arg.as_ref() {
-            "--demo" | "--headless" => return RunMode::HeadlessDemo,
-            _ => {}
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--headless-demo" {
+            let goal = iter
+                .next()
+                .unwrap_or_else(|| "Inspect foreground window".to_string());
+            return RunMode::HeadlessDemo { goal };
         }
     }
     RunMode::Gui
 }
 
-/// Checks whether a Gemini BYOK secret is present in Windows Credential Manager.
-fn check_gemini_key_configured() -> bool {
-    match vault::read_secret("gemini", "default") {
-        Ok(secret) => !secret.trim().is_empty(),
-        Err(VaultError::NotFound(_)) | Err(_) => false,
+fn parse_provider_kind(raw: &str) -> Result<ProviderKind, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "gemini" => Ok(ProviderKind::Gemini),
+        "openai" => Ok(ProviderKind::OpenAi),
+        "anthropic" => Ok(ProviderKind::Anthropic),
+        "deepseek" => Ok(ProviderKind::DeepSeek),
+        "qwen" => Ok(ProviderKind::Qwen),
+        "glm" => Ok(ProviderKind::Glm),
+        "kimi" => Ok(ProviderKind::Kimi),
+        "openrouter" => Ok(ProviderKind::OpenRouter),
+        "ollama" => Ok(ProviderKind::Ollama),
+        "lmstudio" | "lm_studio" => Ok(ProviderKind::LmStudio),
+        "vllm" => Ok(ProviderKind::Vllm),
+        "openaicompatible" | "openai_compatible" | "custom" => Ok(ProviderKind::OpenAiCompatible),
+        _ => Err(format!("unknown provider: {raw}")),
     }
 }
 
-/// Builds the initial [`DashboardState`] from runtime readiness probes.
-fn build_initial_dashboard_state(gemini_key_configured: bool, esc_armed: bool) -> DashboardState {
-    let mut state = DashboardState::new();
-    state.set_gemini_key_configured(gemini_key_configured);
-    state.esc_armed = esc_armed;
-    state
+fn provider_vault_id(kind: &ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Gemini => "gemini",
+        ProviderKind::OpenAi => "openai",
+        ProviderKind::Anthropic => "anthropic",
+        ProviderKind::DeepSeek => "deepseek",
+        ProviderKind::Qwen => "qwen",
+        ProviderKind::Glm => "glm",
+        ProviderKind::Kimi => "kimi",
+        ProviderKind::OpenRouter => "openrouter",
+        ProviderKind::Ollama => "ollama",
+        ProviderKind::LmStudio => "lmstudio",
+        ProviderKind::Vllm => "vllm",
+        ProviderKind::OpenAiCompatible => "custom",
+    }
 }
 
-async fn run_headless_demo(
-    initial_state: &DashboardState,
-    safety_state: &Arc<SafetyHookState>,
-) -> Result<(), String> {
-    let presets = default_presets();
-    let (tx, mut rx) = mpsc::channel(8);
-
-    let mut agent = AgentLoop {
-        mode: AgentMode::DryRun,
-        screen: DemoScreenSource,
-        uia: DemoUiaProvider,
-        planner: DemoPlanner,
-        injector: DemoInputInjector,
-        gate: SafetyGate,
-        abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
-        events: tx,
-        step_history: Vec::new(),
-    };
-
-    let cont = agent.run_step("Preview a safe demo click").await?;
-
-    let mut planned_action = None;
-    while let Ok(event) = rx.try_recv() {
-        if let AgentEvent::PlannedAction { line, decision } = event {
-            planned_action = Some(json!({
-                "line": line,
-                "decision": format!("{decision:?}"),
-            }));
+fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
+    match kind {
+        ProviderKind::Gemini => vec![
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
+            "gemini-3.5-pro",
+        ],
+        ProviderKind::OpenAi => vec!["gpt-4.1", "gpt-4o-mini", "o4-mini"],
+        ProviderKind::Anthropic => vec!["claude-sonnet-4-20250514", "claude-3-5-haiku-20241022"],
+        ProviderKind::DeepSeek => vec!["deepseek-chat", "deepseek-reasoner"],
+        ProviderKind::Qwen => vec!["qwen-plus", "qwen-max"],
+        ProviderKind::Glm => vec!["glm-4-plus", "glm-4-flash"],
+        ProviderKind::Kimi => vec!["moonshot-v1-8k", "moonshot-v1-32k"],
+        ProviderKind::OpenRouter => vec!["google/gemini-2.5-flash", "anthropic/claude-sonnet-4"],
+        ProviderKind::Ollama => vec!["qwen2.5:7b", "llama3.2:latest"],
+        ProviderKind::LmStudio | ProviderKind::Vllm | ProviderKind::OpenAiCompatible => {
+            vec!["default"]
         }
     }
+}
 
-    let summary = json!({
-        "status": "ready",
-        "mode": "dry-run",
-        "providers_count": presets.len(),
-        "active_provider": initial_state.active_provider,
-        "active_model": initial_state.active_model,
-        "gemini_key_configured": initial_state.gemini_key_configured,
-        "esc_armed": initial_state.esc_armed,
-        "uipi_elevated": initial_state.uipi_elevated,
-        "dry_run_continued": cont,
-        "planned_action": planned_action,
-    });
+#[derive(Serialize)]
+struct ProviderInfoDto {
+    kind: String,
+    display_name: String,
+    default_base_url: String,
+    requires_key: bool,
+    has_key: bool,
+    note: String,
+    default_model: String,
+    suggested_models: Vec<&'static str>,
+}
 
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())?
-    );
+#[derive(Serialize)]
+struct BootstrapStateDto {
+    mode: String,
+    voice_enabled: bool,
+    active_provider: String,
+    active_model: String,
+    log_path: String,
+    providers: Vec<ProviderInfoDto>,
+}
+
+struct AppState {
+    safety_state: Arc<SafetyHookState>,
+    voice_enabled: Arc<AtomicBool>,
+    active_mode: Arc<Mutex<String>>,
+    planner_config: Arc<RwLock<PlannerConfig>>,
+    goal_tx: mpsc::UnboundedSender<(String, String)>,
+    pending_action: Arc<Mutex<Option<String>>>,
+    _audio_capture: Option<WasapiCaptureHandle>,
+}
+
+#[tauri::command]
+async fn get_bootstrap_state(state: tauri::State<'_, AppState>) -> Result<BootstrapStateDto, String> {
+    let mode = state
+        .active_mode
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "Guide".to_string());
+    let cfg = state.planner_config.read().await.clone();
+
+    let providers = default_presets()
+        .into_iter()
+        .map(|p| {
+            let vid = provider_vault_id(&p.kind);
+            let has_key = vault::read_secret(vid, "default")
+                .map(|k| !k.trim().is_empty())
+                .unwrap_or(false);
+            let suggested = suggested_models_for(&p.kind);
+            let default_model = suggested.first().copied().unwrap_or("default").to_string();
+            ProviderInfoDto {
+                kind: format!("{:?}", p.kind),
+                display_name: p.display_name,
+                default_base_url: p.default_base_url,
+                requires_key: p.requires_key,
+                has_key,
+                note: p.note,
+                default_model,
+                suggested_models: suggested,
+            }
+        })
+        .collect();
+
+    Ok(BootstrapStateDto {
+        mode,
+        voice_enabled: state.voice_enabled.load(Ordering::SeqCst),
+        active_provider: format!("{:?}", cfg.provider),
+        active_model: cfg.model,
+        log_path: log_file_path().to_string_lossy().to_string(),
+        providers,
+    })
+}
+
+#[tauri::command]
+fn submit_goal(goal: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let mode = state
+        .active_mode
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "Guide".to_string());
+    state
+        .goal_tx
+        .send((goal, mode))
+        .map_err(|e| format!("failed to queue goal: {e}"))
+}
+
+#[tauri::command]
+fn set_mode(mode: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut guard) = state.active_mode.lock() {
+        *guard = mode;
+    }
     Ok(())
 }
 
-fn run_gui(mut initial_state: DashboardState, safety_state: Arc<SafetyHookState>) {
-    let voice_enabled = Arc::new(AtomicBool::new(true));
-    let active_mode = Arc::new(Mutex::new(initial_state.active_mode.clone()));
-    let active_model = Arc::new(Mutex::new(initial_state.active_model.clone()));
-    let (ui_tx, ui_rx) = std::sync::mpsc::channel();
-    let (goal_tx, _capture_guard) = runtime::spawn_runtime_workers(
-        safety_state,
-        Arc::clone(&voice_enabled),
-        Arc::clone(&active_mode),
-        Arc::clone(&active_model),
-        ui_tx,
-    );
+#[tauri::command]
+fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    state.voice_enabled.store(enabled, Ordering::SeqCst);
+    Ok(())
+}
 
-    if voice_enabled.load(Ordering::SeqCst) {
-        let _ = initial_state.set_voice_state("Listening");
-        initial_state.status_message =
-            "Listening — speak or type a command (e.g. open YouTube).".to_string();
+#[tauri::command]
+async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let line = state
+        .pending_action
+        .lock()
+        .map_err(|_| "pending_action lock poisoned".to_string())?
+        .take();
+    let Some(line) = line else {
+        return Ok(());
+    };
+    let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
+    let injector = WinInputInjector::new(Arc::clone(&state.safety_state));
+    injector.execute(&cmd).await
+}
+
+#[tauri::command]
+fn reject_pending_action(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut guard) = state.pending_action.lock() {
+        *guard = None;
     }
+    Ok(())
+}
 
-    let app = gpui_platform::application();
-    app.run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(740.0), px(520.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_background: WindowBackgroundAppearance::Blurred,
-            titlebar: Some(TitlebarOptions {
-                title: Some("ZeroDrag".into()),
-                appears_transparent: false,
-                ..Default::default()
-            }),
-            focus: true,
-            ..Default::default()
+#[tauri::command]
+async fn save_provider_key(
+    provider: String,
+    key: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let kind = parse_provider_kind(&provider)?;
+    let trimmed = key.trim().to_string();
+    if trimmed.is_empty() {
+        return Err("API key cannot be empty".into());
+    }
+    if kind == ProviderKind::Gemini {
+        let client = GeminiClient::new(&trimmed, DEFAULT_GEMINI_MODEL).map_err(|e| e.to_string())?;
+        client.verify_key().await.map_err(|e| e.to_string())?;
+    }
+    vault::write_secret(provider_vault_id(&kind), "default", &trimmed)
+        .map_err(|e| format!("DPAPI vault save failed: {e}"))?;
+
+    let mut cfg = state.planner_config.write().await;
+    if cfg.provider == kind {
+        cfg.api_key = Some(trimmed);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn select_provider_model(
+    provider: String,
+    model: String,
+    base_url: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let kind = parse_provider_kind(&provider)?;
+    let key = vault::read_secret(provider_vault_id(&kind), "default").ok();
+    let mut cfg = state.planner_config.write().await;
+    cfg.provider = kind;
+    cfg.model = model;
+    cfg.base_url = base_url;
+    cfg.api_key = key;
+    Ok(())
+}
+
+#[tauri::command]
+fn list_windows() -> Vec<WindowInfo> {
+    enumerate_visible_windows()
+}
+
+#[tauri::command]
+fn focus_window(query: String) -> Result<WindowInfo, String> {
+    focus_window_by_query(&query)
+}
+
+#[tauri::command]
+async fn snapshot_uia() -> Result<Vec<UiElement>, String> {
+    let provider = WinUiaProvider::new()?;
+    provider.snapshot_foreground().await
+}
+
+#[tauri::command]
+fn clear_logs() -> Result<(), String> {
+    let path = log_file_path();
+    if path.exists() {
+        let _ = std::fs::write(path, "");
+    }
+    Ok(())
+}
+
+fn main() {
+    zerodrag_win::init_dpi_awareness();
+
+    match parse_args(std::env::args()) {
+        RunMode::HeadlessDemo { goal } => run_headless_demo(goal),
+        RunMode::Gui => run_gui(),
+    }
+}
+
+fn run_headless_demo(goal: String) {
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("Failed to initialize Tokio runtime");
+        return;
+    };
+
+    rt.block_on(async move {
+        let api_key = match vault::read_secret("gemini", "default") {
+            Ok(key) if !key.trim().is_empty() => key,
+            _ => {
+                eprintln!("No Gemini API key found in DPAPI vault.");
+                return;
+            }
         };
 
-        cx.open_window(options, move |window, cx| {
-            apply_mica_if_available(window, initial_state.theme_mode);
-            let state = initial_state;
-            let goal_tx_submit = goal_tx.clone();
-            let mode_for_submit = Arc::clone(&active_mode);
-            let model_for_change = Arc::clone(&active_model);
-            let voice_toggle_flag = Arc::clone(&voice_enabled);
+        let safety_state = SafetyHookState::new();
+        #[cfg(windows)]
+        let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
+        let planner_config = Arc::new(RwLock::new(PlannerConfig {
+            provider: ProviderKind::Gemini,
+            model: DEFAULT_GEMINI_MODEL.to_string(),
+            api_key: Some(api_key),
+            base_url: None,
+        }));
+        let (tx, mut rx) = mpsc::channel::<AgentEvent>(16);
 
-            let view = cx.new(|_| {
-                ZeroDragDashboard::new(state)
-                    .with_verify_gemini(Arc::new(verify_and_save_gemini))
-                    .with_model_change(Arc::new(move |model| {
-                        if let Ok(mut guard) = model_for_change.lock() {
-                            *guard = model.to_string();
-                        }
-                    }))
-                    .with_submit_goal(Arc::new(move |goal, mode| {
-                        if let Ok(mut guard) = mode_for_submit.lock() {
-                            *guard = mode.to_string();
-                        }
-                        let _ = goal_tx_submit.send((goal.to_string(), mode.to_string()));
-                    }))
-                    .with_toggle_voice(Arc::new(move |listening| {
-                        voice_toggle_flag.store(listening, Ordering::SeqCst);
-                    }))
-            });
+        let mut agent = match build_live_agent(AgentMode::DryRun, planner_config, safety_state, tx)
+        {
+            Ok(a) => a,
+            Err(err) => {
+                eprintln!("Failed to build agent: {err}");
+                return;
+            }
+        };
 
-            let weak_view = view.downgrade();
-            cx.spawn(async move |cx| {
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(50))
-                        .await;
-                    let mut updates = Vec::new();
-                    while let Ok(ev) = ui_rx.try_recv() {
-                        updates.push(ev);
-                    }
-                    if !updates.is_empty() {
-                        let res = weak_view.update(cx, |dash, cx| {
-                            for ev in updates {
-                                dash.state.apply_ui_update(ev);
-                            }
-                            cx.notify();
-                        });
-                        if res.is_err() {
-                            break;
-                        }
-                    }
-                }
-            })
-            .detach();
-
-            view
-        })
-        .detach_and_log_err(cx);
+        if let Err(err) = agent.run_step(&goal).await {
+            eprintln!("Agent step error: {err}");
+        }
+        while let Ok(ev) = rx.try_recv() {
+            println!("{ev:?}");
+        }
     });
 }
 
-fn verify_and_save_gemini(candidate: &str) -> Result<String, String> {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() {
-        return Err("Clipboard does not contain a Gemini API key".to_string());
-    }
-    let client = zerodrag_llm::gemini::GeminiClient::new(
-        trimmed,
-        zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL,
-    )
-    .map_err(|e| e.to_string())?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
-    let models = rt
-        .block_on(client.verify_key())
-        .map_err(|e| e.to_string())?;
-    vault::write_secret("gemini", "default", trimmed).map_err(|e| e.to_string())?;
-    Ok(format!(
-        "Verified & saved to DPAPI vault ({} models available)",
-        models.len()
-    ))
-}
-
-fn apply_mica_if_available(window: &mut Window, theme_mode: ThemeMode) {
+fn run_gui() {
+    let safety_state = SafetyHookState::new();
     #[cfg(windows)]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::Foundation::HWND;
-        use zerodrag_ui::{ThemeTokens, apply_glass_window_style};
+    let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
+    let voice_enabled = Arc::new(AtomicBool::new(true));
+    let active_mode = Arc::new(Mutex::new("Guide".to_string()));
+    let initial_key = vault::read_secret("gemini", "default").ok();
+    let planner_config = Arc::new(RwLock::new(PlannerConfig {
+        provider: ProviderKind::Gemini,
+        model: DEFAULT_GEMINI_MODEL.to_string(),
+        api_key: initial_key,
+        base_url: None,
+    }));
 
-        if let Ok(handle) = window.window_handle()
-            && let RawWindowHandle::Win32(win32) = handle.as_raw()
-        {
-            let hwnd = HWND(win32.hwnd.get() as *mut core::ffi::c_void);
-            let tokens = ThemeTokens::for_mode(theme_mode);
-            if let Err(err) = apply_glass_window_style(hwnd, &tokens) {
-                tracing::warn!("Failed to apply Windows 11 Mica backdrop: {err}");
+    let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
+    let (goal_tx, audio_capture) = spawn_runtime_workers(
+        Arc::clone(&safety_state),
+        Arc::clone(&voice_enabled),
+        Arc::clone(&active_mode),
+        Arc::clone(&planner_config),
+        ui_tx,
+    );
+
+    let pending_action = Arc::new(Mutex::new(None::<String>));
+    let bridge_pending = Arc::clone(&pending_action);
+
+    let app_state = AppState {
+        safety_state,
+        voice_enabled,
+        active_mode,
+        planner_config,
+        goal_tx,
+        pending_action,
+        _audio_capture: audio_capture,
+    };
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap_state,
+            submit_goal,
+            set_mode,
+            toggle_voice,
+            approve_pending_action,
+            reject_pending_action,
+            save_provider_key,
+            select_provider_model,
+            list_windows,
+            focus_window,
+            snapshot_uia,
+            clear_logs,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("zerodrag-ui-bridge".into())
+                .spawn(move || {
+                    while let Ok(ev) = ui_rx.recv() {
+                        if let UiEvent::Confirm { ref line, .. } = ev
+                            && let Ok(mut guard) = bridge_pending.lock()
+                        {
+                            *guard = Some(line.clone());
+                        }
+                        let _ = handle.emit("zerodrag://event", &ev);
+                    }
+                })
+                .expect("failed to spawn ui bridge");
+
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
             }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (window, theme_mode);
-    }
-}
-
-struct DemoScreenSource;
-
-#[async_trait::async_trait]
-impl ScreenSource for DemoScreenSource {
-    async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
-        Ok(None)
-    }
-}
-
-struct DemoUiaProvider;
-
-#[async_trait::async_trait]
-impl UiaProvider for DemoUiaProvider {
-    async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
-        Ok(Vec::new())
-    }
-}
-
-struct DemoPlanner;
-
-#[async_trait::async_trait]
-impl PlannerBackend for DemoPlanner {
-    async fn plan_next_line(
-        &self,
-        _goal: &str,
-        _frame: Option<&CapturedFrame>,
-        _ui_summary: &str,
-    ) -> Result<String, String> {
-        Ok("click 100 100".to_string())
-    }
-}
-
-struct DemoInputInjector;
-
-#[async_trait::async_trait]
-impl InputInjector for DemoInputInjector {
-    async fn execute(&self, _cmd: &ActionCommand) -> Result<(), String> {
-        Err("DemoInputInjector must not execute in DryRun mode".to_string())
-    }
-
-    async fn release_all_modifiers(&self) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_cli_args_defaults_to_gui() {
-        assert_eq!(parse_cli_args(["zerodrag"]), RunMode::Gui);
-        assert_eq!(parse_cli_args(["zerodrag", "--unknown"]), RunMode::Gui);
-    }
-
-    #[test]
-    fn parse_cli_args_recognizes_demo_and_headless() {
-        assert_eq!(
-            parse_cli_args(["zerodrag", "--demo"]),
-            RunMode::HeadlessDemo
-        );
-        assert_eq!(
-            parse_cli_args(["zerodrag", "--headless"]),
-            RunMode::HeadlessDemo
-        );
-        assert_eq!(
-            parse_cli_args(["zerodrag", "--verbose", "--demo"]),
-            RunMode::HeadlessDemo
-        );
-    }
-
-    #[test]
-    fn build_initial_dashboard_state_reflects_key_and_esc_status() {
-        let missing_key = build_initial_dashboard_state(false, true);
-        assert!(!missing_key.gemini_key_configured);
-        assert!(missing_key.esc_armed);
-        assert_eq!(missing_key.active_mode, "Guide");
-
-        let configured = build_initial_dashboard_state(true, false);
-        assert!(configured.gemini_key_configured);
-        assert!(!configured.esc_armed);
-    }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running ZeroDrag Tauri application");
 }

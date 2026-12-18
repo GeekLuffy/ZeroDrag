@@ -10,16 +10,19 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait.workspace = true
+base64 = "0.22"
 futures-util = "0.3"
-gpui_platform = "0.3.0"
-raw-window-handle = "0.6"
+serde.workspace = true
 serde_json.workspace = true
+tauri = { version = "2", features = [] }
 tokio.workspace = true
 tracing.workspace = true
 zerodrag-core = { path = "../zerodrag-core" }
 zerodrag-llm = { path = "../zerodrag-llm" }
-zerodrag-ui = { path = "../zerodrag-ui" }
 zerodrag-win = { path = "../zerodrag-win" }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation"] }
