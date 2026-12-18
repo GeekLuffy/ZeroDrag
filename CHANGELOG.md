@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to ZeroDrag are documented in this file.
+
+## [1.0.0] - 2026-12-19
+
+### Core Architecture
+- Pure Rust 6-crate Windows 11 workspace (`zerodrag-app`, `zerodrag-core`, `zerodrag-llm`, `zerodrag-win`, `zerodrag-ui`, `zerodrag-test-fixture`) compiling to a single native executable (`zerodrag.exe`) with zero Python, WSL, or Docker dependencies.
+- Multi-stage `AgentLoop` with concurrent UIA snapshot + window enumeration (`tokio::join!`), step/foreground-process history (`<recent_steps>` capped to the last 12 entries), compact `+`/`-`/`~` UIA delta snapshots (`<foreground_elements_delta>`), and 2-step oscillation detection.
+- Customizable pure-JSON `UserConfig` loaded from `%APPDATA%\ZeroDrag\config.json` with safe defaults (`fast_path_enabled`, `vad_rms_threshold`, `barge_in_speech_ms`, `post_action_cooldown_ms`, `max_agent_steps`, `step_delay_ms`, `custom_aliases`).
+
+### Speed & Local Fast-Path
+- Deterministic 0-API local fast-path router (`zerodrag-core::fast_path`) handling app launches, URLs, YouTube searches, Calculator sequences, browser tabs, editing shortcuts, clipboard actions, and compound multi-action sequences (`then`, `, and then `, `, and `, `, `) with automatic seamless fallback to the cloud planner on runtime failure or ambiguity.
+- Pooled `GeminiClient` caching with TLS/HTTP reuse, `temperature: 0.0`, `max_output_tokens` caps, 15s timeout, transient-error retry, and automatic `create_interaction` fallback on empty output.
+- 1280px bilinear frame downscaling prior to WIC JPEG encoding to cut vision upload payload and visual token latency.
+- Post-launch auto-focus and immediate UI event draining before step delays.
+
+### Voice & Safety
+- `WASAPI` microphone capture with adaptive `NoiseGateVad`, tuned RMS threshold (`0.025`), sustained barge-in gating (`380ms`), post-action mic cooldown (`650ms`), stale VAD state resets on voice toggle/cooldown, barge-in command capture, and stale PCM frame draining after transcription.
+- Deterministic English voice transcription with wrapping quote/fence cleanup (`normalize_transcript`) and short 2-letter command preservation (`"go"`, `"ok"`, `"up"`, `"no"`).
+- Defense-in-depth safety: `WH_KEYBOARD_LL` double-`Esc` emergency kill switch, physical user-takeover pause, `IsPassword` black-box pixel redaction before JPEG encoding, Windows Credential Manager (DPAPI) encrypted secret storage, and 4-tier `SafetyGate` risk evaluation.
+
+### Windows Capabilities & Productivity
+- Native Windows action verbs: `CloseWindow`, `SetVolume`, `ToggleMute`, `MediaKey`, `WindowSnap`, and risk-gated `RunPowershellSafe`.
+- Cursorless background `IUIAutomationInvokePattern::Invoke()` execution for `InvokeElement` plus Tier 2 `PostMessageW` click helper (`pack_lparam`, `post_click_at_screen_point`).
+- Reliable foreground activation using exact/largest window matching and `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`.
+- 0-API routes for Google Workspace (`Gmail`, `Meet`, `Sheets`, `Docs`, `Slides`, `Drive`), Microsoft Office (`Excel`, `Word`, `PowerPoint`), and subject-aware Gmail compose (`"write email about <topic>"`).
+
+### MCP Server & Model Support
+- Stdio JSON-RPC 2.0 MCP server mode (`zerodrag.exe --mcp`) exposing 9 tools: `zerodrag_list_windows`, `zerodrag_snapshot_uia`, `zerodrag_fast_action`, `office_read_csv`, `gmail_list_threads`, `gmail_get_message`, `gmail_create_draft`, `sheets_read_range`, and `sheets_update_range`.
+- Draft-only Gmail REST helpers (header-injection guarded, never auto-sending) and Google Sheets read/update REST helpers backed by DPAPI-stored OAuth2 tokens.
+- Multi-provider router supporting Google Gemini (including `gemini-3.5-flash-lite`, `gemini-4-live`, and `gemini-live-duplex-1` presets plus full-duplex `GeminiLiveSession` WebSocket client), OpenAI, Anthropic, DeepSeek, Qwen, GLM, Kimi, OpenRouter, and local Ollama/LM Studio/vLLM/`llama.cpp` servers.
+
+### UI, Branding & Community
+- Compact centered startup window (`~55%` of monitor, `maximized: false`) with native Tauri minimize/maximize/restore/close controls and default `Drive` mode.
+- Sleek compact always-on-top mini HUD (`Ctrl+H`).
+- Upgraded Quick Actions (`Gmail`, `Meet`, `Sheets`, `Calculator`, `YouTube`, `Describe Screen`), highlighted latest execution step, thin scrollbars, and refined Dark/Light themes.
+- Minimalist geometric vector ZeroDrag logo (`assets/zerodrag-logo.svg`, `assets/zerodrag-mark.svg`, `ui/logo.svg`) with multi-size `icon.ico` (`16`–`256px`) and `build.rs` rerun directives.
+- Automated UI regression test suite (`crates/zerodrag-app/tests/ui_regression.rs`).
+- Community documentation: `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `.github/ISSUE_TEMPLATE/` forms.
