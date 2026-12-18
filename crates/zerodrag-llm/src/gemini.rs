@@ -296,6 +296,50 @@ impl GeminiClient {
         Ok(Box::pin(text_stream))
     }
 
+    pub fn models_endpoint_url(&self) -> String {
+        format!("{}/models", self.base_url)
+    }
+
+    pub fn build_models_request(&self) -> Result<reqwest::Request, ProviderError> {
+        let url = self.models_endpoint_url();
+        let mut headers = HeaderMap::new();
+        let key_val = HeaderValue::from_str(&self.api_key)
+            .map_err(|_| ProviderError::Transport("invalid API key header value".to_string()))?;
+        headers.insert(HeaderName::from_static(API_KEY_HEADER), key_val);
+
+        self.http
+            .get(&url)
+            .headers(headers)
+            .build()
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))
+    }
+
+    /// Zero-token dry-ping verifying the Gemini API key against `/models`.
+    pub async fn verify_key(&self) -> Result<Vec<String>, ProviderError> {
+        let request = self.build_models_request()?;
+        let api_key = self.api_key.clone();
+        let response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        if !status.is_success() {
+            return Err(ProviderError::Transport(format!(
+                "Gemini HTTP {status}: {}",
+                sanitize_error(&body, &api_key)
+            )));
+        }
+
+        parse_models_list_json(&body, &api_key)
+    }
+
     pub async fn complete_with_image(
         &self,
         prompt: &str,
@@ -970,4 +1014,48 @@ mod tests {
         let parsed = parse_gemini_sse_line(line, "k").unwrap();
         assert_eq!(parsed, Some("Hello world".to_string()));
     }
+
+    #[test]
+    fn builds_models_verify_request_with_header_only() {
+        let client = GeminiClient::new("AIzaSyVerifyTestKey1234567890", DEFAULT_GEMINI_MODEL)
+            .expect("client");
+        let req = client.build_models_request().expect("models request");
+        assert_eq!(
+            req.url().as_str(),
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+        assert_eq!(
+            req.headers().get("x-goog-api-key").unwrap(),
+            "AIzaSyVerifyTestKey1234567890"
+        );
+    }
+
+    #[test]
+    fn parses_models_list_json_names() {
+        let body =
+            r#"{"models":[{"name":"models/gemini-2.5-flash"},{"name":"models/gemini-2.5-pro"}]}"#;
+        let models = parse_models_list_json(body, "k").unwrap();
+        assert_eq!(models, vec!["gemini-2.5-flash", "gemini-2.5-pro"]);
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelsListResponse {
+    #[serde(default)]
+    models: Vec<ModelEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelEntry {
+    name: String,
+}
+
+pub fn parse_models_list_json(body: &str, api_key: &str) -> Result<Vec<String>, ProviderError> {
+    let parsed: ModelsListResponse = serde_json::from_str(body)
+        .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
+    Ok(parsed
+        .models
+        .into_iter()
+        .map(|m| m.name.trim_start_matches("models/").to_string())
+        .collect())
 }
