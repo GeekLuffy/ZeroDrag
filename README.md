@@ -13,7 +13,7 @@
 
 ZeroDrag is a lightweight, single-binary desktop agent for Windows 11. Speak naturally or type commands—ZeroDrag perceives your live screen and UI Automation tree, guides you with non-blocking overlays, or drives mouse and keyboard actions safely across Windows applications and browsers.
 
-[Why ZeroDrag](#why-zerodrag) · [Architecture](#architecture) · [Providers & BYOK](#supported-model-providers--byok-vault) · [Quick Start](#quick-start) · [Shortcuts](#keyboard-shortcuts)
+[Why ZeroDrag](#why-zerodrag) · [Architecture](#architecture) · [Providers & BYOK](#supported-model-providers--byok-vault) · [Quick Start](#quick-start) · [MCP Server](#mcp-server-mode---mcp) · [Shortcuts](#keyboard-shortcuts) · [Community](#community--contributing)
 
 </div>
 
@@ -116,6 +116,14 @@ API keys are stored exclusively in **Windows Credential Manager (DPAPI)** using 
 | **OpenRouter** | OpenAI-Compatible | Unified gateway for multi-model routing. |
 | **Local Models** | OpenAI-Compatible | Works with **Ollama**, **LM Studio**, **vLLM**, and **llama.cpp** custom base URLs. |
 
+### Recommended Gemini Models
+
+| Model | Role | Capabilities & Notes |
+| :--- | :--- | :--- |
+| **`gemini-3.5-flash-lite`** *(Default)* | REST Planner | Low-latency default model for screen/UIA planning over `streamGenerateContent?alt=sse`. |
+| **`gemini-4-live`** | Live Voice + Video | Flagship Multimodal Live (`BidiGenerateContent`) model for real-time audio and screen streaming. |
+| **`gemini-live-duplex-1`** | Full-Duplex Dialogue | Conversational full-duplex Live model for natural, interruptible voice interaction. |
+
 ---
 
 ## Quick Start
@@ -142,6 +150,37 @@ cargo test --workspace
 
 ---
 
+## MCP Server Mode (`--mcp`)
+
+Run ZeroDrag as a headless stdio [Model Context Protocol](https://modelcontextprotocol.io/) server using newline-delimited JSON-RPC 2.0 (`protocolVersion: "2024-11-05"`):
+
+```json
+{
+  "mcpServers": {
+    "zerodrag": {
+      "command": "C:\\path\\to\\zerodrag.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+### Exposed Tools (9)
+
+| Tool | Description | Required Args |
+| :--- | :--- | :--- |
+| `zerodrag_list_windows` | Enumerate visible top-level Windows HWNDs with titles, process names, and bounds. | *(none)* |
+| `zerodrag_snapshot_uia` | Capture sanitized UI Automation elements from the foreground window. | *(none)* |
+| `zerodrag_fast_action` | Execute a deterministic local command (e.g., `copy`, `scroll down`, `snap left`, `mute`) via fast-path and `SafetyGate` without LLM calls. | `command` |
+| `office_read_csv` | Read a local CSV file headlessly (returns headers, up to 200 rows, and `truncated` flag; optional `max_rows`). | `path` |
+| `gmail_list_threads` | List Gmail threads for the authenticated Google Workspace account (read-only; optional `max_results`, 1–100). | *(none)* |
+| `gmail_get_message` | Get metadata for a Gmail message by ID (read-only). | `message_id` |
+| `gmail_create_draft` | Create a Gmail draft (draft-only; never sends email automatically). | `to`, `subject`, `body` |
+| `sheets_read_range` | Read cell values from a Google Sheets A1 range. | `spreadsheet_id`, `range` |
+| `sheets_update_range` | Update cell values in a Google Sheets A1 range (`USER_ENTERED`). | `spreadsheet_id`, `range`, `values` |
+
+---
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
@@ -155,10 +194,10 @@ cargo test --workspace
 
 ---
 
-## Contributing & Security
+## Community & Contributing
 
-- Contributions are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
-- To report a security issue or review our threat model, see [SECURITY.md](SECURITY.md).
+- **Contributing:** Pull requests, bug reports, and feature proposals are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md) for Windows setup, verification checks, and the cleanroom originality policy.
+- **Security:** To report a vulnerability privately or review ZeroDrag's security boundaries, see [SECURITY.md](SECURITY.md).
 
 ## License
 

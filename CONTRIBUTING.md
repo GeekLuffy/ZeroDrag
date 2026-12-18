@@ -1,50 +1,63 @@
 # Contributing to ZeroDrag
 
-Thank you for your interest in contributing to ZeroDrag. Before opening a pull request, please review the cleanroom originality rules, local Windows setup, and verification requirements below.
+Thank you for your interest in contributing to ZeroDrag. We welcome focused bug fixes, safety improvements, provider adapters, and documentation updates.
 
-## Cleanroom Originality Policy
+## Prerequisites
 
-All code, architecture, comments, and documentation in this repository must be written from scratch using original logic:
+- **OS:** Windows 11 (x64)
+- **Toolchain:** Rust stable (Edition 2024) with the `x86_64-pc-windows-msvc` target
+- **Native Build Tools:** Visual Studio C++ Build Tools (Desktop development with C++)
 
-- **No copied code:** Never copy or adapt source code from external repositories.
-- **No external references:** Never include external repository names, links, or attributions in source files, comments, documentation, or commit messages.
-- **Original design:** Implement features and bug fixes independently based on ZeroDrag's architecture and Windows/Rust APIs.
+## Workspace Map (6 Crates)
 
-## Windows Development Setup
+| Crate | Responsibility |
+| :--- | :--- |
+| `crates/zerodrag-app` | Single-binary entrypoint, system tray, channel wiring, `CancellationToken`, and embedded system prompts. |
+| `crates/zerodrag-core` | OS-independent action DSL, 4-tier risk classifier, `SafetyGate`, core traits, and the main agent loop. |
+| `crates/zerodrag-llm` | Multi-provider LLM and realtime WebSocket adapters (`ModelProvider`), model presets, and credential-stripping error sanitizers. |
+| `crates/zerodrag-win` | DXGI/WGC capture, `IsPassword` redactor, Direct2D/DirectComposition HUD, `IUIAutomation` (STA), paced `SendInput`, low-level hooks, WASAPI audio, and Windows DPAPI vault. |
+| `crates/zerodrag-ui` | Native UI workspace and compact persistent HUD. |
+| `crates/zerodrag-test-fixture` | Deterministic Win32 test application used for UI Automation, `SendInput`, and password-redaction verification. |
 
-ZeroDrag targets Windows and uses native Win32/WinRT APIs (`edition = "2024"`).
+Keep changes minimal and scoped to the relevant crate. OS-independent logic belongs in `zerodrag-core` whenever possible so it can be tested cleanly without Win32 side effects.
 
-1. **Install Rust (`rustup`)**:
-   - Install `rustup` for Windows (`x86_64-pc-windows-msvc`) and ensure the stable toolchain is active:
-     ```powershell
-     rustup default stable
-     rustup component add rustfmt clippy
-     ```
-2. **Install MSVC Build Tools**:
-   - Install **Visual Studio Build Tools** (or Visual Studio) with the **Desktop development with C++** workload (MSVC v143+ compiler and linker).
-3. **Install Windows 11 SDK**:
-   - Ensure the **Windows 11 SDK** (10.0.22621.0 or newer) is installed via the Visual Studio Installer.
+## Local Build, Lint & Test
 
-## Building & Testing
-
-Run the full CI check suite locally before submitting changes:
+Run all commands from the repository root in PowerShell:
 
 ```powershell
-# Verify formatting
+# Format check
 cargo fmt --all -- --check
 
-# Run Clippy with warnings treated as errors
+# Lint (warnings are errors)
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Run all workspace unit and integration tests
+# Run all unit and integration tests
 cargo test --workspace
+
+# Build release binary
+cargo build --release -p zerodrag-app
 ```
+
+## Commit Convention
+
+Use concise [Conventional Commits](https://www.conventionalcommits.org/) subjects:
+
+- `feat(<scope>): ...` — new functionality or provider support
+- `fix(<scope>): ...` — bug fixes
+- `refactor(<scope>): ...` — structural improvements with no behavior change
+- `test(<scope>): ...` — adding or tightening tests
+- `docs(<scope>): ...` — documentation and contributor guides
+- `chore(<scope>): ...` — tooling, build, or maintenance updates
+
+Examples: `feat(llm): add live model presets`, `fix(win): release modifiers on double-Esc abort`.
 
 ## Pull Request Checklist
 
-- [ ] All code, comments, and docs are 100% original and follow the Cleanroom Originality Policy.
-- [ ] `cargo fmt --all -- --check` passes with no formatting diffs.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes with zero warnings.
-- [ ] `cargo test --workspace` passes across all workspace crates.
-- [ ] Changes respect ZeroDrag's safety boundaries (DPAPI secret handling, `IsPassword` redaction, double-`Esc` kill switch, and UIPI/UAC boundaries).
-- [ ] Commit messages and PR descriptions clearly explain the problem, approach, and verification performed.
+- [ ] Changes are focused, minimal, and free of unrelated edits.
+- [ ] `cargo fmt --all -- --check` passes.
+- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes.
+- [ ] `cargo test --workspace` passes (new behavior includes targeted tests).
+- [ ] No API keys, tokens, credentials, or personal data appear in code, logs, or fixtures.
+- [ ] Any change affecting input injection, capture, or permissions preserves `SafetyGate` and redaction invariants.
+- [ ] All documentation and code follow the project's cleanroom policy (MIT-licensed, original work).

@@ -1,46 +1,50 @@
 # Security Policy
 
-## Supported Versions
+ZeroDrag is a Windows-native desktop agent that perceives your screen and can inject mouse and keyboard input. Security and user control are enforced deterministically in client-side Rust code rather than delegated solely to model prompts.
 
-The following versions of ZeroDrag are currently supported with security updates:
+## Security Model Summary
 
-| Version | Supported          |
-| ------- | ------------------ |
-| `0.1.x` | :white_check_mark: |
-| `< 0.1` | :x:                |
+### 1. DPAPI Secret Vault & Key Handling
+- API keys are stored exclusively in **Windows Credential Manager (DPAPI)** using `secrecy` and `zeroize`.
+- Secrets are never written in plaintext to disk, never returned to the UI after saving, and never included in URL query parameters (header-only auth such as `x-goog-api-key`, `x-api-key`, or `Authorization: Bearer`).
+- Transport and HTTP errors pass through per-provider sanitizers that redact raw keys, auth headers, and query fragments before surfacing or logging.
+
+### 2. Double-`Esc` Kill Switch & User Takeover
+- A dedicated low-level keyboard hook thread (`WH_KEYBOARD_LL`) listens for two `Esc` presses within 400 ms and immediately triggers cancellation and releases any held modifier keys.
+- Physical user input (`WH_MOUSE_LL` / `WH_KEYBOARD_LL`) pauses Drive mode so the user always retains priority over the desktop.
+- Drive mode also respects idle revert timeouts and pauses cleanly on Secure Desktop / UAC boundaries (`DXGI_ERROR_ACCESS_LOST`).
+
+### 3. `IsPassword` Screen & Value Redaction
+- Regions identified by `UIA_IsPasswordPropertyId` or `ES_PASSWORD` are black-boxed (`#000000`) in the staging frame buffer **before** JPEG encoding.
+- Password element values exposed through UI Automation are replaced with `"[REDACTED]"` before entering prompts or logs.
+
+### 4. 4-Tier `SafetyGate`
+Every planned action is evaluated by the deterministic `SafetyGate` in `zerodrag-core` before any OS input is injected:
+
+| Tier | Description | Drive Mode Behavior |
+| :--- | :--- | :--- |
+| **Tier 0** (`Tier0ReadOnly`) | Read-only inspection, clipboard read, wait, ask user, done | Allowed |
+| **Tier 1** (`Tier1Low`) | Reversible UI clicks/typing, window focus/close, safe apps, media controls, HTTP(S) URLs | Allowed |
+| **Tier 2** (`Tier2High`) | State-changing actions (terminal focus, shell/installer invocations, closing windows via `Alt+F4`, unlisted app launches, safe PowerShell scripts) | Explicit confirmation required |
+| **Tier 3** (`Tier3Critical`) | Irreversible or high-impact actions (`Shift+Delete`, destructive shell commands, privileged executables, non-HTTP URL schemes, networked/destructive PowerShell) | Explicit confirmation required |
+
+Operating modes add a further boundary:
+- **Guide** *(default at launch)*: blocks all OS input injection; overlays only.
+- **Dry-Run**: previews every step and requires confirmation for all tiers.
+- **Drive**: allows Tier 0/1 automatically and gates Tier 2/3 behind explicit user confirmation.
+
+### 5. Draft-Only Gmail REST Tools
+- Email integrations using Gmail REST tools are restricted to **draft-only** operations; sending emails directly is not enabled without explicit user action outside the agent.
 
 ## Reporting a Vulnerability
 
-**Please do not report security vulnerabilities through public GitHub issues, discussions, or pull requests.**
+If you discover a security vulnerability—such as a `SafetyGate` bypass, redaction leak, credential exposure, or kill-switch failure—**please do not open a public issue**.
 
-If you discover a security issue in ZeroDrag, please report it privately:
+Instead, report it privately through the repository's **Security Advisories** feature (or contact the maintainers directly via the project's private security channel) and include:
 
-1. Use GitHub's **Private Vulnerability Reporting** ("Report a vulnerability" under the repository's **Security** tab) to submit an advisory directly to the maintainers.
-2. Include as much detail as possible to help us reproduce and assess the issue:
-   - Affected ZeroDrag version and Windows version/build.
-   - Component or crate involved (e.g., `zerodrag-win`, `zerodrag-llm`, `zerodrag-core`, `zerodrag-ui`).
-   - Step-by-step reproduction instructions or a minimal proof of concept.
-   - Potential impact and any suggested remediation.
+1. A clear description of the issue and potential impact.
+2. Steps to reproduce (minimal repro or unit test if possible).
+3. Affected crate(s), OS version, and ZeroDrag version/commit.
+4. Any suggested mitigation or patch.
 
-We will acknowledge receipt of your report, investigate and validate the issue, and coordinate a fix and disclosure timeline with you.
-
-## Security Boundaries & Design Guarantees
-
-ZeroDrag operates with screen capture, audio capture, and input synthesis capabilities on Windows. Its architecture enforces the following security boundaries:
-
-### 1. DPAPI Key Storage
-- API keys and credentials (BYOK) are stored using **Windows Credential Manager / Data Protection API (DPAPI)** scoped to the current Windows user account.
-- Secrets are never written in plaintext to configuration files, logs, or telemetry.
-
-### 2. `IsPassword` Pixel & UIA Redaction
-- Before captured frames or UI Automation (UIA) trees are sent to any model provider, elements flagged with `IsPassword` (and sensitive credential fields) are masked with black-box pixel redaction and have their values suppressed in UIA snapshots.
-- Redaction runs locally on-device prior to network transmission.
-
-### 3. Double-`Esc` Emergency Kill Switch
-- A dedicated-thread low-level keyboard hook (`WH_KEYBOARD_LL`) monitors for a rapid double-`Esc` press independently of the main UI and agent loops.
-- Triggering the kill switch immediately halts active `SendInput` automation and transitions the agent out of Drive mode.
-
-### 4. UIPI & Elevation Boundaries
-- ZeroDrag is designed to run at standard user privilege and respects **User Interface Privilege Isolation (UIPI)**.
-- Standard-privilege ZeroDrag processes cannot—and must not attempt to—inject input into elevated (Administrator) windows or interact with the **UAC Secure Desktop**.
-- Entering the UAC Secure Desktop automatically pauses screen capture and automation.
+We aim to acknowledge reports within 48 hours and coordinate a fix before public disclosure.
