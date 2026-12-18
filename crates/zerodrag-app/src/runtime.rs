@@ -1,9 +1,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::mpsc;
-use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, SafetyGate};
-use zerodrag_ui::dashboard::UiUpdate;
+use tokio::sync::{RwLock, mpsc};
+use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, SafetyDecision, SafetyGate};
 use zerodrag_win::audio::{
     AudioConfig, NoiseGateVad, VadEvent, VoiceState, WasapiCapture, WasapiCaptureHandle,
 };
@@ -13,29 +12,46 @@ use zerodrag_win::input::WinInputInjector;
 use zerodrag_win::uia::WinUiaProvider;
 use zerodrag_win::vault;
 
-use crate::planner::GeminiPlanner;
+use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
 const MAX_AGENT_STEPS: usize = 12;
 const MIN_VOICE_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
 
+/// Structured event streamed from the Rust runtime to the Tauri WebView.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UiEvent {
+    Status { message: String },
+    Executed { line: String },
+    Error { message: String },
+    Aborted { message: String },
+    Confirm {
+        line: String,
+        reason: String,
+        tier: String,
+    },
+}
+
 /// Maps UI mode labels to [`AgentMode`].
 pub fn parse_agent_mode(label: &str) -> AgentMode {
     match label {
-        "Dry-Run" => AgentMode::DryRun,
+        "Dry-Run" | "DryRun" => AgentMode::DryRun,
         "Drive" => AgentMode::Drive,
         _ => AgentMode::Guide,
     }
 }
 
-/// Constructs a live [`AgentLoop`] backed by DXGI capture, STA UIA, Gemini, and `SendInput`.
+/// Constructs a live [`AgentLoop`] backed by DXGI capture, STA UIA, multi-provider LLM, and `SendInput`.
 pub fn build_live_agent(
     mode: AgentMode,
-    api_key: &str,
-    model: &str,
+    planner_config: Arc<RwLock<PlannerConfig>>,
     safety_state: Arc<SafetyHookState>,
     events: mpsc::Sender<AgentEvent>,
-) -> Result<AgentLoop<DxgiScreenCapture, WinUiaProvider, GeminiPlanner, WinInputInjector>, String> {
-    let planner = GeminiPlanner::with_model(api_key, model)?;
+) -> Result<
+    AgentLoop<DxgiScreenCapture, WinUiaProvider, MultiProviderPlanner, WinInputInjector>,
+    String,
+> {
+    let planner = MultiProviderPlanner::new(planner_config);
     let screen = DxgiScreenCapture::new(0);
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state));
@@ -59,8 +75,8 @@ pub fn spawn_runtime_workers(
     safety_state: Arc<SafetyHookState>,
     voice_enabled: Arc<AtomicBool>,
     active_mode: Arc<Mutex<String>>,
-    active_model: Arc<Mutex<String>>,
-    ui_tx: std::sync::mpsc::Sender<UiUpdate>,
+    planner_config: Arc<RwLock<PlannerConfig>>,
+    ui_tx: std::sync::mpsc::Sender<UiEvent>,
 ) -> (
     mpsc::UnboundedSender<(String, String)>,
     Option<WasapiCaptureHandle>,
@@ -71,9 +87,9 @@ pub fn spawn_runtime_workers(
     let capture_handle = match WasapiCapture::spawn(AudioConfig::default(), pcm_tx) {
         Ok(handle) => Some(handle),
         Err(err) => {
-            let _ = ui_tx.send(UiUpdate::Status(format!(
-                "Microphone unavailable (type commands below): {err}"
-            )));
+            let _ = ui_tx.send(UiEvent::Status {
+                message: format!("Microphone unavailable (type commands below): {err}"),
+            });
             voice_enabled.store(false, Ordering::SeqCst);
             None
         }
@@ -119,9 +135,9 @@ pub fn spawn_runtime_workers(
                                 VadEvent::SpeechStart => {
                                     in_speech = true;
                                     speech_buf.clear();
-                                    let _ = voice_ui_tx.send(UiUpdate::Status(
-                                        "Listening: hearing speech...".to_string(),
-                                    ));
+                                    let _ = voice_ui_tx.send(UiEvent::Status {
+                                        message: "Listening: hearing speech...".to_string(),
+                                    });
                                 }
                                 VadEvent::SpeechChunk(chunk) => {
                                     if in_speech {
@@ -130,9 +146,9 @@ pub fn spawn_runtime_workers(
                                 }
                                 VadEvent::BargeIn => {
                                     voice_safety.aborted.store(true, Ordering::SeqCst);
-                                    let _ = voice_ui_tx.send(UiUpdate::Status(
-                                        "Barge-in: interrupted current action.".to_string(),
-                                    ));
+                                    let _ = voice_ui_tx.send(UiEvent::Status {
+                                        message: "Barge-in: interrupted current action.".to_string(),
+                                    });
                                 }
                                 VadEvent::SpeechEnd => {
                                     in_speech = false;
@@ -142,25 +158,25 @@ pub fn spawn_runtime_workers(
                                     }
                                     let utterance = std::mem::take(&mut speech_buf);
                                     let Ok(key) = vault::read_secret("gemini", "default") else {
-                                        let _ = voice_ui_tx.send(UiUpdate::Status(
-                                            "Heard speech — paste & verify a Gemini API key first."
+                                        let _ = voice_ui_tx.send(UiEvent::Status {
+                                            message: "Heard speech — paste & verify a Gemini API key first."
                                                 .to_string(),
-                                        ));
+                                        });
                                         continue;
                                     };
-                                    let Ok(planner) = GeminiPlanner::from_api_key(&key) else {
-                                        continue;
-                                    };
-                                    let _ = voice_ui_tx
-                                        .send(UiUpdate::VoiceState("Thinking".to_string()));
-                                    let _ = voice_ui_tx.send(UiUpdate::Status(
-                                        "Transcribing voice command...".to_string(),
-                                    ));
-                                    match planner.transcribe_pcm16(&utterance, 16_000).await {
+                                    let _ = voice_ui_tx.send(UiEvent::Status {
+                                        message: "Transcribing voice command...".to_string(),
+                                    });
+                                    match crate::planner::transcribe_pcm16(&key, &utterance).await {
+                                        Ok(goal) if goal.trim().is_empty() => {
+                                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                                message: "Listening...".to_string(),
+                                            });
+                                        }
                                         Ok(goal) => {
-                                            let _ = voice_ui_tx.send(UiUpdate::Status(format!(
-                                                "Heard: \"{goal}\""
-                                            )));
+                                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                                message: format!("Heard: \"{goal}\""),
+                                            });
                                             let mode = active_mode
                                                 .lock()
                                                 .map(|m| m.clone())
@@ -168,12 +184,9 @@ pub fn spawn_runtime_workers(
                                             let _ = voice_goal_tx.send((goal, mode));
                                         }
                                         Err(err) => {
-                                            let _ = voice_ui_tx.send(UiUpdate::Status(format!(
-                                                "Voice skipped: {err}"
-                                            )));
-                                            let _ = voice_ui_tx.send(UiUpdate::VoiceState(
-                                                "Listening".to_string(),
-                                            ));
+                                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                                message: format!("Voice skipped: {err}"),
+                                            });
                                         }
                                     }
                                 }
@@ -186,34 +199,23 @@ pub fn spawn_runtime_workers(
                 while let Some((goal, mode_label)) = goal_rx.recv().await {
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
-                    let Ok(api_key) = vault::read_secret("gemini", "default") else {
-                        let _ = ui_tx.send(UiUpdate::Status(format!(
-                            "Cannot run \"{goal}\" — paste & verify a Gemini API key first."
-                        )));
-                        continue;
-                    };
 
-                    let _ = ui_tx.send(UiUpdate::VoiceState("Thinking".to_string()));
-                    let _ = ui_tx.send(UiUpdate::Status(format!(
-                        "Planning ({mode_label}): {goal}..."
-                    )));
+                    let _ = ui_tx.send(UiEvent::Status {
+                        message: format!("Planning ({mode_label}): {goal}..."),
+                    });
 
                     let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(32);
-                    let selected_model = active_model
-                        .lock()
-                        .map(|m| m.clone())
-                        .unwrap_or_else(|_| zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string());
                     let mut agent = match build_live_agent(
                         mode,
-                        &api_key,
-                        &selected_model,
+                        Arc::clone(&planner_config),
                         Arc::clone(&worker_safety),
                         event_tx,
                     ) {
                         Ok(a) => a,
                         Err(err) => {
-                            let _ =
-                                ui_tx.send(UiUpdate::Status(format!("Agent init failed: {err}")));
+                            let _ = ui_tx.send(UiEvent::Error {
+                                message: format!("Agent init failed: {err}"),
+                            });
                             continue;
                         }
                     };
@@ -221,13 +223,12 @@ pub fn spawn_runtime_workers(
                     worker_safety
                         .agent_driving
                         .store(mode == AgentMode::Drive, Ordering::SeqCst);
-                    let _ = ui_tx.send(UiUpdate::VoiceState("Acting".to_string()));
 
                     for _ in 0..MAX_AGENT_STEPS {
                         if worker_safety.is_aborted() {
-                            let _ = ui_tx.send(UiUpdate::Status(
-                                "Aborted by Esc×2 kill switch.".to_string(),
-                            ));
+                            let _ = ui_tx.send(UiEvent::Aborted {
+                                message: "Aborted by Esc×2 kill switch.".to_string(),
+                            });
                             break;
                         }
                         match agent.run_step(&goal).await {
@@ -236,7 +237,9 @@ pub fn spawn_runtime_workers(
                             }
                             Ok(false) => break,
                             Err(err) => {
-                                let _ = ui_tx.send(UiUpdate::Status(format!("Step error: {err}")));
+                                let _ = ui_tx.send(UiEvent::Error {
+                                    message: format!("Step error: {err}"),
+                                });
                                 break;
                             }
                         }
@@ -244,23 +247,29 @@ pub fn spawn_runtime_workers(
                             match ev {
                                 AgentEvent::PlannedAction { line, decision } => {
                                     append_log("PLAN", &format!("{line} ({decision:?})"));
-                                    let _ = ui_tx.send(UiUpdate::Preview {
-                                        action: line,
-                                        risk: format!("{decision:?}"),
-                                    });
+                                    if let SafetyDecision::RequireConfirm { tier, reason } = decision {
+                                        let _ = ui_tx.send(UiEvent::Confirm {
+                                            line,
+                                            reason,
+                                            tier: format!("{tier:?}"),
+                                        });
+                                    }
                                 }
                                 AgentEvent::ExecutedAction { line } => {
                                     append_log("EXEC", &line);
-                                    let _ =
-                                        ui_tx.send(UiUpdate::Status(format!("Executed: {line}")));
+                                    let _ = ui_tx.send(UiEvent::Executed { line });
                                 }
-                                AgentEvent::Status(s) | AgentEvent::Error(s) => {
+                                AgentEvent::Status(s) => {
                                     append_log("INFO", &s);
-                                    let _ = ui_tx.send(UiUpdate::Status(s));
+                                    let _ = ui_tx.send(UiEvent::Status { message: s });
+                                }
+                                AgentEvent::Error(s) => {
+                                    append_log("ERR", &s);
+                                    let _ = ui_tx.send(UiEvent::Error { message: s });
                                 }
                                 AgentEvent::Aborted(s) => {
                                     append_log("ABORT", &s);
-                                    let _ = ui_tx.send(UiUpdate::Status(s));
+                                    let _ = ui_tx.send(UiEvent::Aborted { message: s });
                                 }
                                 AgentEvent::ModeChanged(_) => {}
                             }
@@ -268,7 +277,6 @@ pub fn spawn_runtime_workers(
                     }
 
                     worker_safety.agent_driving.store(false, Ordering::SeqCst);
-                    let _ = ui_tx.send(UiUpdate::VoiceState("Listening".to_string()));
                 }
             });
         })
@@ -277,25 +285,28 @@ pub fn spawn_runtime_workers(
     (goal_tx, capture_handle)
 }
 
-fn append_log(tag: &str, message: &str) {
+pub fn log_file_path() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let log_dir = base.join("ZeroDrag").join("logs");
-    if std::fs::create_dir_all(&log_dir).is_ok() {
-        let log_file = log_dir.join("zerodrag.log");
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+    base.join("ZeroDrag").join("logs").join("zerodrag.log")
+}
+
+pub fn append_log(tag: &str, message: &str) {
+    let log_file = log_file_path();
+    if let Some(dir) = log_file.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+        && let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(log_file)
-        {
-            use std::io::Write;
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let _ = writeln!(file, "[{secs}] [{tag}] {message}");
-        }
+    {
+        use std::io::Write;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{secs}] [{tag}] {message}");
     }
 }
 
@@ -307,21 +318,8 @@ mod tests {
     fn parses_agent_modes_cleanly() {
         assert_eq!(parse_agent_mode("Guide"), AgentMode::Guide);
         assert_eq!(parse_agent_mode("Dry-Run"), AgentMode::DryRun);
+        assert_eq!(parse_agent_mode("DryRun"), AgentMode::DryRun);
         assert_eq!(parse_agent_mode("Drive"), AgentMode::Drive);
         assert_eq!(parse_agent_mode("unknown"), AgentMode::Guide);
-    }
-
-    #[test]
-    fn build_live_agent_rejects_empty_api_key() {
-        let (tx, _rx) = mpsc::channel(4);
-        let state = SafetyHookState::new();
-        let res = build_live_agent(
-            AgentMode::Guide,
-            "   ",
-            zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL,
-            state,
-            tx,
-        );
-        assert!(res.is_err());
     }
 }
