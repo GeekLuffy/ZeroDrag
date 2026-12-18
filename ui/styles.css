@@ -93,6 +93,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .brand-mark {
@@ -625,13 +626,37 @@ input:focus {
   font-weight: 600;
 }
 
+@media (max-width: 980px) {
+  .titlebar {
+    padding: 0 6px 0 10px;
+  }
+  .titlebar-left, .titlebar-center {
+    gap: 6px;
+  }
+  .brand-name {
+    display: none;
+  }
+  .pill-model {
+    max-width: 150px;
+  }
+  .pill-status {
+    max-width: 130px;
+  }
+  .seg-btn {
+    padding: 4px 8px;
+  }
+  .command-grid {
+    grid-template-columns: 1.35fr 1fr;
+  }
+}
+
 @media (max-width: 640px) {
   .command-grid, .byok-grid, .windows-grid {
     grid-template-columns: 1fr;
   }
 }
 
-@media (max-height: 600px) {
+@media (max-height: 640px) {
   .workspace-stage {
     padding: 10px 12px 68px 12px;
   }
@@ -693,6 +718,42 @@ input:focus {
   background: rgba(37, 99, 235, 0.12);
   border-color: #2563eb;
   color: #1d4ed8;
+}
+
+[data-theme="light"] .stream-item.action {
+  border-color: rgba(5, 150, 105, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+  color: #065f46;
+}
+
+[data-theme="light"] .stream-item.error {
+  border-color: rgba(220, 38, 38, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+  color: #991b1b;
+}
+
+[data-theme="light"] .btn-danger {
+  background: rgba(220, 38, 38, 0.1);
+  border-color: rgba(220, 38, 38, 0.32);
+  color: #b91c1c;
+}
+
+[data-theme="light"] .btn-danger:hover {
+  background: rgba(220, 38, 38, 0.18);
+}
+
+[data-theme="light"] .badge-danger {
+  color: #b91c1c;
+  border-color: rgba(220, 38, 38, 0.32);
+}
+
+[data-theme="light"] .approval-title {
+  color: #b45309;
+}
+
+[data-theme="light"] .approval-cmd {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
 }
 
 /* Compact Persistent HUD Mode */
