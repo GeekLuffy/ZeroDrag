@@ -1129,7 +1129,7 @@ mod tests {
             system_instruction: Some("Return one DSL line.".to_string()),
             store: Some(false),
             generation_config: Some(InteractionGenerationConfig {
-                thinking_level: Some("MINIMAL".to_string()),
+                thinking_level: Some("minimal".to_string()),
                 max_output_tokens: Some(128),
             }),
         };
