@@ -71,6 +71,16 @@ where
         hash
     }
 
+    fn raw_step_line(entry: &str) -> &str {
+        let Some((num, rest)) = entry.split_once(". [") else {
+            return entry;
+        };
+        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+            return entry;
+        }
+        rest.split_once("] ").map(|(_, line)| line).unwrap_or(entry)
+    }
+
     pub async fn run_step(&mut self, goal: &str) -> Result<bool, String> {
         if self.abort_flag.load(Ordering::SeqCst) {
             let _ = self.injector.release_all_modifiers().await;
@@ -92,19 +102,31 @@ where
             return Ok(true);
         }
 
-        let elements = if let Some(ref f) = frame {
-            let fresh = self.uia.snapshot_foreground().await.unwrap_or_default();
+        let (elements, windows) = if let Some(ref f) = frame {
+            let (fresh_res, windows_res) =
+                tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
+            let fresh = fresh_res.unwrap_or_default();
             self.cached_elements = fresh.clone();
             self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
-            fresh
+            (fresh, windows_res.unwrap_or_default())
         } else if !self.cached_elements.is_empty() {
-            self.cached_elements.clone()
+            (
+                self.cached_elements.clone(),
+                self.uia.list_windows().await.unwrap_or_default(),
+            )
         } else {
-            let fresh = self.uia.snapshot_foreground().await.unwrap_or_default();
+            let (fresh_res, windows_res) =
+                tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
+            let fresh = fresh_res.unwrap_or_default();
             self.cached_elements = fresh.clone();
-            fresh
+            (fresh, windows_res.unwrap_or_default())
         };
-        let windows = self.uia.list_windows().await.unwrap_or_default();
+        let fg_proc = windows
+            .iter()
+            .find(|w| w.is_foreground)
+            .map(|w| w.process_name.as_str())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or("desktop");
 
         // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
         // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
@@ -160,10 +182,17 @@ where
 
         let mut sections = Vec::new();
         if !self.step_history.is_empty() {
-            sections.push(format!(
-                "<recent_steps>\n{}\n</recent_steps>",
+            const MAX_VISIBLE_STEPS: usize = 12;
+            let rendered_steps = if self.step_history.len() > MAX_VISIBLE_STEPS {
+                let omitted = self.step_history.len() - MAX_VISIBLE_STEPS;
+                format!(
+                    "(earlier steps 1..{omitted} omitted)\n{}",
+                    self.step_history[omitted..].join("\n")
+                )
+            } else {
                 self.step_history.join("\n")
-            ));
+            };
+            sections.push(format!("<recent_steps>\n{rendered_steps}\n</recent_steps>"));
         }
         if !win_list.is_empty() {
             sections.push(format!("<open_windows>\n{win_list}\n</open_windows>"));
@@ -180,7 +209,20 @@ where
             .plan_next_line(goal, frame.as_ref(), &ui_summary)
             .await?;
 
-        if self.step_history.last().is_some_and(|prev| prev == &line) {
+        let is_exact_repeat = self
+            .step_history
+            .last()
+            .is_some_and(|prev| Self::raw_step_line(prev) == line);
+        let is_oscillation = if self.step_history.len() >= 3 {
+            let n = self.step_history.len();
+            let a1 = Self::raw_step_line(&self.step_history[n - 3]);
+            let b1 = Self::raw_step_line(&self.step_history[n - 2]);
+            let a2 = Self::raw_step_line(&self.step_history[n - 1]);
+            a1 == a2 && b1 == line
+        } else {
+            false
+        };
+        if is_exact_repeat || is_oscillation {
             let _ = self
                 .events
                 .send(AgentEvent::Status(format!(
@@ -218,7 +260,9 @@ where
                     return Ok(false);
                 }
                 self.execute_command(&cmd, &elements).await?;
-                self.step_history.push(line.clone());
+                let step_num = self.step_history.len() + 1;
+                self.step_history
+                    .push(format!("{step_num}. [{fg_proc}] {line}"));
                 let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
                 Ok(true)
             }
@@ -480,5 +524,76 @@ mod tests {
         let summaries = agent.planner.summaries.lock().unwrap();
         assert_eq!(summaries.len(), 2);
         assert!(summaries[1].contains("#1 [Button] \"Save\""));
+    }
+
+    #[tokio::test]
+    async fn detects_and_stops_two_step_oscillation() {
+        use std::collections::VecDeque;
+
+        struct SequencePlanner {
+            lines: Mutex<VecDeque<&'static str>>,
+        }
+        #[async_trait::async_trait]
+        impl PlannerBackend for SequencePlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                Ok(self
+                    .lines
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or("done")
+                    .to_string())
+            }
+        }
+
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut agent = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: MockScreen,
+            uia: MockUia,
+            planner: SequencePlanner {
+                lines: Mutex::new(VecDeque::from([
+                    "click 10 10",
+                    "click 20 20",
+                    "click 10 10",
+                    "click 20 20",
+                ])),
+            },
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+        };
+
+        assert!(agent.run_step("oscillate").await.unwrap());
+        assert!(agent.run_step("oscillate").await.unwrap());
+        assert!(agent.run_step("oscillate").await.unwrap());
+        assert!(!agent.run_step("oscillate").await.unwrap());
+
+        assert_eq!(agent.step_history.len(), 3);
+        assert_eq!(agent.step_history[0], "1. [desktop] click 10 10");
+        assert_eq!(agent.step_history[1], "2. [desktop] click 20 20");
+        assert_eq!(agent.step_history[2], "3. [desktop] click 10 10");
+
+        let mut saw_stopped = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Status(msg) = ev
+                && msg.contains("avoided repeating")
+            {
+                saw_stopped = true;
+            }
+        }
+        assert!(saw_stopped);
     }
 }
