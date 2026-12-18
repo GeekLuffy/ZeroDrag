@@ -187,7 +187,8 @@
 
           <div class="panel">
             <div class="panel-subhead">
-              <span>Safety, Privacy & Appearance</span>
+              <span>Safety Guards</span>
+              <span class="badge badge-emerald">Active</span>
             </div>
             <div class="safety-cards">
               <div class="info-row">
@@ -202,6 +203,12 @@
                 <span>Password Redaction</span>
                 <span class="badge badge-emerald">UIA IsPassword</span>
               </div>
+            </div>
+
+            <div class="panel-subhead section-gap">
+              <span>Appearance</span>
+            </div>
+            <div class="safety-cards">
               <div class="info-row">
                 <span>High-Contrast Labels</span>
                 <button id="contrastToggleBtn" class="btn btn-xs btn-ghost">Normal</button>
@@ -214,8 +221,15 @@
                 <span>Reduced Motion</span>
                 <button id="motionToggleBtn" class="btn btn-xs btn-ghost">Full</button>
               </div>
+            </div>
+
+            <div class="panel-subhead section-gap">
+              <span>Updates</span>
+              <span id="updateStatusText" class="mono-muted">v1.0.0</span>
+            </div>
+            <div class="safety-cards">
               <div class="info-row">
-                <span>Updates (<span id="updateStatusText">v1.0.0</span>)</span>
+                <span>GitHub Releases</span>
                 <div class="row-actions">
                   <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
                   <button id="openUpdateBtn" class="btn btn-xs btn-primary hidden">Update</button>
