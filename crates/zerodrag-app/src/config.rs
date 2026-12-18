@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 /// Pure-JSON user configuration loaded from `%APPDATA%\ZeroDrag\config.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-#[allow(dead_code)]
 pub struct UserConfig {
     pub fast_path_enabled: bool,
     pub vad_rms_threshold: f32,
@@ -32,7 +31,6 @@ impl Default for UserConfig {
 }
 
 /// Returns `%APPDATA%\ZeroDrag\config.json` when `APPDATA` is set and non-empty.
-#[allow(dead_code)]
 pub fn default_config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     if appdata.is_empty() {
@@ -43,7 +41,6 @@ pub fn default_config_path() -> Option<PathBuf> {
 
 /// Loads `UserConfig` from `path`, falling back cleanly to `UserConfig::default()`
 /// if the file is missing, unreadable, or contains malformed JSON.
-#[allow(dead_code)]
 pub fn load_config_from(path: &Path) -> UserConfig {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return UserConfig::default();
@@ -52,7 +49,6 @@ pub fn load_config_from(path: &Path) -> UserConfig {
 }
 
 /// Loads `UserConfig` from `default_config_path()`, or returns defaults if unavailable.
-#[allow(dead_code)]
 pub fn load_user_config() -> UserConfig {
     match default_config_path() {
         Some(path) => load_config_from(&path),

@@ -14,9 +14,23 @@ use zerodrag_win::vault;
 
 use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
-const MAX_AGENT_STEPS: usize = 20;
 const MIN_VOICE_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
-const POST_ACTION_COOLDOWN_MS: u64 = 650;
+
+fn resolve_custom_alias(
+    goal: &str,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let trimmed = goal.trim();
+    if let Some(target) = aliases
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(trimmed))
+        .map(|(_, v)| v)
+    {
+        target.clone()
+    } else {
+        goal.to_string()
+    }
+}
 
 fn now_epoch_ms() -> u64 {
     std::time::SystemTime::now()
@@ -127,10 +141,22 @@ pub fn spawn_runtime_workers(
     mpsc::UnboundedSender<(String, String)>,
     Option<WasapiCaptureHandle>,
 ) {
+    let user_cfg = crate::config::load_user_config();
+    let audio_cfg = AudioConfig {
+        vad_rms_threshold: user_cfg.vad_rms_threshold,
+        barge_in_speech_ms: user_cfg.barge_in_speech_ms,
+        ..AudioConfig::default()
+    };
+    let post_action_cooldown_ms = user_cfg.post_action_cooldown_ms;
+    let max_agent_steps = user_cfg.max_agent_steps;
+    let step_delay_ms = user_cfg.step_delay_ms;
+    let fast_path_enabled = user_cfg.fast_path_enabled;
+    let custom_aliases = user_cfg.custom_aliases;
+
     let (goal_tx, mut goal_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(64);
 
-    let capture_handle = match WasapiCapture::spawn(AudioConfig::default(), pcm_tx) {
+    let capture_handle = match WasapiCapture::spawn(audio_cfg.clone(), pcm_tx) {
         Ok(handle) => Some(handle),
         Err(err) => {
             let _ = ui_tx.send(UiEvent::Status {
@@ -162,8 +188,9 @@ pub fn spawn_runtime_workers(
 
             rt.block_on(async move {
                 // Voice VAD -> Gemini transcription -> goal_tx task.
+                let vad_audio_cfg = audio_cfg.clone();
                 tokio::spawn(async move {
-                    let mut vad = NoiseGateVad::new(AudioConfig::default());
+                    let mut vad = NoiseGateVad::new(vad_audio_cfg);
                     let mut speech_buf: Vec<i16> = Vec::new();
                     let mut in_speech = false;
 
@@ -183,7 +210,7 @@ pub fn spawn_runtime_workers(
                         let in_post_action_cooldown = || {
                             let last = voice_last_action_ms.load(Ordering::SeqCst);
                             last != 0
-                                && now_epoch_ms().saturating_sub(last) < POST_ACTION_COOLDOWN_MS
+                                && now_epoch_ms().saturating_sub(last) < post_action_cooldown_ms
                         };
                         for ev in vad.process_frame(&samples, vstate) {
                             match ev {
@@ -280,22 +307,25 @@ pub fn spawn_runtime_workers(
                 });
 
                 // Goal execution loop.
-                while let Some((goal, mode_label)) = goal_rx.recv().await {
+                while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
+                    let goal = resolve_custom_alias(&raw_goal, &custom_aliases);
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
 
-                    if mode != AgentMode::Guide
+                    if fast_path_enabled
+                        && mode != AgentMode::Guide
                         && let Some(plan) = zerodrag_core::fast_path::try_resolve_local(&goal)
                     {
                         let injector = WinInputInjector::new(Arc::clone(&worker_safety));
                         let gate = SafetyGate;
                         let (steps, done_summary) = plan.into_steps();
+                        let total_steps = steps.len();
                         let mut completed = true;
                         let mut fallback_to_planner = false;
 
                         worker_safety.set_driving(mode == AgentMode::Drive);
 
-                        for step in steps {
+                        for (idx, step) in steps.into_iter().enumerate() {
                             if worker_safety.is_aborted() {
                                 let _ = ui_tx.send(UiEvent::Aborted {
                                     message: "Aborted by Esc×2 kill switch.".to_string(),
@@ -318,7 +348,7 @@ pub fn spawn_runtime_workers(
                                             let _ = ui_tx.send(UiEvent::Executed {
                                                 line: format!("{line} (local)"),
                                             });
-                                            if step.delay_ms > 0 {
+                                            if step.delay_ms > 0 && idx + 1 < total_steps {
                                                 tokio::time::sleep(
                                                     std::time::Duration::from_millis(step.delay_ms),
                                                 )
@@ -391,25 +421,14 @@ pub fn spawn_runtime_workers(
 
                     worker_safety.set_driving(mode == AgentMode::Drive);
 
-                    for _ in 0..MAX_AGENT_STEPS {
+                    for _ in 0..max_agent_steps {
                         if worker_safety.is_aborted() {
                             let _ = ui_tx.send(UiEvent::Aborted {
                                 message: "Aborted by Esc×2 kill switch.".to_string(),
                             });
                             break;
                         }
-                        match agent.run_step(&goal).await {
-                            Ok(true) => {
-                                tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-                            }
-                            Ok(false) => break,
-                            Err(err) => {
-                                let _ = ui_tx.send(UiEvent::Error {
-                                    message: format!("Step error: {err}"),
-                                });
-                                break;
-                            }
-                        }
+                        let step_res = agent.run_step(&goal).await;
                         while let Ok(ev) = event_rx.try_recv() {
                             match ev {
                                 AgentEvent::PlannedAction { line, decision } => {
@@ -442,6 +461,23 @@ pub fn spawn_runtime_workers(
                                     let _ = ui_tx.send(UiEvent::Aborted { message: s });
                                 }
                                 AgentEvent::ModeChanged(_) => {}
+                            }
+                        }
+                        match step_res {
+                            Ok(true) => {
+                                if step_delay_ms > 0 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(
+                                        step_delay_ms,
+                                    ))
+                                    .await;
+                                }
+                            }
+                            Ok(false) => break,
+                            Err(err) => {
+                                let _ = ui_tx.send(UiEvent::Error {
+                                    message: format!("Step error: {err}"),
+                                });
+                                break;
                             }
                         }
                     }
