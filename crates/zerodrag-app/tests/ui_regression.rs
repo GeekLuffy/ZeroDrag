@@ -145,3 +145,37 @@ fn tauri_window_defaults_are_compact_and_unmaximized() {
     assert!(win["width"].as_u64().unwrap_or(u64::MAX) < 1000);
     assert!(win["height"].as_u64().unwrap_or(u64::MAX) < 700);
 }
+
+#[test]
+fn dynamic_island_and_tray_config_are_valid() {
+    let island_html = read_repo_file("ui/island.html");
+    let island_js = read_repo_file("ui/island.js");
+    for id in extract_quoted_args(&island_js, "getElementById(") {
+        assert!(
+            island_html.contains(&format!("id=\"{id}\""))
+                || island_html.contains(&format!("id='{id}'")),
+            "ui/island.js references missing DOM id \"{id}\" in ui/island.html"
+        );
+    }
+
+    let conf_raw = read_repo_file("crates/zerodrag-app/tauri.conf.json");
+    let conf: serde_json::Value =
+        serde_json::from_str(&conf_raw).expect("tauri.conf.json must be valid JSON");
+    let windows = conf["app"]["windows"]
+        .as_array()
+        .expect("windows must be array");
+    let island = windows
+        .iter()
+        .find(|w| w["label"].as_str() == Some("island"))
+        .expect("tauri.conf.json must define island window");
+    assert_eq!(island["visible"].as_bool(), Some(false));
+    assert_eq!(island["alwaysOnTop"].as_bool(), Some(true));
+    assert_eq!(island["focus"].as_bool(), Some(false));
+    assert_eq!(island["skipTaskbar"].as_bool(), Some(true));
+
+    let cargo_toml = read_repo_file("crates/zerodrag-app/Cargo.toml");
+    assert!(
+        cargo_toml.contains("\"tray-icon\""),
+        "zerodrag-app Cargo.toml must enable tauri tray-icon feature"
+    );
+}
