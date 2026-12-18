@@ -1,0 +1,970 @@
+use std::pin::Pin;
+
+use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use bytes::Bytes;
+use futures_util::{SinkExt, Stream, StreamExt};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+use crate::{ModelProvider, ProviderError, ProviderKind};
+
+pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+pub const GEMINI_LIVE_WS_URL: &str =
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
+
+const API_KEY_HEADER: &str = "x-goog-api-key";
+
+/// Redacts API keys and sensitive header/query fragments from error messages.
+pub fn sanitize_error(message: &str, api_key: &str) -> String {
+    let mut sanitized = message.to_string();
+
+    if !api_key.trim().is_empty() {
+        sanitized = sanitized.replace(api_key, "[REDACTED]");
+    }
+
+    sanitized = redact_query_param(&sanitized, "key=");
+    sanitized = redact_header_value(&sanitized, "x-goog-api-key");
+    sanitized = redact_google_key_prefix(&sanitized);
+    sanitized
+}
+
+fn redact_query_param(input: &str, param_prefix: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(idx) = rest.find(param_prefix) {
+        let (before, after_start) = rest.split_at(idx);
+        out.push_str(before);
+        out.push_str(param_prefix);
+        out.push_str("[REDACTED]");
+
+        let val_start = &after_start[param_prefix.len()..];
+        let end_offset = val_start
+            .find(|c: char| c == '&' || c.is_whitespace() || c == '"' || c == '\'' || c == ')')
+            .unwrap_or(val_start.len());
+        rest = &val_start[end_offset..];
+    }
+
+    out.push_str(rest);
+    out
+}
+
+fn redact_header_value(input: &str, header_name: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let needle = header_name.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0;
+
+    while let Some(rel_idx) = lower[cursor..].find(&needle) {
+        let idx = cursor + rel_idx;
+        out.push_str(&input[cursor..idx + needle.len()]);
+        let after = &input[idx + needle.len()..];
+
+        let sep_len = if let Some(stripped) = after.strip_prefix(':') {
+            out.push(':');
+            let ws_len = stripped.len() - stripped.trim_start().len();
+            out.push_str(&stripped[..ws_len]);
+            1 + ws_len
+        } else if after.starts_with('=') {
+            out.push('=');
+            1
+        } else {
+            cursor = idx + needle.len();
+            continue;
+        };
+
+        out.push_str("[REDACTED]");
+        let val_part = &after[sep_len..];
+        let end_offset = val_part
+            .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',' || c == '}')
+            .unwrap_or(val_part.len());
+        cursor = idx + needle.len() + sep_len + end_offset;
+    }
+
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn redact_google_key_prefix(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(idx) = rest.find("AIza") {
+        let (before, candidate) = rest.split_at(idx);
+        let token_len = candidate
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+            .count();
+
+        if token_len >= 20 {
+            out.push_str(before);
+            out.push_str("[REDACTED]");
+            rest = &candidate[token_len..];
+        } else {
+            out.push_str(before);
+            out.push_str("AIza");
+            rest = &candidate[4..];
+        }
+    }
+
+    out.push_str(rest);
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GenerateContentRequest {
+    pub contents: Vec<Content>,
+    #[serde(rename = "systemInstruction", skip_serializing_if = "Option::is_none")]
+    pub system_instruction: Option<Content>,
+    #[serde(rename = "generationConfig", skip_serializing_if = "Option::is_none")]
+    pub generation_config: Option<GenerationConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Content {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub parts: Vec<Part>,
+}
+
+impl Content {
+    pub fn user(parts: Vec<Part>) -> Self {
+        Self {
+            role: Some("user".to_string()),
+            parts,
+        }
+    }
+
+    pub fn system(text: impl Into<String>) -> Self {
+        Self {
+            role: None,
+            parts: vec![Part::text(text)],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum Part {
+    Text {
+        text: String,
+    },
+    InlineData {
+        #[serde(rename = "inlineData")]
+        inline_data: InlineData,
+    },
+}
+
+impl Part {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text { text: text.into() }
+    }
+
+    pub fn jpeg(jpeg_bytes: &[u8]) -> Self {
+        Self::InlineData {
+            inline_data: InlineData {
+                mime_type: "image/jpeg".to_string(),
+                data: BASE64.encode(jpeg_bytes),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InlineData {
+    #[serde(rename = "mimeType")]
+    pub mime_type: String,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GenerationConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(rename = "maxOutputTokens", skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamGenerateContentResponse {
+    #[serde(default)]
+    candidates: Vec<Candidate>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Candidate {
+    content: Option<Content>,
+}
+
+/// Google Gemini REST SSE client using `streamGenerateContent?alt=sse`
+/// with `x-goog-api-key` header authentication.
+#[derive(Debug, Clone)]
+pub struct GeminiClient {
+    http: reqwest::Client,
+    api_key: String,
+    base_url: String,
+    model: String,
+}
+
+impl GeminiClient {
+    pub fn new(
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Result<Self, ProviderError> {
+        let api_key = api_key.into();
+        if api_key.trim().is_empty() {
+            return Err(ProviderError::MissingKey("Google Gemini".to_string()));
+        }
+
+        let http = reqwest::Client::builder()
+            .build()
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        Ok(Self {
+            http,
+            api_key,
+            base_url: DEFAULT_GEMINI_BASE_URL.to_string(),
+            model: model.into(),
+        })
+    }
+
+    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    pub fn stream_endpoint_url(&self) -> String {
+        format!(
+            "{}/models/{}:streamGenerateContent?alt=sse",
+            self.base_url, self.model
+        )
+    }
+
+    pub fn build_stream_request(
+        &self,
+        payload: &GenerateContentRequest,
+    ) -> Result<reqwest::Request, ProviderError> {
+        let url = self.stream_endpoint_url();
+        let mut headers = HeaderMap::new();
+        let key_val = HeaderValue::from_str(&self.api_key)
+            .map_err(|_| ProviderError::Transport("invalid API key header value".to_string()))?;
+        headers.insert(HeaderName::from_static(API_KEY_HEADER), key_val);
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+
+        self.http
+            .post(&url)
+            .headers(headers)
+            .json(payload)
+            .build()
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))
+    }
+
+    pub async fn stream_generate(
+        &self,
+        payload: &GenerateContentRequest,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
+    {
+        let request = self.build_stream_request(payload)?;
+        let api_key = self.api_key.clone();
+
+        let response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| String::from("<unreadable error body>"));
+            return Err(ProviderError::Transport(format!(
+                "Gemini HTTP {status}: {}",
+                sanitize_error(&body, &api_key)
+            )));
+        }
+
+        let byte_stream = response.bytes_stream();
+        let text_stream = SseLineStream::new(byte_stream, api_key);
+        Ok(Box::pin(text_stream))
+    }
+
+    pub async fn complete_with_image(
+        &self,
+        prompt: &str,
+        jpeg_bytes: &[u8],
+    ) -> Result<String, ProviderError> {
+        let req = GenerateContentRequest {
+            contents: vec![Content::user(vec![
+                Part::text(prompt),
+                Part::jpeg(jpeg_bytes),
+            ])],
+            system_instruction: None,
+            generation_config: None,
+        };
+
+        let mut stream = self.stream_generate(&req).await?;
+        let mut out = String::new();
+        while let Some(chunk) = stream.next().await {
+            out.push_str(&chunk?);
+        }
+        Ok(out)
+    }
+}
+
+#[async_trait]
+impl ModelProvider for GeminiClient {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::Gemini
+    }
+
+    async fn complete_line(&self, prompt: &str) -> Result<String, ProviderError> {
+        let req = GenerateContentRequest {
+            contents: vec![Content::user(vec![Part::text(prompt)])],
+            system_instruction: None,
+            generation_config: None,
+        };
+
+        let mut stream = self.stream_generate(&req).await?;
+        let mut out = String::new();
+        while let Some(chunk) = stream.next().await {
+            out.push_str(&chunk?);
+        }
+        Ok(out.trim().to_string())
+    }
+}
+
+struct SseLineStream<S> {
+    inner: S,
+    buffer: String,
+    api_key: String,
+    pending: std::collections::VecDeque<Result<String, ProviderError>>,
+    finished: bool,
+}
+
+impl<S> SseLineStream<S> {
+    fn new(inner: S, api_key: String) -> Self {
+        Self {
+            inner,
+            buffer: String::new(),
+            api_key,
+            pending: std::collections::VecDeque::new(),
+            finished: false,
+        }
+    }
+
+    fn drain_complete_lines(&mut self) {
+        while let Some(pos) = self.buffer.find('\n') {
+            let line = self.buffer[..pos].trim_end_matches('\r').to_string();
+            self.buffer.drain(..=pos);
+            match parse_gemini_sse_line(&line, &self.api_key) {
+                Ok(Some(text)) if !text.is_empty() => self.pending.push_back(Ok(text)),
+                Ok(_) => {}
+                Err(e) => self.pending.push_back(Err(e)),
+            }
+        }
+    }
+}
+
+impl<S> Stream for SseLineStream<S>
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Unpin,
+{
+    type Item = Result<String, ProviderError>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::task::Poll;
+
+        loop {
+            if let Some(item) = self.pending.pop_front() {
+                return Poll::Ready(Some(item));
+            }
+            if self.finished {
+                return Poll::Ready(None);
+            }
+
+            match Pin::new(&mut self.inner).poll_next(cx) {
+                Poll::Ready(Some(Ok(bytes))) => {
+                    let chunk = String::from_utf8_lossy(&bytes);
+                    self.buffer.push_str(&chunk);
+                    self.drain_complete_lines();
+                }
+                Poll::Ready(Some(Err(e))) => {
+                    let err_msg = sanitize_error(&e.to_string(), &self.api_key);
+                    self.finished = true;
+                    return Poll::Ready(Some(Err(ProviderError::Transport(err_msg))));
+                }
+                Poll::Ready(None) => {
+                    if !self.buffer.trim().is_empty() {
+                        let tail = std::mem::take(&mut self.buffer);
+                        let line = tail.trim_end_matches('\r');
+                        if let Ok(Some(text)) = parse_gemini_sse_line(line, &self.api_key)
+                            && !text.is_empty()
+                        {
+                            self.pending.push_back(Ok(text));
+                        }
+                    }
+                    self.finished = true;
+                    if let Some(item) = self.pending.pop_front() {
+                        return Poll::Ready(Some(item));
+                    }
+                    return Poll::Ready(None);
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+pub fn parse_gemini_sse_line(line: &str, api_key: &str) -> Result<Option<String>, ProviderError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return Ok(None);
+    }
+
+    let Some(data) = trimmed.strip_prefix("data:") else {
+        return Ok(None);
+    };
+    let json_str = data.trim();
+    if json_str.is_empty() || json_str == "[DONE]" {
+        return Ok(None);
+    }
+
+    let parsed: StreamGenerateContentResponse = serde_json::from_str(json_str)
+        .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
+
+    let mut combined = String::new();
+    for candidate in parsed.candidates {
+        if let Some(content) = candidate.content {
+            for part in content.parts {
+                if let Part::Text { text } = part {
+                    combined.push_str(&text);
+                }
+            }
+        }
+    }
+
+    if combined.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(combined))
+    }
+}
+
+/// Configuration for a Gemini Multimodal Live (`BidiGenerateContent`) session.
+#[derive(Debug, Clone)]
+pub struct LiveSetupConfig {
+    pub model: String,
+    pub system_instruction: Option<String>,
+    pub response_modalities: Vec<String>,
+    pub voice_name: Option<String>,
+    pub tools: Vec<serde_json::Value>,
+}
+
+impl Default for LiveSetupConfig {
+    fn default() -> Self {
+        Self {
+            model: format!("models/{DEFAULT_GEMINI_MODEL}"),
+            system_instruction: None,
+            response_modalities: vec!["AUDIO".to_string()],
+            voice_name: None,
+            tools: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiveContentPart {
+    Text(String),
+    AudioPcm { mime_type: String, data: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveFunctionCall {
+    pub id: Option<String>,
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiveServerEvent {
+    SetupComplete,
+    ServerContent {
+        model_parts: Vec<LiveContentPart>,
+        turn_complete: bool,
+        interrupted: bool,
+    },
+    ToolCall {
+        function_calls: Vec<LiveFunctionCall>,
+    },
+    ToolCallCancellation {
+        ids: Vec<String>,
+    },
+    Unknown(serde_json::Value),
+}
+
+/// Builds the `BidiGenerateContent` initial `setup` JSON payload.
+pub fn build_live_setup_message(config: &LiveSetupConfig) -> serde_json::Value {
+    let mut gen_cfg = serde_json::Map::new();
+    if !config.response_modalities.is_empty() {
+        gen_cfg.insert(
+            "responseModalities".to_string(),
+            serde_json::json!(config.response_modalities),
+        );
+    }
+    if let Some(voice) = &config.voice_name {
+        gen_cfg.insert(
+            "speechConfig".to_string(),
+            serde_json::json!({
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": voice
+                    }
+                }
+            }),
+        );
+    }
+
+    let mut setup = serde_json::Map::new();
+    setup.insert("model".to_string(), serde_json::json!(config.model));
+    if !gen_cfg.is_empty() {
+        setup.insert(
+            "generationConfig".to_string(),
+            serde_json::Value::Object(gen_cfg),
+        );
+    }
+    if let Some(sys) = &config.system_instruction {
+        setup.insert(
+            "systemInstruction".to_string(),
+            serde_json::json!({
+                "parts": [{ "text": sys }]
+            }),
+        );
+    }
+    if !config.tools.is_empty() {
+        setup.insert("tools".to_string(), serde_json::json!(config.tools));
+    }
+
+    serde_json::json!({ "setup": setup })
+}
+
+/// Builds a `realtimeInput` message for a PCM16 little-endian audio chunk.
+pub fn build_pcm16_audio_message(pcm16_le: &[u8], sample_rate_hz: u32) -> serde_json::Value {
+    serde_json::json!({
+        "realtimeInput": {
+            "mediaChunks": [{
+                "mimeType": format!("audio/pcm;rate={sample_rate_hz}"),
+                "data": BASE64.encode(pcm16_le),
+            }]
+        }
+    })
+}
+
+/// Builds a `realtimeInput` message for a JPEG video/screen frame.
+pub fn build_jpeg_frame_message(jpeg_bytes: &[u8]) -> serde_json::Value {
+    serde_json::json!({
+        "realtimeInput": {
+            "mediaChunks": [{
+                "mimeType": "image/jpeg",
+                "data": BASE64.encode(jpeg_bytes),
+            }]
+        }
+    })
+}
+
+/// Parses a JSON text frame received from the Gemini Multimodal Live WebSocket.
+pub fn parse_live_server_event(
+    raw_json: &str,
+    api_key: &str,
+) -> Result<LiveServerEvent, ProviderError> {
+    let value: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
+
+    if value.get("setupComplete").is_some() {
+        return Ok(LiveServerEvent::SetupComplete);
+    }
+
+    if let Some(sc) = value.get("serverContent") {
+        let turn_complete = sc
+            .get("turnComplete")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let interrupted = sc
+            .get("interrupted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        let mut model_parts = Vec::new();
+        if let Some(parts) = sc
+            .get("modelTurn")
+            .and_then(|mt| mt.get("parts"))
+            .and_then(|p| p.as_array())
+        {
+            for part in parts {
+                if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                    model_parts.push(LiveContentPart::Text(text.to_string()));
+                } else if let Some(inline) = part.get("inlineData") {
+                    let mime_type = inline
+                        .get("mimeType")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("audio/pcm")
+                        .to_string();
+                    if let Some(b64) = inline.get("data").and_then(|d| d.as_str()) {
+                        let decoded = BASE64.decode(b64).map_err(|e| {
+                            ProviderError::Transport(sanitize_error(&e.to_string(), api_key))
+                        })?;
+                        model_parts.push(LiveContentPart::AudioPcm {
+                            mime_type,
+                            data: decoded,
+                        });
+                    }
+                }
+            }
+        }
+
+        return Ok(LiveServerEvent::ServerContent {
+            model_parts,
+            turn_complete,
+            interrupted,
+        });
+    }
+
+    if let Some(tc) = value.get("toolCall") {
+        let mut function_calls = Vec::new();
+        if let Some(calls) = tc.get("functionCalls").and_then(|c| c.as_array()) {
+            for call in calls {
+                let id = call.get("id").and_then(|v| v.as_str()).map(String::from);
+                let name = call
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let args = call.get("args").cloned().unwrap_or(serde_json::Value::Null);
+                function_calls.push(LiveFunctionCall { id, name, args });
+            }
+        }
+        return Ok(LiveServerEvent::ToolCall { function_calls });
+    }
+
+    if let Some(cancel) = value.get("toolCallCancellation") {
+        let ids = cancel
+            .get("ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Ok(LiveServerEvent::ToolCallCancellation { ids });
+    }
+
+    Ok(LiveServerEvent::Unknown(value))
+}
+
+/// WebSocket client for Gemini Multimodal Live (`BidiGenerateContent`).
+pub struct GeminiLiveClient {
+    ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
+    api_key: String,
+}
+
+impl GeminiLiveClient {
+    pub async fn connect(
+        api_key: impl Into<String>,
+        config: &LiveSetupConfig,
+    ) -> Result<Self, ProviderError> {
+        Self::connect_with_url(GEMINI_LIVE_WS_URL, api_key, config).await
+    }
+
+    pub async fn connect_with_url(
+        ws_url: &str,
+        api_key: impl Into<String>,
+        config: &LiveSetupConfig,
+    ) -> Result<Self, ProviderError> {
+        let api_key = api_key.into();
+        if api_key.trim().is_empty() {
+            return Err(ProviderError::MissingKey("Google Gemini".to_string()));
+        }
+
+        let mut request = ws_url
+            .into_client_request()
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        let header_val = HeaderValue::from_str(&api_key)
+            .map_err(|_| ProviderError::Transport("invalid API key header value".to_string()))?;
+        request
+            .headers_mut()
+            .insert(HeaderName::from_static(API_KEY_HEADER), header_val);
+
+        let (ws, _) = connect_async(request)
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        let mut client = Self { ws, api_key };
+        let setup_msg = build_live_setup_message(config);
+        client.send_json(&setup_msg).await?;
+        Ok(client)
+    }
+
+    async fn send_json(&mut self, value: &serde_json::Value) -> Result<(), ProviderError> {
+        let text = serde_json::to_string(value)
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))?;
+        self.ws
+            .send(Message::Text(text.into()))
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))
+    }
+
+    pub async fn send_pcm16_audio(
+        &mut self,
+        pcm16_le: &[u8],
+        sample_rate_hz: u32,
+    ) -> Result<(), ProviderError> {
+        let msg = build_pcm16_audio_message(pcm16_le, sample_rate_hz);
+        self.send_json(&msg).await
+    }
+
+    pub async fn send_jpeg_frame(&mut self, jpeg_bytes: &[u8]) -> Result<(), ProviderError> {
+        let msg = build_jpeg_frame_message(jpeg_bytes);
+        self.send_json(&msg).await
+    }
+
+    pub async fn send_text(&mut self, text: &str) -> Result<(), ProviderError> {
+        let msg = serde_json::json!({
+            "clientContent": {
+                "turns": [{
+                    "role": "user",
+                    "parts": [{ "text": text }]
+                }],
+                "turnComplete": true
+            }
+        });
+        self.send_json(&msg).await
+    }
+
+    pub async fn send_tool_response(
+        &mut self,
+        function_responses: Vec<serde_json::Value>,
+    ) -> Result<(), ProviderError> {
+        let msg = serde_json::json!({
+            "toolResponse": {
+                "functionResponses": function_responses
+            }
+        });
+        self.send_json(&msg).await
+    }
+
+    pub async fn next_event(&mut self) -> Result<Option<LiveServerEvent>, ProviderError> {
+        while let Some(frame) = self.ws.next().await {
+            let msg = frame.map_err(|e| {
+                ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key))
+            })?;
+            match msg {
+                Message::Text(text) => {
+                    return parse_live_server_event(text.as_ref(), &self.api_key).map(Some);
+                }
+                Message::Binary(bin) => {
+                    let text = std::str::from_utf8(bin.as_ref()).map_err(|e| {
+                        ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key))
+                    })?;
+                    return parse_live_server_event(text, &self.api_key).map(Some);
+                }
+                Message::Ping(payload) => {
+                    self.ws.send(Message::Pong(payload)).await.map_err(|e| {
+                        ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key))
+                    })?;
+                }
+                Message::Close(_) => return Ok(None),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    pub async fn close(&mut self) -> Result<(), ProviderError> {
+        self.ws
+            .close(None)
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serializes_text_and_jpeg_inline_data_payload() {
+        let req = GenerateContentRequest {
+            contents: vec![Content::user(vec![
+                Part::text("Describe this screen"),
+                Part::jpeg(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            ])],
+            system_instruction: Some(Content::system("Be concise.")),
+            generation_config: Some(GenerationConfig {
+                temperature: Some(0.2),
+                max_output_tokens: Some(256),
+            }),
+        };
+
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["contents"][0]["role"], "user");
+        assert_eq!(json["contents"][0]["parts"][0]["text"], "Describe this screen");
+        assert_eq!(
+            json["contents"][0]["parts"][1]["inlineData"]["mimeType"],
+            "image/jpeg"
+        );
+        assert_eq!(
+            json["contents"][0]["parts"][1]["inlineData"]["data"],
+            BASE64.encode([0xFF, 0xD8, 0xFF, 0xE0])
+        );
+        assert_eq!(json["systemInstruction"]["parts"][0]["text"], "Be concise.");
+        assert_eq!(json["generationConfig"]["maxOutputTokens"], 256);
+    }
+
+    #[test]
+    fn uses_x_goog_api_key_header_and_never_query_param() {
+        let secret = "AIzaSyTestSecretKey1234567890abcd";
+        let client = GeminiClient::new(secret, "gemini-2.5-flash").unwrap();
+        let req = GenerateContentRequest {
+            contents: vec![Content::user(vec![Part::text("hello")])],
+            system_instruction: None,
+            generation_config: None,
+        };
+
+        let built = client.build_stream_request(&req).unwrap();
+        let url_str = built.url().as_str();
+        assert!(url_str.ends_with("/models/gemini-2.5-flash:streamGenerateContent?alt=sse"));
+        assert!(!url_str.contains(secret));
+        assert!(!url_str.contains("key="));
+
+        let header = built
+            .headers()
+            .get("x-goog-api-key")
+            .expect("x-goog-api-key header must be present");
+        assert_eq!(header.to_str().unwrap(), secret);
+    }
+
+    #[test]
+    fn builds_live_setup_json_and_media_chunks() {
+        let cfg = LiveSetupConfig {
+            model: "models/gemini-2.5-flash-native-audio-preview-12-2025".to_string(),
+            system_instruction: Some("Assist the user on Windows.".to_string()),
+            response_modalities: vec!["AUDIO".to_string()],
+            voice_name: Some("Aoede".to_string()),
+            tools: vec![serde_json::json!({ "functionDeclarations": [] })],
+        };
+
+        let setup = build_live_setup_message(&cfg);
+        assert_eq!(
+            setup["setup"]["model"],
+            "models/gemini-2.5-flash-native-audio-preview-12-2025"
+        );
+        assert_eq!(
+            setup["setup"]["generationConfig"]["responseModalities"][0],
+            "AUDIO"
+        );
+        assert_eq!(
+            setup["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
+                ["voiceName"],
+            "Aoede"
+        );
+        assert_eq!(
+            setup["setup"]["systemInstruction"]["parts"][0]["text"],
+            "Assist the user on Windows."
+        );
+
+        let audio = build_pcm16_audio_message(&[1, 2, 3, 4], 16000);
+        assert_eq!(
+            audio["realtimeInput"]["mediaChunks"][0]["mimeType"],
+            "audio/pcm;rate=16000"
+        );
+        assert_eq!(
+            audio["realtimeInput"]["mediaChunks"][0]["data"],
+            BASE64.encode([1, 2, 3, 4])
+        );
+
+        let jpeg = build_jpeg_frame_message(&[0xFF, 0xD8]);
+        assert_eq!(
+            jpeg["realtimeInput"]["mediaChunks"][0]["mimeType"],
+            "image/jpeg"
+        );
+    }
+
+    #[test]
+    fn parses_live_server_events_including_barge_in_and_tool_call() {
+        let setup_ack = parse_live_server_event(r#"{"setupComplete":{}}"#, "k").unwrap();
+        assert_eq!(setup_ack, LiveServerEvent::SetupComplete);
+
+        let interrupted_json = r#"{
+            "serverContent": {
+                "interrupted": true,
+                "turnComplete": false,
+                "modelTurn": {
+                    "parts": [{"text": "Hold on"}]
+                }
+            }
+        }"#;
+        let ev = parse_live_server_event(interrupted_json, "k").unwrap();
+        assert_eq!(
+            ev,
+            LiveServerEvent::ServerContent {
+                model_parts: vec![LiveContentPart::Text("Hold on".to_string())],
+                turn_complete: false,
+                interrupted: true,
+            }
+        );
+
+        let tool_json = r#"{
+            "toolCall": {
+                "functionCalls": [{
+                    "id": "call_1",
+                    "name": "click_ui",
+                    "args": {"x": 100, "y": 200}
+                }]
+            }
+        }"#;
+        let tool_ev = parse_live_server_event(tool_json, "k").unwrap();
+        assert_eq!(
+            tool_ev,
+            LiveServerEvent::ToolCall {
+                function_calls: vec![LiveFunctionCall {
+                    id: Some("call_1".to_string()),
+                    name: "click_ui".to_string(),
+                    args: serde_json::json!({"x": 100, "y": 200}),
+                }]
+            }
+        );
+    }
+
+    #[test]
+    fn sanitizes_api_keys_from_errors() {
+        let secret = "AIzaSySecretValue9999999999999999";
+        let raw = format!(
+            "request failed for url https://example.com?key=otherSecret123&alt=sse with x-goog-api-key: {secret} and raw {secret}"
+        );
+        let clean = sanitize_error(&raw, secret);
+        assert!(!clean.contains(secret));
+        assert!(!clean.contains("otherSecret123"));
+        assert!(clean.contains("key=[REDACTED]"));
+        assert!(clean.contains("x-goog-api-key: [REDACTED]"));
+    }
+
+    #[test]
+    fn parses_gemini_sse_data_line() {
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"Hello "},{"text":"world"}]}}]}"#;
+        let parsed = parse_gemini_sse_line(line, "k").unwrap();
+        assert_eq!(parsed, Some("Hello world".to_string()));
+    }
+}
