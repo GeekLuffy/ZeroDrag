@@ -5,6 +5,7 @@ All notable changes to ZeroDrag are documented in this file.
 ## [1.0.1] - 2026-12-19
 
 ### Voice & Reliability
+- Switched WASAPI capture endpoint selection to prefer `eCommunications` (falling back to `eConsole`) so Bluetooth headsets wake their Hands-Free (HFP) mic profile on launch, and added automatic capture stream reconnection on device errors/invalidation.
 - Raised VAD `endpoint_silence_ms` from `400ms` to `900ms` and `barge_in_speech_ms` from `380ms` to `450ms` so natural mid-sentence pauses do not fragment voice commands.
 - Stopped retrying Gemini HTTP `429` rate-limit errors immediately to avoid burning quota and added user-friendly rate-limit error messages.
 - Tightened fast-path `open`/`launch` false-positive guards and added `"open mail app"` routing directly to Gmail.
