@@ -632,6 +632,10 @@ pub enum LiveServerEvent {
         turn_complete: bool,
         interrupted: bool,
     },
+    InputTranscription {
+        text: String,
+        finished: bool,
+    },
     ToolCall {
         function_calls: Vec<LiveFunctionCall>,
     },
@@ -682,6 +686,7 @@ pub fn build_live_setup_message(config: &LiveSetupConfig) -> serde_json::Value {
     if !config.tools.is_empty() {
         setup.insert("tools".to_string(), serde_json::json!(config.tools));
     }
+    setup.insert("inputAudioTranscription".to_string(), serde_json::json!({}));
 
     serde_json::json!({ "setup": setup })
 }
@@ -723,6 +728,24 @@ pub fn parse_live_server_event(
     }
 
     if let Some(sc) = value.get("serverContent") {
+        if let Some(tr) = sc.get("inputTranscription")
+            && let Some(text) = tr.get("text").and_then(|t| t.as_str())
+        {
+            let finished = tr.get("finished").and_then(|f| f.as_bool()).unwrap_or(true);
+            return Ok(LiveServerEvent::InputTranscription {
+                text: text.to_string(),
+                finished,
+            });
+        }
+        if let Some(tr) = sc.get("interimInputTranscription")
+            && let Some(text) = tr.get("text").and_then(|t| t.as_str())
+        {
+            return Ok(LiveServerEvent::InputTranscription {
+                text: text.to_string(),
+                finished: false,
+            });
+        }
+
         let turn_complete = sc
             .get("turnComplete")
             .and_then(|v| v.as_bool())

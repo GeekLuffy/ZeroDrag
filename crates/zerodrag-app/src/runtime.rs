@@ -168,6 +168,8 @@ pub fn spawn_runtime_workers(
     let step_delay_ms = user_cfg.step_delay_ms;
     let fast_path_enabled = user_cfg.fast_path_enabled;
     let custom_aliases = user_cfg.custom_aliases;
+    let live_voice_enabled = user_cfg.live_voice_enabled;
+    let live_model = user_cfg.live_model;
 
     let (goal_tx, mut goal_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(64);
@@ -289,10 +291,35 @@ pub fn spawn_runtime_workers(
                                             zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
                                         }
                                     };
-                                    match crate::planner::transcribe_pcm16_with_model(
-                                        &key, &model, &utterance,
-                                    )
-                                    .await
+                                    let transcribe_res = if live_voice_enabled {
+                                        match crate::live::try_live_transcribe(
+                                            &key,
+                                            &live_model,
+                                            &utterance,
+                                        )
+                                        .await
+                                        {
+                                            Ok(t) => Ok(t),
+                                            Err(live_err) => {
+                                                append_log(
+                                                    "WARN",
+                                                    &format!(
+                                                        "Live WS fallback to REST: {live_err}"
+                                                    ),
+                                                );
+                                                crate::planner::transcribe_pcm16_with_model(
+                                                    &key, &model, &utterance,
+                                                )
+                                                .await
+                                            }
+                                        }
+                                    } else {
+                                        crate::planner::transcribe_pcm16_with_model(
+                                            &key, &model, &utterance,
+                                        )
+                                        .await
+                                    };
+                                    match transcribe_res
                                     {
                                         Ok(goal) if is_noise_transcript(&goal) => {
                                             let _ = voice_ui_tx.send(UiEvent::Status {

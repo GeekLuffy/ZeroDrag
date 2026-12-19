@@ -14,6 +14,8 @@ pub struct UserConfig {
     pub max_agent_steps: usize,
     pub step_delay_ms: u64,
     pub custom_aliases: BTreeMap<String, String>,
+    pub live_voice_enabled: bool,
+    pub live_model: String,
 }
 
 impl Default for UserConfig {
@@ -26,6 +28,8 @@ impl Default for UserConfig {
             max_agent_steps: 20,
             step_delay_ms: 180,
             custom_aliases: BTreeMap::new(),
+            live_voice_enabled: false,
+            live_model: "gemini-live-duplex-1".to_string(),
         }
     }
 }
@@ -82,6 +86,8 @@ mod tests {
         assert_eq!(cfg.max_agent_steps, 20);
         assert_eq!(cfg.step_delay_ms, 180);
         assert!(cfg.custom_aliases.is_empty());
+        assert!(!cfg.live_voice_enabled);
+        assert_eq!(cfg.live_model, "gemini-live-duplex-1");
     }
 
     #[test]
@@ -110,6 +116,8 @@ mod tests {
         assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.step_delay_ms, 180);
+        assert!(!cfg.live_voice_enabled);
+        assert_eq!(cfg.live_model, "gemini-live-duplex-1");
     }
 
     #[test]
