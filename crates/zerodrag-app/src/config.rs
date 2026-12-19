@@ -14,6 +14,7 @@ pub struct UserConfig {
     pub max_agent_steps: usize,
     pub step_delay_ms: u64,
     pub custom_aliases: BTreeMap<String, String>,
+    pub app_notes: BTreeMap<String, String>,
     pub live_voice_enabled: bool,
     pub live_model: String,
     pub auto_startup: bool,
@@ -32,6 +33,7 @@ impl Default for UserConfig {
             max_agent_steps: 20,
             step_delay_ms: 180,
             custom_aliases: BTreeMap::new(),
+            app_notes: BTreeMap::new(),
             live_voice_enabled: false,
             live_model: "gemini-live-duplex-1".to_string(),
             auto_startup: false,
@@ -39,6 +41,34 @@ impl Default for UserConfig {
             background_mode: false,
             private_capture: false,
         }
+    }
+}
+
+/// Returns a concise per-app instruction block when a note key matches `foreground_title`
+/// case-insensitively. Never bypasses SafetyGate confirmations.
+pub fn format_app_note_context(
+    app_notes: &BTreeMap<String, String>,
+    foreground_title: &str,
+) -> Option<String> {
+    let fg = foreground_title.trim().to_ascii_lowercase();
+    if fg.is_empty() || app_notes.is_empty() {
+        return None;
+    }
+    let matched: Vec<String> = app_notes
+        .iter()
+        .filter(|(app, note)| {
+            let k = app.trim().to_ascii_lowercase();
+            !k.is_empty() && !note.trim().is_empty() && fg.contains(&k)
+        })
+        .map(|(app, note)| format!("- {app}: {}", note.trim()))
+        .collect();
+    if matched.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "[App notes — follow strictly, never bypass safety confirmations]\n{}",
+            matched.join("\n")
+        ))
     }
 }
 
@@ -218,6 +248,7 @@ mod tests {
             max_agent_steps: 12,
             step_delay_ms: 250,
             custom_aliases: BTreeMap::new(),
+            app_notes: BTreeMap::new(),
             live_voice_enabled: true,
             live_model: "gemini-live-duplex-1".to_string(),
             auto_startup: true,
@@ -233,5 +264,17 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn format_app_note_context_matches_foreground_case_insensitively() {
+        let mut notes = BTreeMap::new();
+        notes.insert("Gmail".into(), "Sign drafts with Best, Owais".into());
+        notes.insert("Spotify".into(), "Prefer studio versions".into());
+
+        let hit = format_app_note_context(&notes, "Inbox (12) - Gmail - Chrome").unwrap();
+        assert!(hit.contains("Sign drafts with Best, Owais"));
+        assert!(!hit.contains("Spotify"));
+        assert_eq!(format_app_note_context(&notes, "Notepad"), None);
     }
 }
