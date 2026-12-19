@@ -457,7 +457,8 @@ fn run_gui() {
     let safety_state = SafetyHookState::new();
     #[cfg(windows)]
     let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
-    let voice_enabled = Arc::new(AtomicBool::new(true));
+    // Start paused so ZeroDrag only listens when explicitly started.
+    let voice_enabled = Arc::new(AtomicBool::new(false));
     let active_mode = Arc::new(Mutex::new("Drive".to_string()));
     let initial_key = vault::read_secret("gemini", "default").ok();
     let planner_config = Arc::new(RwLock::new(PlannerConfig {
@@ -476,6 +477,8 @@ fn run_gui() {
         ui_tx,
     );
 
+    let tray_voice_enabled = Arc::clone(&voice_enabled);
+    let tray_safety_state = Arc::clone(&safety_state);
     let pending_action = Arc::new(Mutex::new(None::<String>));
     let bridge_pending = Arc::clone(&pending_action);
 
@@ -586,19 +589,43 @@ fn run_gui() {
             }
 
             let show_item = MenuItem::with_id(app, "show", "Show ZeroDrag", true, None::<&str>)?;
+            let toggle_item =
+                MenuItem::with_id(app, "toggle", "Start / Stop ZeroDrag", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit ZeroDrag", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+            let tray_menu = Menu::with_items(app, &[&show_item, &toggle_item, &quit_item])?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
-                .tooltip("ZeroDrag (running in background)")
-                .on_menu_event(|app, event| match event.id().as_ref() {
+                .tooltip("ZeroDrag (click Start to listen)")
+                .on_menu_event(move |app, event| match event.id().as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
                             let _ = win.unminimize();
                             let _ = win.set_focus();
                         }
+                    }
+                    "toggle" => {
+                        let next = !tray_voice_enabled.load(Ordering::SeqCst);
+                        tray_voice_enabled.store(next, Ordering::SeqCst);
+                        if !next {
+                            tray_safety_state.aborted.store(true, Ordering::SeqCst);
+                            tray_safety_state.set_driving(false);
+                        } else {
+                            tray_safety_state.reset();
+                        }
+                        let _ = app.emit("zerodrag://voice", next);
+                        let msg = if next {
+                            "ZeroDrag started — listening."
+                        } else {
+                            "ZeroDrag stopped — paused."
+                        };
+                        let _ = app.emit(
+                            "zerodrag://event",
+                            &UiEvent::Status {
+                                message: msg.to_string(),
+                            },
+                        );
                     }
                     "quit" => {
                         app.exit(0);

@@ -372,13 +372,25 @@
       });
     });
 
-    // Voice toggle
-    document.getElementById("voiceToggleBtn").addEventListener("click", async (e) => {
-      state.voiceEnabled = !state.voiceEnabled;
-      const btn = e.currentTarget;
-      btn.classList.toggle("active", state.voiceEnabled);
-      document.getElementById("voiceLabel").textContent = state.voiceEnabled ? "Voice On" : "Voice Off";
-      if (invoke) await invoke("toggle_voice", { enabled: state.voiceEnabled });
+    function syncVoiceButton(enabled) {
+      state.voiceEnabled = Boolean(enabled);
+      const btn = document.getElementById("voiceToggleBtn");
+      const label = document.getElementById("voiceLabel");
+      if (btn) btn.classList.toggle("active", state.voiceEnabled);
+      if (label) label.textContent = state.voiceEnabled ? "Listening" : "Start";
+    }
+
+    // Start / Stop ZeroDrag voice listening
+    document.getElementById("voiceToggleBtn").addEventListener("click", async () => {
+      const next = !state.voiceEnabled;
+      syncVoiceButton(next);
+      if (invoke) {
+        await invoke("toggle_voice", { enabled: next });
+        if (!next) {
+          await invoke("abort_agent");
+        }
+      }
+      document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
     });
 
     // Goal submission & quick chips
@@ -508,7 +520,7 @@
     if (invoke) {
       const boot = await invoke("get_bootstrap_state");
       state.mode = boot.mode;
-      state.voiceEnabled = boot.voice_enabled;
+      syncVoiceButton(boot.voice_enabled);
       state.activeProvider = boot.active_provider;
       state.activeModel = boot.active_model;
       state.providers = boot.providers || [];
@@ -522,6 +534,9 @@
     }
 
     if (listen) {
+      await listen("zerodrag://voice", (ev) => {
+        syncVoiceButton(Boolean(ev.payload));
+      });
       await listen("zerodrag://event", (ev) => {
         const p = ev.payload;
         if (!p) return;
