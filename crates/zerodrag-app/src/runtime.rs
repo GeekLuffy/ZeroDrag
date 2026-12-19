@@ -449,6 +449,15 @@ pub fn spawn_runtime_workers(
 
                             let line =
                                 zerodrag_core::fast_path::format_action_command(&step.command);
+                            if let zerodrag_core::ActionCommand::Done { ref summary } = step.command
+                            {
+                                append_log("INFO", &format!("Done: {summary}"));
+                                let _ = ui_tx.send(UiEvent::Status {
+                                    message: format!("Done: {summary}"),
+                                });
+                                completed = false;
+                                break;
+                            }
                             match gate.evaluate(mode, &step.command) {
                                 SafetyDecision::Allow => {
                                     match injector.execute(&step.command).await {

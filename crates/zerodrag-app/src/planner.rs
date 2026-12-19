@@ -47,7 +47,7 @@ Rules:
 - To open YouTube and search/play a video (e.g. Ed Sheeran Shape of You): use open_url \"https://www.youtube.com/results?search_query=Ed+Sheeran+Shape+of+You\", wait 2000 if still loading, then click #ID on the matching video [Link] in <foreground_elements> (never click the top search bar or filter chips). Verify the video page opened before emitting done \"...\".
 - After launch \"AppName\", the app window is auto-focused; do NOT emit a redundant focus step immediately after launch unless the app is still not foreground.
 - Never emit wait 5000; keep wait delays short (wait 800 to wait 1200 max).
-- For Spotify: use launch \"Spotify\", press \"ctrl+k\" to open Quick Search, type the song name + {ENTER}, then click #ID on the top matching song/Play button in <foreground_elements> (never click random coordinates like 250 145 or 512 28).
+- For Spotify: use launch \"Spotify\", press \"ctrl+k\" to open Quick Search, type the song name + artist (if given) + {ENTER}, then click #ID on the top matching song/Play button in <foreground_elements> (never click random coordinates like 250 145 or 512 28). If the user named an artist, verify BOTH song title AND artist match on screen before emitting done \"...\".
 - For multi-stage chaining (e.g. \"close calculator, open spotify and play shape of you\"): execute each stage in order (e.g. close \"Calculator\", launch \"Spotify\", press \"ctrl+k\", type \"Shape of You{ENTER}\", click #ID on the play/result element, then done \"...\").
 - Treat short follow-up commands (e.g. \"open any post\", \"play the first one\", \"go back\", \"close it\") as referring to the CURRENT foreground screen and [Previous action] context. Never emit launch for a web item, post, article, or video — click its [Link] #ID directly.
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
@@ -191,7 +191,7 @@ pub async fn transcribe_pcm16_with_model(
             role: Some("user".to_string()),
             parts: vec![
                 Part::Text {
-                    text: "Transcribe this English spoken Windows desktop command into clean plain English text (Latin alphabet only) with standard casing and punctuation. Do not add wrapping quotes, markdown, or explanations. Return only the spoken words, or an empty string if there is only silence or background noise.".to_string(),
+                    text: "Transcribe ONLY a clear, direct spoken Windows desktop command in English (Latin alphabet only). Do NOT transcribe music, singing, song lyrics, background chatter, static, coughs, keyboard taps, mic bumps, or muffled/unclear audio. Never guess or invent words. If you are not sure the speaker gave an intentional command, return an empty string. Return only the spoken words with no wrapping quotes, markdown, or explanations.".to_string(),
                 },
                 Part::InlineData {
                     inline_data: InlineData {
