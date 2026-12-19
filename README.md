@@ -4,13 +4,14 @@
 
 <br />
 
-[![Version](https://img.shields.io/badge/Version-v1.0.0-c9956b?style=flat-square&labelColor=242426)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v1.1.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0)
+[![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
 [![Rust](https://img.shields.io/badge/Rust-2024_Edition-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
 [![Runtime Deps](https://img.shields.io/badge/Runtime_Deps-Zero-2d9b8f?style=flat-square&labelColor=242426)](#why-zerodrag)
 
-[Why ZeroDrag](#why-zerodrag) · [Architecture](#architecture) · [Providers & BYOK](#supported-model-providers--byok-vault) · [Quick Start](#quick-start) · [MCP Server](#mcp-server-mode---mcp) · [Shortcuts](#keyboard-shortcuts) · [Community](#community--contributing)
+[Download](https://github.com/GeekLuffy/ZeroDrag/releases/latest) · [Website](https://zerodrag.pro) · [Why ZeroDrag](#why-zerodrag) · [Architecture](#architecture) · [Providers & BYOK](#supported-model-providers--byok-vault) · [Quick Start](#quick-start) · [MCP Server](#mcp-server-mode---mcp) · [Shortcuts](#keyboard-shortcuts) · [Community](#community--contributing)
 
 </div>
 
@@ -27,9 +28,9 @@ Most desktop agents bundle heavy Python runtimes, browser containers, or multi-p
   - **Drive** *(default at launch)*: Executes actions via semantic UIA patterns (`InvokePattern`, `ValuePattern`) and Tier 2 `PostMessageW` before falling back to paced `SendInput`, with automatic abort on double-`Esc` or physical user takeover.
   - **Dry-Run**: Plans each step, highlights the exact UIA/screen target and Risk Tier, and waits for your approval.
   - **Guide**: `InputInjector` is a no-op; highlights targets and explains next steps via non-blocking overlays.
-- **Dynamic Island Floating Pill & System Tray** — Closing the main window (`✕` or `Alt+F4`) hides ZeroDrag to the Windows system tray while keeping voice wake active in the background. When hidden or unfocused, a subtle top-center **Dynamic Island pill** pops in during listening/acting and auto-hides when idle. Press **`Ctrl+H`** anytime to toggle the compact capsule HUD.
-- **Vesper Dark & Light Themes + Built-in Update Checker** — Softened matte-carbon Vesper dark palette and crisp frosted Light theme, plus automatic **GitHub Releases** update checks inside **Windows & Safety** and zero-recompile customization via `%APPDATA%\ZeroDrag\config.json`.
-- **Live Voice + Text Dual Input** — Low-latency `WASAPI` capture (`cpal`), 16 kHz mono resampling (`rubato`), and Silero VAD (`ort`) gate silence so only active speech is streamed or transcribed alongside typed commands.
+- **Dynamic Island Floating Pill & System Tray** — Closing the main window (`✕` or `Alt+F4`) hides ZeroDrag to the Windows system tray with a **Start / Stop ZeroDrag** toggle. When hidden or unfocused, a subtle top-center **Dynamic Island pill** pops in during listening/acting and auto-hides when idle. Press **`Ctrl+H`** anytime to toggle the compact capsule HUD, or click the titlebar logo for quick access to **Settings**, **Compact HUD**, **Version**, and **Check for Updates**.
+- **Dedicated Settings Page (`Ctrl+5`) & Themes** — Grouped sidebar layout (**General**, **Appearance**, **Voice**, **Shortcuts**) with instant auto-save to `%APPDATA%\ZeroDrag\config.json`, auto-startup (`HKCU\...\Run`), optional smooth cursor movement, Vesper dark (steel-blue secondary accent) and frosted Light themes, and built-in **GitHub Releases** update checks.
+- **Push-to-Talk (`Right Ctrl`) & Persistent Live Voice** — Starts paused by default so background audio never triggers unintended API calls. Hold **`Right Ctrl`** anytime to speak directly (even while paused), or toggle **Start** for continuous VAD listening with a persistent **`GeminiLiveSession`** WebSocket (auto-reconnect + REST fallback) and a silent Bluetooth HFP `RenderSidecar` so wireless headsets wake automatically on launch.
 - **Defense-in-Depth Safety**
   - **Double-`Esc` Kill Switch**: Dedicated `WH_KEYBOARD_LL` hook thread aborts execution and releases held modifiers if `Esc` is pressed twice within 400 ms.
   - **Physical User-Takeover Pause**: `WH_MOUSE_LL` / `WH_KEYBOARD_LL` immediately pauses Drive mode when you touch the mouse or keyboard.
@@ -191,26 +192,32 @@ Run ZeroDrag as a headless stdio [Model Context Protocol](https://modelcontextpr
 | `Ctrl + 2` | Switch to **Execution Trace & Logs** |
 | `Ctrl + 3` | Switch to **BYOK & Model Router** |
 | `Ctrl + 4` | Switch to **Windows & Safety** |
+| `Ctrl + 5` | Switch to **Settings** (General, Appearance, Voice, Shortcuts) |
 | `Ctrl + H` | Toggle **Compact Persistent HUD** (always-on-top mini bar) |
+| `Right Ctrl` *(hold)* | **Push-to-Talk** — record voice directly even when paused |
 | `Esc × 2` | **Emergency Kill Switch** — abort active run and release held modifiers |
 
 ---
 
 ## Configuration
 
-ZeroDrag runs with sensible defaults out of the box and supports optional JSON overrides at `%APPDATA%\ZeroDrag\config.json` (no rebuild required):
+ZeroDrag runs with sensible defaults out of the box and auto-saves changes from the **Settings (`Ctrl+5`)** page to `%APPDATA%\ZeroDrag\config.json` (no rebuild required):
 
 ```json
 {
   "fast_path_enabled": true,
   "vad_rms_threshold": 0.025,
-  "barge_in_speech_ms": 380,
+  "barge_in_speech_ms": 450,
   "post_action_cooldown_ms": 650,
   "max_agent_steps": 20,
   "step_delay_ms": 180,
   "custom_aliases": {
     "my mail": "open Gmail"
-  }
+  },
+  "live_voice_enabled": false,
+  "live_model": "gemini-live-duplex-1",
+  "auto_startup": false,
+  "show_cursor_movement": true
 }
 ```
 
