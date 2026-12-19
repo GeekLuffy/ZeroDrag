@@ -383,11 +383,12 @@
             <span class="rw-brand"><img src="./assets/apps/spotify.svg" alt="Spotify" />Spotify</span>
             <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
-          <div class="sp-shell">
+          <div class="sp-3col">
             <div class="sp-side">
               <div class="sp-nav">Home</div>
               <div class="sp-nav on">Search</div>
               <div class="sp-nav">Your Library</div>
+              <div class="sp-nav">Liked Songs</div>
             </div>
             <div class="sp-main">
               <div class="sp-search" id="spSearch">
@@ -418,6 +419,14 @@
                   <span class="sp-dur">3:35</span>
                 </div>
               </div>
+            </div>
+            <div class="sp-np">
+              <div class="sp-np-art">S</div>
+              <div>
+                <strong>Starboy</strong>
+                <span>The Weeknd</span>
+              </div>
+              <span id="spNpState">Ready to play</span>
             </div>
           </div>
           <div class="sp-now">
@@ -472,32 +481,43 @@
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
               </div>
             </div>
-            <div class="yt-chips" aria-hidden="true">
-              <span class="yt-chip on">All</span>
-              <span class="yt-chip">Live</span>
-              <span class="yt-chip">Music</span>
-              <span class="yt-chip">Lo-fi</span>
-              <span class="yt-chip">Playlists</span>
-            </div>
-            <div class="yt-card" id="ytRes">
-              <div class="yt-thumb-box">
-                <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-                <span class="yt-live">LIVE</span>
+            <div class="yt-layout">
+              <div class="yt-side" aria-hidden="true">
+                <div class="yt-sitem on">Home</div>
+                <div class="yt-sitem">Shorts</div>
+                <div class="yt-sitem">You</div>
+                <div class="yt-sitem">History</div>
+                <div class="yt-sitem">Playlists</div>
               </div>
-              <div class="yt-meta">
-                <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
-                <span>Lofi Girl &middot; 28K watching</span>
-                <span class="yt-watch" id="ytPlay">Watch now</span>
-              </div>
-            </div>
-            <div class="yt-more-grid" id="ytMore">
-              <div class="yt-mini-card">
-                <div class="yt-mini-thumb t1"><span class="yt-mini-dur">1:42:10</span></div>
-                <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span>Study Sessions &middot; 412K views</span></div>
-              </div>
-              <div class="yt-mini-card">
-                <div class="yt-mini-thumb t2"><span class="yt-mini-dur">2:18:04</span></div>
-                <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span>Cafe Music &middot; 1.2M views</span></div>
+              <div class="yt-main-col">
+                <div class="yt-chips" aria-hidden="true">
+                  <span class="yt-chip on">All</span>
+                  <span class="yt-chip">Live</span>
+                  <span class="yt-chip">Music</span>
+                  <span class="yt-chip">Lo-fi</span>
+                  <span class="yt-chip">Playlists</span>
+                </div>
+                <div class="yt-card" id="ytRes">
+                  <div class="yt-thumb-box">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                    <span class="yt-live">LIVE</span>
+                  </div>
+                  <div class="yt-meta">
+                    <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
+                    <span>Lofi Girl &middot; 28K watching</span>
+                    <span class="yt-watch" id="ytPlay">Watch now</span>
+                  </div>
+                </div>
+                <div class="yt-more-grid" id="ytMore">
+                  <div class="yt-mini-card">
+                    <div class="yt-mini-thumb t1"><span class="yt-mini-dur">1:42:10</span></div>
+                    <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span>Study Sessions &middot; 412K</span></div>
+                  </div>
+                  <div class="yt-mini-card">
+                    <div class="yt-mini-thumb t2"><span class="yt-mini-dur">2:18:04</span></div>
+                    <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span>Cafe Music &middot; 1.2M</span></div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -547,7 +567,24 @@
               <div class="w11-nav">Personalization</div>
             </div>
             <div class="w11-main">
-              <div class="w11-title">Sound &amp; Bluetooth</div>
+              <div class="w11-title">Bluetooth &amp; devices</div>
+              <div class="w11-dev-grid">
+                <div class="w11-dev-tile" id="w11Dev1">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
+                  <strong>Headset</strong>
+                  <span id="w11DevSub">Paired</span>
+                </div>
+                <div class="w11-dev-tile">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/></svg>
+                  <strong>Earbuds</strong>
+                  <span>Not connected</span>
+                </div>
+                <div class="w11-dev-tile">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 5v14M5 12h14"/></svg>
+                  <strong>Add device</strong>
+                  <span>Bluetooth</span>
+                </div>
+              </div>
               <div class="w11-card">
                 <div class="dw-slider-head">
                   <strong>Output volume</strong>
@@ -577,6 +614,9 @@
           markStep(1);
           moveCursor("87%", "72%", 600, () => {
             document.getElementById("setBtSw")?.classList.add("on");
+            document.getElementById("w11Dev1")?.classList.add("connected");
+            const dsub = document.getElementById("w11DevSub");
+            if (dsub) dsub.textContent = "Connected mic, audio";
             const sub = document.getElementById("setBtSub");
             if (sub) sub.textContent = "On · Headset connected";
             markStep(2);
