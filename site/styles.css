@@ -5,9 +5,9 @@
   --surface-2: #212121;
   --border: rgba(255, 255, 255, 0.085);
   --border-strong: rgba(255, 255, 255, 0.15);
-  --text: #ededed;
-  --text-muted: #a6a6a6;
-  --text-dim: #7c7c7c;
+  --text: #f0f0f2;
+  --text-muted: #b4b4bc;
+  --text-dim: #96969f;
   --peach: #e8b892;
   --peach-ink: #141210;
   --mint: #6ba8dc;
@@ -28,8 +28,8 @@ html[data-theme="light"] {
   --border: rgba(20, 20, 24, 0.085);
   --border-strong: rgba(20, 20, 24, 0.14);
   --text: #141418;
-  --text-muted: #4b4b54;
-  --text-dim: #6e6e78;
+  --text-muted: #43434c;
+  --text-dim: #575762;
   --peach: #c47135;
   --peach-ink: #ffffff;
   --mint: #2563eb;
@@ -1680,10 +1680,24 @@ html[data-theme="light"] .ui-tray {
 }
 
 .ui-tray-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
   font-size: 11px;
-  font-weight: 500;
-  color: var(--text-dim);
-  margin: 0 0 8px 4px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #f4f4f6;
+  background: rgba(16, 16, 18, 0.72);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  margin: 0 0 10px 2px;
+}
+
+html[data-theme="light"] .ui-tray-label {
+  color: #141418;
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(20, 20, 24, 0.1);
 }
 
 .ui-card {
@@ -1918,23 +1932,38 @@ html[data-theme="light"] .ui-diff-row {
 }
 
 .ui-badge.sent {
-  background: rgba(232, 134, 102, 0.16);
-  color: #e07a5f;
+  background: rgba(232, 134, 102, 0.2);
+  color: #f0957a;
 }
 
 .ui-badge.skip {
   background: var(--surface-2);
-  color: var(--text-dim);
+  color: var(--text-muted);
 }
 
 .ui-badge.allow {
-  background: rgba(66, 194, 144, 0.14);
-  color: #3ca37c;
+  background: rgba(66, 194, 144, 0.18);
+  color: #5fd3a4;
 }
 
 .ui-badge.pause {
-  background: rgba(217, 155, 38, 0.16);
-  color: #c98a18;
+  background: rgba(217, 155, 38, 0.2);
+  color: #f0bd52;
+}
+
+html[data-theme="light"] .ui-badge.sent {
+  background: rgba(224, 122, 95, 0.14);
+  color: #b44a2f;
+}
+
+html[data-theme="light"] .ui-badge.allow {
+  background: rgba(34, 139, 98, 0.12);
+  color: #17694a;
+}
+
+html[data-theme="light"] .ui-badge.pause {
+  background: rgba(196, 130, 14, 0.14);
+  color: #8f5c00;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2565,7 +2594,7 @@ html[data-theme="light"] .ui-diff-row {
   border-radius: 20px;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background:
-    linear-gradient(120deg, rgba(16, 16, 16, 0.72), rgba(16, 16, 16, 0.56)),
+    linear-gradient(120deg, rgba(14, 14, 16, 0.78), rgba(14, 14, 16, 0.64)),
     url("./assets/bg-aurora-mesh.jpg") center / cover no-repeat;
   color: #f2f2f4;
 }
