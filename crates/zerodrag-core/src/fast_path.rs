@@ -178,9 +178,14 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 combo: "ctrl+v".into(),
             }));
         }
-        "undo" => {
+        "undo" | "undo that" | "undo it" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+z".into(),
+            }));
+        }
+        "redo" | "redo that" | "redo it" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+y".into(),
             }));
         }
         "select all" => {
@@ -686,6 +691,18 @@ mod tests {
             try_resolve_local("undo"),
             Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+z".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("undo that"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+z".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("redo it"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+y".into()
             }))
         );
         assert_eq!(

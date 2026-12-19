@@ -168,7 +168,7 @@
       statusEl.textContent = "Local Endpoint";
       statusEl.className = "badge badge-emerald";
     } else if (p.has_key) {
-      statusEl.textContent = "DPAPI Key Stored";
+      statusEl.textContent = "Key saved";
       statusEl.className = "badge badge-emerald";
     } else {
       statusEl.textContent = "Key Required";
@@ -194,7 +194,7 @@
     if (!invoke) return;
     try {
       const elements = await invoke("snapshot_uia");
-      document.getElementById("uiaCountBadge").textContent = `${elements.length} elements`;
+      document.getElementById("uiaCountBadge").textContent = `${elements.length} items`;
       const container = document.getElementById("uiaList");
       container.innerHTML = elements.length
         ? elements.slice(0, 48).map((el, i) => `
@@ -203,9 +203,9 @@
             <span class="uia-type">[${escHtml(el.control_type)}]</span>
             <span>${escHtml(el.name || "(unnamed)")}</span>
           </div>`).join("")
-        : `<div class="empty-state">No UIA elements returned for foreground window.</div>`;
+        : `<div class="empty-state">No clickable items detected in this window.</div>`;
     } catch (e) {
-      appendLog("error", `UIA snapshot error: ${e}`);
+      appendLog("error", `Screen scan error: ${e}`);
     }
   }
 
@@ -420,7 +420,19 @@
       });
     });
 
-    document.getElementById("refreshPerceptionBtn").addEventListener("click", refreshUia);
+    const refreshPerceptionBtn = document.getElementById("refreshPerceptionBtn");
+    const inspectorPanel = document.getElementById("inspectorPanel");
+    const toggleInspectorBtn = document.getElementById("toggleInspectorBtn");
+    const commandGrid = document.querySelector(".command-grid");
+    refreshPerceptionBtn.addEventListener("click", refreshUia);
+    toggleInspectorBtn?.addEventListener("click", () => {
+      const show = inspectorPanel.classList.contains("hidden");
+      inspectorPanel.classList.toggle("hidden", !show);
+      refreshPerceptionBtn.classList.toggle("hidden", !show);
+      commandGrid?.classList.toggle("with-inspector", show);
+      toggleInspectorBtn.setAttribute("aria-pressed", String(show));
+      if (show) refreshUia();
+    });
     document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       document.getElementById("approvalCard").classList.add("hidden");
@@ -439,6 +451,20 @@
         renderStreams();
       });
     });
+    document.getElementById("copyLogsBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("copyLogsBtn");
+      const text = document.getElementById("logStream").innerText.trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        const prev = btn.textContent;
+        btn.textContent = "Copied ✓";
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      } catch {
+        btn.textContent = "Failed";
+        setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+      }
+    });
     document.getElementById("clearLogsBtn").addEventListener("click", async () => {
       state.logs = [];
       renderStreams();
@@ -454,7 +480,7 @@
       try {
         await invoke("save_provider_key", { provider: state.selectedProvider, key });
         document.getElementById("apiKeyInput").value = "";
-        fb.textContent = "Saved to Windows DPAPI Vault ✓";
+        fb.textContent = "Saved securely ✓";
         const boot = await invoke("get_bootstrap_state");
         state.providers = boot.providers;
         selectProviderCard(state.selectedProvider);
@@ -558,11 +584,22 @@
 
     checkUpdateBtn?.addEventListener("click", () => runUpdateCheck(true));
     openUpdateBtn?.addEventListener("click", async () => {
-      if (!invoke || !latestReleaseUrl) return;
+      if (!invoke) return;
+      openUpdateBtn.disabled = true;
+      updateStatusText.textContent = "Downloading & verifying SHA-256...";
       try {
-        await invoke("open_release_url", { url: latestReleaseUrl });
+        const msg = await invoke("install_update");
+        updateStatusText.textContent = msg;
+        appendLog("info", msg);
+        openUpdateBtn.classList.add("hidden");
       } catch (e) {
-        appendLog("error", `Failed to open release URL: ${e}`);
+        updateStatusText.textContent = `Auto-update failed — opening release page`;
+        appendLog("error", `Auto-update failed: ${e}`);
+        if (latestReleaseUrl) {
+          try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
+        }
+      } finally {
+        openUpdateBtn.disabled = false;
       }
     });
 
@@ -572,6 +609,8 @@
     const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
     const cfgLiveVoiceEnabled = document.getElementById("cfgLiveVoiceEnabled");
     const cfgShowCursorMovement = document.getElementById("cfgShowCursorMovement");
+    const cfgBackgroundMode = document.getElementById("cfgBackgroundMode");
+    const cfgPrivateCapture = document.getElementById("cfgPrivateCapture");
     const cfgAutoStartup = document.getElementById("cfgAutoStartup");
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
@@ -608,6 +647,8 @@
         cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
         cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
         cfgShowCursorMovement.checked = loadedUserConfig.show_cursor_movement !== false;
+        cfgBackgroundMode.checked = Boolean(loadedUserConfig.background_mode);
+        cfgPrivateCapture.checked = Boolean(loadedUserConfig.private_capture);
         cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
         cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
@@ -629,6 +670,8 @@
         fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
         live_voice_enabled: Boolean(cfgLiveVoiceEnabled.checked),
         show_cursor_movement: Boolean(cfgShowCursorMovement.checked),
+        background_mode: Boolean(cfgBackgroundMode.checked),
+        private_capture: Boolean(cfgPrivateCapture.checked),
         auto_startup: Boolean(cfgAutoStartup.checked),
         live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
@@ -648,6 +691,8 @@
       cfgFastPathEnabled,
       cfgLiveVoiceEnabled,
       cfgShowCursorMovement,
+      cfgBackgroundMode,
+      cfgPrivateCapture,
       cfgAutoStartup,
       cfgLiveModel,
       cfgVadRmsThreshold,

@@ -90,6 +90,7 @@ pub fn normalize_virtual_coord(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i3
 pub struct WinInputInjector {
     safety: Arc<SafetyHookState>,
     smooth_cursor: bool,
+    background_mode: bool,
 }
 
 impl WinInputInjector {
@@ -97,11 +98,17 @@ impl WinInputInjector {
         Self {
             safety,
             smooth_cursor: true,
+            background_mode: false,
         }
     }
 
     pub fn with_smooth_cursor(mut self, enabled: bool) -> Self {
         self.smooth_cursor = enabled;
+        self
+    }
+
+    pub fn with_background_mode(mut self, enabled: bool) -> Self {
+        self.background_mode = enabled;
         self
     }
 
@@ -274,6 +281,9 @@ impl InputInjector for WinInputInjector {
                     let _ = text;
                     Err("SendInput requires Windows".into())
                 }
+            }
+            ActionCommand::Click { x, y } if self.background_mode => {
+                post_click_at_screen_point(*x, *y)
             }
             ActionCommand::Click { x, y }
             | ActionCommand::DoubleClick { x, y }

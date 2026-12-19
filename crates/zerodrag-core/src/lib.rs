@@ -19,6 +19,8 @@ pub enum AgentMode {
     Guide,
     /// Plans and previews every step on the HUD; awaits explicit approval.
     DryRun,
+    /// Acts inside the target app in the background without moving your mouse pointer.
+    Background,
     /// Executes approved actions via UIA and paced SendInput.
     Drive,
 }

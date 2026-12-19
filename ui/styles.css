@@ -273,9 +273,13 @@ html, body {
 
 .command-grid {
   display: grid;
-  grid-template-columns: 1.55fr 1fr;
+  grid-template-columns: 1fr;
   gap: 14px;
   height: 100%;
+}
+
+.command-grid.with-inspector {
+  grid-template-columns: 1.55fr 1fr;
 }
 
 .byok-grid, .windows-grid {

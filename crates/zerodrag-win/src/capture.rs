@@ -59,6 +59,62 @@ pub fn redact_password_rects(bgra: &mut [u8], width: u32, height: u32, rects: &[
     }
 }
 
+/// Masks all pixels outside `keep` (`[left, top, right, bottom]`) to opaque black (`#000000`)
+/// so Private Capture only sends the active foreground window to cloud vision models.
+pub fn mask_outside_rect(bgra: &mut [u8], width: u32, height: u32, keep: [i32; 4]) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let expected_len = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if bgra.len() < expected_len {
+        return;
+    }
+
+    let w_i64 = width as i64;
+    let h_i64 = height as i64;
+    let x0 = (keep[0] as i64).clamp(0, w_i64) as usize;
+    let y0 = (keep[1] as i64).clamp(0, h_i64) as usize;
+    let x1 = (keep[2] as i64).clamp(0, w_i64) as usize;
+    let y1 = (keep[3] as i64).clamp(0, h_i64) as usize;
+    let row_bytes = (width as usize) * 4;
+
+    for y in 0..(height as usize) {
+        let row_start = y * row_bytes;
+        let in_y = y >= y0 && y < y1 && x0 < x1;
+        for x in 0..(width as usize) {
+            if in_y && x >= x0 && x < x1 {
+                continue;
+            }
+            let idx = row_start + x * 4;
+            bgra[idx] = 0x00;
+            bgra[idx + 1] = 0x00;
+            bgra[idx + 2] = 0x00;
+            bgra[idx + 3] = 0xFF;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn foreground_window_rect() -> Option<[i32; 4]> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        if r.right > r.left && r.bottom > r.top {
+            Some([r.left, r.top, r.right, r.bottom])
+        } else {
+            None
+        }
+    }
+}
+
 /// Returns `true` if a duplicated desktop frame should be read back and encoded.
 ///
 /// Always emits when `force_emit` is `true` (e.g., initial capture or after
@@ -167,6 +223,7 @@ pub struct DxgiScreenCapture {
     output_index: u32,
     acquire_timeout_ms: u32,
     password_rects: Arc<RwLock<Vec<[i32; 4]>>>,
+    private_capture: bool,
     force_next_frame: bool,
     #[cfg(windows)]
     state: Option<DxgiState>,
@@ -194,6 +251,7 @@ impl DxgiScreenCapture {
             output_index,
             acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
             password_rects: Arc::new(RwLock::new(Vec::new())),
+            private_capture: false,
             force_next_frame: true,
             #[cfg(windows)]
             state: None,
@@ -209,10 +267,17 @@ impl DxgiScreenCapture {
             output_index,
             acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
             password_rects,
+            private_capture: false,
             force_next_frame: true,
             #[cfg(windows)]
             state: None,
         }
+    }
+
+    /// Enables Private Capture masking so only the active foreground window is visible.
+    pub fn with_private_capture(mut self, enabled: bool) -> Self {
+        self.private_capture = enabled;
+        self
     }
 
     /// Returns a shared handle to update the active password bounding rectangles.
@@ -460,6 +525,12 @@ impl DxgiScreenCapture {
                 state.context.Unmap(staging, 0);
             }
 
+            if self.private_capture
+                && let Some(keep) = foreground_window_rect()
+            {
+                mask_outside_rect(&mut bgra, width, height, keep);
+            }
+
             if let Ok(rects) = self.password_rects.read() {
                 redact_password_rects(&mut bgra, width, height, &rects);
             }
@@ -599,6 +670,21 @@ impl ScreenSource for DxgiScreenCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_outside_rect_keeps_only_foreground_window() {
+        let (w, h) = (4u32, 4u32);
+        let mut bgra = vec![200u8; (w * h * 4) as usize];
+        mask_outside_rect(&mut bgra, w, h, [1, 1, 3, 3]);
+        // Outside (0,0) -> opaque black
+        assert_eq!(&bgra[0..4], &[0, 0, 0, 255]);
+        // Inside (1,1) -> untouched
+        let idx = ((w + 1) * 4) as usize;
+        assert_eq!(&bgra[idx..idx + 4], &[200, 200, 200, 200]);
+        // Outside (3,3) -> opaque black
+        let idx2 = ((3 * w + 3) * 4) as usize;
+        assert_eq!(&bgra[idx2..idx2 + 4], &[0, 0, 0, 255]);
+    }
 
     #[test]
     fn redact_password_rects_inflates_by_4px_and_fills_black() {

@@ -202,6 +202,7 @@ pub enum UiEvent {
 pub fn parse_agent_mode(label: &str) -> AgentMode {
     match label {
         "Dry-Run" | "DryRun" => AgentMode::DryRun,
+        "Background" => AgentMode::Background,
         "Drive" => AgentMode::Drive,
         _ => AgentMode::Guide,
     }
@@ -218,13 +219,20 @@ pub fn build_live_agent(
     String,
 > {
     let planner = MultiProviderPlanner::new(planner_config);
-    let screen = DxgiScreenCapture::new(0);
+    let user_cfg = crate::config::load_user_config();
+    let effective_mode = if mode == AgentMode::Drive && user_cfg.background_mode {
+        AgentMode::Background
+    } else {
+        mode
+    };
+    let screen = DxgiScreenCapture::new(0).with_private_capture(user_cfg.private_capture);
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state))
-        .with_smooth_cursor(crate::config::load_user_config().show_cursor_movement);
+        .with_smooth_cursor(user_cfg.show_cursor_movement)
+        .with_background_mode(effective_mode == AgentMode::Background);
 
     Ok(AgentLoop {
-        mode,
+        mode: effective_mode,
         screen,
         uia,
         planner,
@@ -475,6 +483,7 @@ pub fn spawn_runtime_workers(
 
                 // Goal execution loop with short-term cross-turn context memory.
                 let mut last_context: Option<(String, std::time::Instant)> = None;
+                let mut last_local_cmd: Option<zerodrag_core::ActionCommand> = None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
                     let resolved = resolve_custom_alias(&raw_goal, &custom_aliases);
                     let (goal_slice, quit_after) = split_trailing_quit_self(&resolved);
@@ -490,10 +499,22 @@ pub fn spawn_runtime_workers(
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
 
-                    if fast_path_enabled
-                        && mode != AgentMode::Guide
-                        && let Some(plan) = zerodrag_core::fast_path::try_resolve_local(&goal)
-                    {
+                    let local_plan = if fast_path_enabled && mode != AgentMode::Guide {
+                        if matches!(
+                            goal.trim().to_ascii_lowercase().trim_end_matches(['.', '!']),
+                            "again" | "do it again" | "one more time" | "a little more"
+                        ) {
+                            last_local_cmd
+                                .clone()
+                                .map(zerodrag_core::FastPathPlan::Single)
+                        } else {
+                            zerodrag_core::fast_path::try_resolve_local(&goal)
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some(plan) = local_plan {
                         let injector = WinInputInjector::new(Arc::clone(&worker_safety))
                             .with_smooth_cursor(show_cursor_movement);
                         let gate = SafetyGate;
@@ -515,6 +536,13 @@ pub fn spawn_runtime_workers(
 
                             let line =
                                 zerodrag_core::fast_path::format_action_command(&step.command);
+                            if !matches!(
+                                step.command,
+                                zerodrag_core::ActionCommand::Done { .. }
+                                    | zerodrag_core::ActionCommand::AskUser { .. }
+                            ) {
+                                last_local_cmd = Some(step.command.clone());
+                            }
                             if let zerodrag_core::ActionCommand::Done { ref summary } = step.command
                             {
                                 append_log("INFO", &format!("Done: {summary}"));
@@ -598,7 +626,19 @@ pub fn spawn_runtime_workers(
                         }
                     }
 
-                    let planner_goal = enrich_goal_with_context(&goal, last_context.as_ref());
+                    let base_goal = enrich_goal_with_context(&goal, last_context.as_ref());
+                    let planner_goal = {
+                        let cfg = crate::config::load_user_config();
+                        let fg_title = zerodrag_win::uia::enumerate_visible_windows()
+                            .into_iter()
+                            .find(|w| w.is_foreground)
+                            .map(|w| w.title)
+                            .unwrap_or_default();
+                        match crate::config::format_app_note_context(&cfg.app_notes, &fg_title) {
+                            Some(note) => format!("{base_goal}\n\n{note}"),
+                            None => base_goal,
+                        }
+                    };
                     let _ = ui_tx.send(UiEvent::Status {
                         message: format!("Planning ({mode_label}): {goal}..."),
                     });
@@ -734,6 +774,7 @@ mod tests {
         assert_eq!(parse_agent_mode("Guide"), AgentMode::Guide);
         assert_eq!(parse_agent_mode("Dry-Run"), AgentMode::DryRun);
         assert_eq!(parse_agent_mode("DryRun"), AgentMode::DryRun);
+        assert_eq!(parse_agent_mode("Background"), AgentMode::Background);
         assert_eq!(parse_agent_mode("Drive"), AgentMode::Drive);
         assert_eq!(parse_agent_mode("unknown"), AgentMode::Guide);
     }
