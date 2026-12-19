@@ -21,6 +21,8 @@ pub struct UserConfig {
     pub show_cursor_movement: bool,
     pub background_mode: bool,
     pub private_capture: bool,
+    pub permission_mode: zerodrag_core::PermissionMode,
+    pub excluded_apps: Vec<String>,
 }
 
 impl Default for UserConfig {
@@ -40,6 +42,8 @@ impl Default for UserConfig {
             show_cursor_movement: true,
             background_mode: false,
             private_capture: false,
+            permission_mode: zerodrag_core::PermissionMode::Auto,
+            excluded_apps: Vec::new(),
         }
     }
 }
@@ -255,6 +259,8 @@ mod tests {
             show_cursor_movement: false,
             background_mode: true,
             private_capture: true,
+            permission_mode: zerodrag_core::PermissionMode::Turbo,
+            excluded_apps: vec!["1Password".to_string()],
         };
         cfg.custom_aliases
             .insert("notes".to_string(), "open notepad".to_string());

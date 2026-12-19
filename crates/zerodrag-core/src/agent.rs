@@ -361,7 +361,11 @@ where
             self.repeat_streak = 0;
         }
 
-        let decision = self.gate.evaluate(self.mode, &cmd);
+        let decision = self.gate.evaluate_with_permission(
+            self.mode,
+            crate::safety::active_permission_mode(),
+            &cmd,
+        );
 
         let _ = self
             .events
