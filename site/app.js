@@ -53,20 +53,84 @@
     });
   });
 
-  // How It Works interactive active card selection
-  const howCards = document.querySelectorAll("#howGrid .how-card");
-  howCards.forEach((card) => {
-    const activate = () => {
-      howCards.forEach((c) => c.classList.toggle("active", c === card));
-    };
-    card.addEventListener("click", activate);
-    card.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        activate();
-      }
+  // Frame-first interactive pipeline inspector
+  const sysStages = [
+    {
+      tag: "STAGE 01 · VOICE & PTT",
+      meta: "WASAPI · 16 kHz · HFP Ready",
+      lines: [
+        { cls: "", left: "Launch state", right: "Paused (zero noise triggers)" },
+        { cls: "blue", left: "Hold Right Ctrl", right: "PTT bypasses VAD while held" },
+        { cls: "", left: "Bluetooth mic", right: "Silent sidecar keeps SCO alive" },
+        { cls: "accent", left: "Live session", right: "Persistent GeminiLiveSession WS" },
+      ],
+    },
+    {
+      tag: "STAGE 02 · PERCEPTION",
+      meta: "DXGI + UIA Delta Diff",
+      lines: [
+        { cls: "blue", left: "+ #24 [Button]", right: 'Play "Starboy"' },
+        { cls: "accent", left: "~ #08 [ComboBox]", right: 'Search: "Starboy"' },
+        { cls: "", left: "- #19 [Pane]", right: "Loading spinner removed" },
+        { cls: "warn", left: "#31 [PasswordBox]", right: "[REDACTED] before upload" },
+      ],
+    },
+    {
+      tag: "STAGE 03 · ROUTER & SAFETY GATE",
+      meta: "Deterministic Rust Policy",
+      lines: [
+        { cls: "blue", left: '"turn volume down"', right: 'fast_path → press "volume_down" (<5 ms)' },
+        { cls: "blue", left: '"open bluetooth settings"', right: 'fast_path → launch "ms-settings:bluetooth"' },
+        { cls: "", left: '"play Starboy"', right: "vision planner (BYOK / Ollama)" },
+        { cls: "warn", left: 'launch "cmd.exe"', right: "Tier3Critical → paused for approval" },
+      ],
+    },
+    {
+      tag: "STAGE 04 · NATIVE ACT",
+      meta: "Win32 SendInput · UIA Invoke",
+      lines: [
+        { cls: "blue", left: "Coordinate map", right: "(x - vx) * 65535 / (vw - 1)" },
+        { cls: "", left: "Cursor motion", right: "Optional 8-step ease (64 ms)" },
+        { cls: "accent", left: "Media & volume", right: "VK_VOLUME_UP / DOWN / MUTE" },
+        { cls: "", left: "Kill switch", right: "Esc × 2 (400 ms) + takeover pause" },
+      ],
+    },
+  ];
+
+  const sysTag = document.getElementById("sysStageTag");
+  const sysMeta = document.getElementById("sysStageMeta");
+  const sysBody = document.getElementById("sysStageBody");
+  const sysTabs = document.querySelectorAll("#sysFrame .sys-tab");
+
+  function renderSysStage(idx) {
+    const s = sysStages[idx];
+    if (!s || !sysBody) return;
+    sysTabs.forEach((t, i) => {
+      const on = i === idx;
+      t.classList.toggle("active", on);
+      t.setAttribute("aria-selected", String(on));
+    });
+    if (sysTag) sysTag.textContent = s.tag;
+    if (sysMeta) sysMeta.textContent = s.meta;
+    sysBody.innerHTML = "";
+    s.lines.forEach((l) => {
+      const row = document.createElement("div");
+      row.className = `sys-line${l.cls ? " " + l.cls : ""}`;
+      const strong = document.createElement("strong");
+      strong.textContent = l.left;
+      const span = document.createElement("span");
+      span.textContent = l.right;
+      row.append(strong, span);
+      sysBody.appendChild(row);
+    });
+  }
+
+  sysTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      renderSysStage(Number(tab.dataset.stage) || 0);
     });
   });
+  renderSysStage(0);
 
   // Copy buttons
   document.querySelectorAll("[data-copy-target]").forEach((btn) => {
