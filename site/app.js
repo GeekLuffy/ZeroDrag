@@ -625,6 +625,62 @@
       },
     },
     {
+      island: '"Open Gmail and compose a draft"',
+      steps: [
+        { text: "Opened mail.google.com", time: "0.3 s" },
+        { text: "Opened Compose draft", time: "0.5 s" },
+        { text: "Stopped before sending", time: "Safe" },
+      ],
+      html: `
+        <div class="real-win rw-gmail">
+          <div class="rw-chrome">
+            <span class="rw-brand"><img src="./assets/apps/gmail.svg" alt="Gmail" />Gmail</span>
+            <span class="yt-url-bar"><span class="lock">&#128274;</span><span id="gmUrl">https://mail.google.com/mail/u/0/</span></span>
+            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+          </div>
+          <div class="gm-shell">
+            <div class="gm-side">
+              <div class="gm-compose" id="gmCompBtn">Compose</div>
+              <div class="gm-nav on">Inbox</div>
+              <div class="gm-nav">Starred</div>
+              <div class="gm-nav">Drafts</div>
+            </div>
+            <div class="gm-main">
+              <div class="gm-search">Search mail</div>
+              <div class="gm-row" id="gmRow1">
+                <strong>GitHub</strong>
+                <span class="gm-subj">[ZeroDrag] Release v1.1.0 published</span>
+                <span class="gm-time">9:32</span>
+              </div>
+              <div class="gm-row">
+                <strong>Linear</strong>
+                <span class="gm-subj">Weekly sprint summary &middot; 4 closed</span>
+                <span class="gm-time">8:14</span>
+              </div>
+              <div class="gm-row">
+                <strong>Team Notes</strong>
+                <span class="gm-subj">Project demo checklist ready</span>
+                <span class="gm-time">Yesterday</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `,
+      run: () => {
+        setStatus("Open Gmail");
+        markStep(0);
+        moveCursor("16%", "28%", 450, () => {
+          const u = document.getElementById("gmUrl");
+          if (u) u.textContent = "https://mail.google.com/mail/?view=cm&fs=1";
+          markStep(1);
+          moveCursor("56%", "46%", 620, () => {
+            document.getElementById("gmRow1")?.classList.add("active");
+            markStep(2);
+          });
+        });
+      },
+    },
+    {
       island: '"Calculate 12 times 4"',
       steps: [
         { text: "Opened Calculator", time: "0.3 s" },
