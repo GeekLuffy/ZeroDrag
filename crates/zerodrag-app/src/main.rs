@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod doctor;
 mod live;
 mod mcp;
 mod planner;
@@ -37,6 +38,7 @@ enum RunMode {
     Gui,
     HeadlessDemo { goal: String },
     Mcp,
+    Doctor,
 }
 
 fn parse_args<I>(args: I) -> RunMode
@@ -47,6 +49,9 @@ where
     while let Some(arg) = iter.next() {
         if arg == "--mcp" {
             return RunMode::Mcp;
+        }
+        if arg == "--doctor" {
+            return RunMode::Doctor;
         }
         if arg == "--headless-demo" {
             let goal = iter
@@ -494,7 +499,19 @@ fn main() {
     match parse_args(std::env::args()) {
         RunMode::HeadlessDemo { goal } => run_headless_demo(goal),
         RunMode::Mcp => run_mcp(),
+        RunMode::Doctor => run_doctor_cli(),
         RunMode::Gui => run_gui(),
+    }
+}
+
+fn run_doctor_cli() {
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("Failed to initialize Tokio runtime");
+        return;
+    };
+    let report = rt.block_on(doctor::run_doctor());
+    if let Ok(json) = serde_json::to_string_pretty(&report) {
+        println!("{json}");
     }
 }
 

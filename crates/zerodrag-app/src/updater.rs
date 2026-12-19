@@ -1,6 +1,9 @@
+use std::io::Write;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_API_URL: &str =
@@ -67,34 +70,8 @@ pub fn cleanup_old_update_binary() {
     }
 }
 
-fn file_sha256_upper(path: &std::path::Path) -> Result<String, String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let escaped = path.to_string_lossy().replace('\'', "''");
-        let cmd = format!("(Get-FileHash -LiteralPath '{escaped}' -Algorithm SHA256).Hash");
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &cmd])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("hash check failed: {e}"))?;
-        if !out.status.success() {
-            return Err("Get-FileHash returned non-zero status".into());
-        }
-        let hash = String::from_utf8_lossy(&out.stdout)
-            .trim()
-            .to_ascii_uppercase();
-        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err("invalid SHA-256 output".into());
-        }
-        Ok(hash)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        Err("in-place update requires Windows".into())
-    }
+fn hex_upper(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
 
 /// Downloads the latest `zerodrag.exe` release asset, verifies its SHA-256 against
@@ -154,30 +131,46 @@ pub async fn download_and_install_update() -> Result<String, String> {
     let expected_hash = parse_sha256sums(&sums_text, "zerodrag.exe")
         .ok_or_else(|| "SHA256SUMS.txt has no valid hash for zerodrag.exe".to_string())?;
 
-    let exe_bytes = client
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
+    let new_path = current_exe.with_extension("exe.new");
+    let old_path = current_exe.with_extension("exe.old");
+
+    let mut stream = client
         .get(&exe_url)
         .send()
         .await
         .map_err(|e| format!("binary download failed: {e}"))?
         .error_for_status()
         .map_err(|e| format!("binary HTTP error: {e}"))?
-        .bytes()
-        .await
-        .map_err(|e| format!("binary read failed: {e}"))?;
+        .bytes_stream();
 
-    let current_exe =
-        std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
-    let new_path = current_exe.with_extension("exe.new");
-    let old_path = current_exe.with_extension("exe.old");
-    std::fs::write(&new_path, &exe_bytes).map_err(|e| format!("write failed: {e}"))?;
-
-    let actual_hash = match file_sha256_upper(&new_path) {
-        Ok(h) => h,
-        Err(e) => {
+    let mut file = std::fs::File::create(&new_path).map_err(|e| format!("write failed: {e}"))?;
+    let mut hasher = Sha256::new();
+    while let Some(chunk) = stream.next().await {
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(&new_path);
+                return Err(format!("binary stream error: {e}"));
+            }
+        };
+        if let Err(e) = file.write_all(&bytes) {
+            drop(file);
             let _ = std::fs::remove_file(&new_path);
-            return Err(e);
+            return Err(format!("write failed: {e}"));
         }
-    };
+        hasher.update(&bytes);
+    }
+    if let Err(e) = file.flush() {
+        drop(file);
+        let _ = std::fs::remove_file(&new_path);
+        return Err(format!("flush failed: {e}"));
+    }
+    drop(file);
+
+    let actual_hash = hex_upper(&hasher.finalize());
     if actual_hash != expected_hash {
         let _ = std::fs::remove_file(&new_path);
         return Err("SHA-256 verification failed — update aborted".into());
