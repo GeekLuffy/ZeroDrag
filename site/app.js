@@ -53,86 +53,140 @@
     });
   });
 
-  // Frame-first interactive pipeline inspector with rich animated scenes
+  // Frame-first interactive pipeline inspector with calm nested UI widgets
   const sysStages = [
     {
       tag: "STAGE 01 · VOICE & PTT",
-      meta: "WASAPI · 16 kHz · HFP Ready",
+      meta: "WASAPI · HFP Ready",
       html: `
-        <div class="scene-card">
-          <div class="scene-voice-top">
-            <span class="scene-pill"><i></i> Bluetooth HFP Ready</span>
-            <span class="scene-pill peach">Persistent WS</span>
-          </div>
-          <div class="scene-eq" aria-hidden="true">
-            <span></span><span></span><span></span><span></span><span></span><span></span>
-            <span></span><span></span><span></span><span></span><span></span><span></span>
-          </div>
-          <div class="scene-keys">
-            <span>Starts paused — zero noise triggers</span>
-            <kbd class="scene-key-cap">Hold Right Ctrl</kbd>
+        <div class="ui-tray">
+          <div class="ui-tray-label">Listening</div>
+          <div class="ui-card">
+            <div class="ui-card-head">
+              <strong><img src="./logo.svg" alt="" width="15" height="15" /> Voice session</strong>
+              <span class="ui-head-right"><span>Paused</span><kbd>Right Ctrl</kbd></span>
+            </div>
+            <div class="ui-diff-stack">
+              <div class="ui-diff-row">
+                <div class="ui-thumb changed"><i></i><i></i><i></i></div>
+                <div class="ui-diff-meta">
+                  <strong>Bluetooth HFP mic awake</strong>
+                  <span>Silent communications sidecar active</span>
+                </div>
+                <span class="ui-badge allow">Ready</span>
+              </div>
+              <div class="ui-diff-row">
+                <div class="ui-thumb"><i></i><i></i><i></i></div>
+                <div class="ui-diff-meta">
+                  <strong>Background noise ignored</strong>
+                  <span>Starts paused until Start or Right Ctrl</span>
+                </div>
+                <span class="ui-badge skip">Idle</span>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="sys-line blue"><strong>Auto-gain + sidecar</strong><span>Wakes Bluetooth headset mic on launch</span></div>
       `,
     },
     {
       tag: "STAGE 02 · PERCEPTION",
-      meta: "DXGI + UIA Delta Diff",
+      meta: "DXGI + UIA Delta",
       html: `
-        <div class="scene-card">
-          <div class="scene-voice-top">
-            <span class="scene-pill emerald"><i></i> Scanning active window</span>
-            <span class="mono-dim">delta + / - / ~</span>
-          </div>
-          <div class="scene-screen">
-            <div class="scene-scanline" aria-hidden="true"></div>
-            <div class="scene-el hl"><span>+ #24 [Button] Play "Starboy"</span><span>match</span></div>
-            <div class="scene-el"><span>~ #08 [ComboBox] Search</span><span>updated</span></div>
-            <div class="scene-el redact"><span>#31 [PasswordBox]</span><span class="redact-bar" title="Redacted"></span></div>
+        <div class="ui-tray">
+          <div class="ui-tray-label">Frames</div>
+          <div class="ui-card">
+            <div class="ui-card-head">
+              <strong><img src="./logo.svg" alt="" width="15" height="15" /> Screen &rarr; Gemini</strong>
+              <span class="ui-head-right"><span>9:41</span></span>
+            </div>
+            <div class="ui-diff-stack">
+              <div class="ui-diff-row">
+                <div class="ui-thumb changed"><i></i><i></i><i></i></div>
+                <div class="ui-diff-meta">
+                  <strong>Search field changed</strong>
+                  <span>09:41:02.48 &middot; PasswordBox redacted</span>
+                </div>
+                <span class="ui-badge sent">Sent</span>
+              </div>
+              <div class="ui-diff-row">
+                <div class="ui-thumb"><i></i><i></i><i></i></div>
+                <div class="ui-diff-meta">
+                  <strong>No change</strong>
+                  <span>09:41:02.86 &middot; unchanged frame</span>
+                </div>
+                <span class="ui-badge skip">Skipped</span>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="sys-line"><strong>Local privacy</strong><span>Password rects black-boxed before JPEG encode</span></div>
       `,
     },
     {
       tag: "STAGE 03 · ROUTER & SAFETY GATE",
-      meta: "Deterministic Rust Policy",
+      meta: "Deterministic Rust",
       html: `
-        <div class="scene-card">
-          <div class="scene-fork">
-            <div class="fork-lane fast">
-              <span class="scene-pill emerald">Fast-Path · 0 API</span>
-              <span class="fork-cmd">"turn volume down"</span>
-              <span class="fork-result">press "volume_down" (&lt;5 ms)</span>
+        <div class="ui-tray">
+          <div class="ui-tray-label">Policy</div>
+          <div class="ui-card">
+            <div class="ui-card-head">
+              <strong>SafetyGate evaluation</strong>
+              <span class="ui-head-right"><span>4 tiers</span></span>
             </div>
-            <div class="fork-lane gate">
-              <span class="scene-pill amber">SafetyGate · Tier3</span>
-              <span class="fork-cmd">launch "cmd.exe"</span>
-              <span class="fork-result">Paused · user approval required</span>
+            <div class="ui-diff-stack">
+              <div class="ui-diff-row">
+                <div class="ui-thumb changed"><i></i><i></i><i></i></div>
+                <div class="ui-diff-meta">
+                  <strong>"turn volume down"</strong>
+                  <span>press "volume_down" &middot; 0 API calls</span>
+                </div>
+                <span class="ui-badge allow">Allowed</span>
+              </div>
+              <div class="ui-diff-row">
+                <div class="ui-thumb"><i></i><i></i><i></i></div>
+                <div class="ui-diff-meta">
+                  <strong>launch "cmd.exe"</strong>
+                  <span>Tier3Critical &middot; waiting for approval</span>
+                </div>
+                <span class="ui-badge pause">Paused</span>
+              </div>
             </div>
           </div>
         </div>
-        <div class="sys-line accent"><strong>Everyday apps direct</strong><span>Spotify, Settings, Task Manager, ms-settings:</span></div>
       `,
     },
     {
       tag: "STAGE 04 · NATIVE ACT",
-      meta: "Win32 SendInput · UIA Invoke",
+      meta: "SendInput · UIA Invoke",
       html: `
-        <div class="scene-card">
-          <div class="scene-voice-top">
-            <span class="scene-pill peach"><i></i> Eased cursor (64 ms)</span>
-            <span class="scene-pill emerald">Esc × 2 armed</span>
-          </div>
-          <div class="scene-track" aria-hidden="true">
-            <div class="track-grid"></div>
-            <div class="track-target"></div>
-            <svg class="track-cursor" viewBox="0 0 24 24" fill="currentColor"><path d="M4 2l16 11-7 1.5L9.5 21 4 2z"/></svg>
-          </div>
-          <div class="scene-keys">
-            <span>Exact 1366p → 4K → multi-monitor math</span>
-            <code>0..65535</code>
+        <div class="ui-tray">
+          <div class="ui-tray-label">Now</div>
+          <div class="ui-card">
+            <div class="ui-card-head">
+              <strong>Play Starboy on Spotify</strong>
+              <span class="ui-head-right"><span>0:07</span><span class="ui-stop-btn"><i></i>Stop</span></span>
+            </div>
+            <ol class="ui-timeline">
+              <li class="ui-step done">
+                <span class="ui-step-l"><span class="ui-dot">&#10003;</span>Heard "play Starboy on Spotify"</span>
+                <span class="ui-step-t">0.9 s</span>
+              </li>
+              <li class="ui-step done">
+                <span class="ui-step-l"><span class="ui-dot">&#10003;</span>Launched Spotify (local)</span>
+                <span class="ui-step-t">0.4 s</span>
+              </li>
+              <li class="ui-step done">
+                <span class="ui-step-l"><span class="ui-dot">&#10003;</span>Typed "Starboy{ENTER}"</span>
+                <span class="ui-step-t">0.8 s</span>
+              </li>
+              <li class="ui-step running">
+                <span class="ui-step-l"><span class="ui-dot"></span>Verify matching artist</span>
+                <span class="ui-step-t">in 1 s</span>
+              </li>
+              <li class="ui-step">
+                <span class="ui-step-l"><span class="ui-dot"></span>Done &amp; armed Esc &times; 2</span>
+                <span class="ui-step-t">&mdash;</span>
+              </li>
+            </ol>
           </div>
         </div>
       `,
