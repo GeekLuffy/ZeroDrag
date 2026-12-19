@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" role="img" aria-label="ZeroDrag logo">
+  <rect x="4" y="4" width="248" height="248" rx="56" fill="#111318"/>
+  <rect x="4.5" y="4.5" width="247" height="247" rx="55.5" stroke="#FFFFFF" stroke-opacity="0.1"/>
+  <!-- Upper aerodynamic Z wing -->
+  <path d="M47 57H189L101 145H61L117 89H47V57Z" fill="#F8FAFC"/>
+  <!-- Lower aerodynamic Z wing (180-deg symmetric twin) -->
+  <path d="M209 199H67L155 111H195L139 167H209V199Z" fill="#94A3B8"/>
+</svg>
