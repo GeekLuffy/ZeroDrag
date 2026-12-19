@@ -227,33 +227,162 @@
       </div>
     </section>
 
-    <!-- Operational modes strip -->
-    <section class="editorial-strip">
+    <!-- Model logo bar -->
+    <section class="models-bar">
       <div class="container reveal">
-        <div class="modes-strip">
-          <div class="mode-item">
-            <span class="mode-code">01</span>
-            <strong>Guide</strong>
-            <span>Highlights exact targets. Input injector stays strictly off.</span>
-          </div>
-          <div class="mode-item">
-            <span class="mode-code">02</span>
-            <strong>Dry-Run</strong>
-            <span>Plans every step and risk tier. Waits for your approval.</span>
-          </div>
-          <div class="mode-item">
-            <span class="mode-code mode-peach">03</span>
-            <strong>Drive</strong>
-            <span>Executes verified UIA patterns and keys. Yields on takeover.</span>
-          </div>
-          <div class="mode-item">
-            <span class="mode-code mode-blue">04</span>
-            <strong>Paused</strong>
-            <span>Default on launch. Zero background noise triggers.</span>
-          </div>
+        <p class="models-label">Works with the model you pick</p>
+        <div class="models-row" aria-label="Supported model providers">
+          <span class="model-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2z"/></svg>
+            Gemini
+          </span>
+          <span class="model-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3.6 9h16.8M3.6 15h16.8"/></svg>
+            OpenAI
+          </span>
+          <span class="model-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19L10.5 5 17 19M6.5 14h8M19.5 5v14"/></svg>
+            Anthropic
+          </span>
+          <span class="model-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M14 6l6 6-6 6M10 6l-6 6 6 6"/></svg>
+            OpenRouter
+          </span>
+          <span class="model-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 17v-5a7 7 0 0 1 14 0v5M8 17h8M10 10h.01M14 10h.01"/></svg>
+            Ollama
+          </span>
+          <span class="model-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>
+            LM Studio
+          </span>
+          <span class="model-item">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l5 12L14 6M17 6l3 12"/></svg>
+            vLLM
+          </span>
         </div>
       </div>
     </section>
+
+    <div class="container"><div class="dotted-rule" aria-hidden="true"></div></div>
+
+    <!-- How It Works (4-step editorial showcase) -->
+    <section id="how-it-works" class="section how-section">
+      <div class="container">
+        <div class="how-head reveal">
+          <p class="eyebrow">HOW IT WORKS</p>
+          <h2>From your voice to<br />a click, in four steps</h2>
+          <p class="section-sub">
+            You talk. ZeroDrag reads the screen, acts locally or through your model, and pauses before anything risky.
+          </p>
+          <a class="btn btn-dark-pill" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.36-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.8c.85 0 1.7.12 2.5.35 1.9-1.32 2.74-1.05 2.74-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.26 10.26 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/>
+            </svg>
+            Get it on GitHub
+          </a>
+        </div>
+
+        <div class="how-grid reveal" id="howGrid">
+          <!-- Step 1: Talk (featured wider card with live HUD preview) -->
+          <article class="how-card how-card-featured active" data-step="0" tabindex="0">
+            <div class="how-card-body">
+              <h3>Talk</h3>
+              <p>Hold Right Ctrl and say what you want. Starts paused so background noise never triggers.</p>
+
+              <ol class="how-steps">
+                <li>
+                  <span class="how-step-ico ico-blue" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h2M11 10h2M15 10h2M8 14h8"/></svg>
+                  </span>
+                  Hold Right Ctrl
+                </li>
+                <li>
+                  <span class="how-step-ico ico-peach" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                  </span>
+                  Say what you want
+                </li>
+                <li>
+                  <span class="how-step-ico ico-soft" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 10-12h-7l1-8z"/></svg>
+                  </span>
+                  Runs locally in &lt;50&nbsp;ms when possible
+                </li>
+              </ol>
+            </div>
+
+            <div class="how-art how-art-hud">
+              <div class="how-mini-hud">
+                <div class="how-mini-top">
+                  <span class="how-mini-brand">
+                    <img src="./logo.svg" alt="" width="14" height="14" />
+                    ZeroDrag
+                  </span>
+                  <span class="how-mini-state"><i></i> Paused · Ready</span>
+                </div>
+                <div class="how-mini-input">
+                  <span class="how-mini-mic" aria-hidden="true">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/></svg>
+                  </span>
+                  <span class="how-mini-ph">Ask ZeroDrag to do anything</span>
+                  <kbd>RCtrl</kbd>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Step 2: It sees -->
+          <article class="how-card" data-step="1" tabindex="0">
+            <div class="how-card-body">
+              <h3>It sees</h3>
+              <p>Fresh DXGI frames and compact UIA delta snapshots (<code>+</code>/<code>-</code>/<code>~</code>) with passwords redacted locally.</p>
+            </div>
+            <div class="how-art how-art-sees" aria-hidden="true">
+              <svg class="how-motif" viewBox="0 0 120 120" fill="none">
+                <circle cx="60" cy="60" r="36" class="m-ring"/>
+                <path d="M36 48V38h10M74 38h10v10M84 72v10H74M46 82H36V72" class="m-corner"/>
+                <circle cx="60" cy="60" r="11" class="m-core-blue"/>
+                <circle cx="60" cy="60" r="4" fill="#ededed"/>
+              </svg>
+            </div>
+          </article>
+
+          <!-- Step 3: It acts -->
+          <article class="how-card" data-step="2" tabindex="0">
+            <div class="how-card-body">
+              <h3>It acts</h3>
+              <p>Executes verified UIA patterns, volume/media keys, and paced keystrokes one step at a time.</p>
+            </div>
+            <div class="how-art how-art-acts" aria-hidden="true">
+              <svg class="how-motif" viewBox="0 0 120 120" fill="none">
+                <circle cx="54" cy="48" r="24" class="m-ripple"/>
+                <circle cx="54" cy="48" r="12" class="m-ripple m-ripple-2"/>
+                <path d="M48 44l30 17-12 3-4 13-14-33z" class="m-pointer"/>
+              </svg>
+            </div>
+          </article>
+
+          <!-- Step 4: You stay in charge -->
+          <article class="how-card" data-step="3" tabindex="0">
+            <div class="how-card-body">
+              <h3>You stay in charge</h3>
+              <p>Everyday apps run direct. Shells, deletes, and secrets pause for your approval or double-Esc.</p>
+            </div>
+            <div class="how-art how-art-safe" aria-hidden="true">
+              <svg class="how-motif" viewBox="0 0 120 120" fill="none">
+                <circle cx="60" cy="60" r="30" class="m-shield-glow"/>
+                <path d="M60 32l24 9v18c0 16-10 28-24 33-14-5-24-17-24-33V41l24-9z" class="m-shield"/>
+                <rect x="53" y="51" width="5" height="18" rx="2.5" fill="#141210"/>
+                <rect x="62" y="51" width="5" height="18" rx="2.5" fill="#141210"/>
+              </svg>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dotted-rule" aria-hidden="true"></div></div>
 
     <!-- Features Bento -->
     <section id="features" class="section">

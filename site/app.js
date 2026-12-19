@@ -53,6 +53,21 @@
     });
   });
 
+  // How It Works interactive active card selection
+  const howCards = document.querySelectorAll("#howGrid .how-card");
+  howCards.forEach((card) => {
+    const activate = () => {
+      howCards.forEach((c) => c.classList.toggle("active", c === card));
+    };
+    card.addEventListener("click", activate);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        activate();
+      }
+    });
+  });
+
   // Copy buttons
   document.querySelectorAll("[data-copy-target]").forEach((btn) => {
     btn.addEventListener("click", async () => {
