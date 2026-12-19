@@ -251,45 +251,45 @@
       <div class="container">
         <div class="sys-head reveal">
           <p class="eyebrow">HOW ZERODRAG WORKS</p>
-          <h2>Deterministic where it matters.<br />Model-powered when it needs to see.</h2>
+          <h2>Simple to talk to.<br />Careful with your computer.</h2>
         </div>
 
         <div class="sys-frame reveal" id="sysFrame">
-          <div class="sys-nav" role="tablist" aria-label="Pipeline stages">
+          <div class="sys-nav" role="tablist" aria-label="How ZeroDrag works">
             <button type="button" class="sys-tab active" role="tab" aria-selected="true" data-stage="0">
               <span class="sys-num">01</span>
               <span class="sys-copy">
                 <strong>Listen</strong>
-                <span>Starts paused. Hold Right Ctrl or toggle Start to capture over Bluetooth HFP.</span>
+                <span>Hold Right Ctrl and speak. Stays quiet until you ask, so background noise never triggers it.</span>
               </span>
             </button>
             <button type="button" class="sys-tab" role="tab" aria-selected="false" data-stage="1">
               <span class="sys-num">02</span>
               <span class="sys-copy">
-                <strong>Perceive</strong>
-                <span>DXGI frames + compact UIA delta trees. Password fields black-boxed locally.</span>
+                <strong>Look at screen</strong>
+                <span>Checks only what changed on your screen. Passwords stay hidden before anything leaves your PC.</span>
               </span>
             </button>
             <button type="button" class="sys-tab" role="tab" aria-selected="false" data-stage="2">
               <span class="sys-num">03</span>
               <span class="sys-copy">
-                <strong>Decide</strong>
-                <span>Everyday commands resolve in Rust (&lt;50&nbsp;ms). Shells pause at SafetyGate.</span>
+                <strong>Decide safely</strong>
+                <span>Everyday commands run right away. Risky actions pause and ask for your okay first.</span>
               </span>
             </button>
             <button type="button" class="sys-tab" role="tab" aria-selected="false" data-stage="3">
               <span class="sys-num">04</span>
               <span class="sys-copy">
-                <strong>Act</strong>
-                <span>Normalized multi-res clicks, native media keys, and double-Esc abort armed.</span>
+                <strong>Do it for you</strong>
+                <span>Opens apps, adjusts volume, clicks, and types — tap Esc twice anytime to stop right away.</span>
               </span>
             </button>
           </div>
 
           <div class="sys-stage" aria-live="polite">
             <div class="sys-stage-bar">
-              <span class="sys-stage-tag" id="sysStageTag">STAGE 01 · VOICE &amp; PTT</span>
-              <span class="sys-stage-meta" id="sysStageMeta">WASAPI · 16 kHz</span>
+              <span class="sys-stage-tag" id="sysStageTag">STEP 1 · LISTEN</span>
+              <span class="sys-stage-meta" id="sysStageMeta">Headset ready</span>
             </div>
             <div class="sys-stage-body" id="sysStageBody"></div>
           </div>
@@ -355,23 +355,6 @@
             <h3>Dedicated Settings</h3>
             <p>Instant auto-save (<code>Ctrl+5</code>) for auto-startup, smooth cursor, VAD threshold, and live model.</p>
           </article>
-        </div>
-      </div>
-    </section>
-
-    <!-- Architecture -->
-    <section id="architecture" class="section section-alt">
-      <div class="container">
-        <div class="section-head reveal">
-          <p class="eyebrow">Architecture</p>
-          <h2>Six small Rust crates. Bounded in-process channels.</h2>
-          <p class="section-sub">
-            No hidden daemons or bundled runtimes — just one Tokio pipeline wired directly into Windows&nbsp;11.
-          </p>
-        </div>
-
-        <div class="pipeline-wrap reveal">
-          <img class="arch-wireframe" src="./assets/pipeline-flow.svg" alt="ZeroDrag architecture pipeline: Perceive, Route and Plan, SafetyGate, Act" width="1060" height="220" />
         </div>
       </div>
     </section>

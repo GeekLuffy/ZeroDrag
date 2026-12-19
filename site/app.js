@@ -53,35 +53,35 @@
     });
   });
 
-  // Frame-first interactive pipeline inspector with calm nested UI widgets
+  // Plain-English interactive 4-step walkthrough
   const sysStages = [
     {
-      tag: "STAGE 01 · VOICE & PTT",
-      meta: "WASAPI · HFP Ready",
+      tag: "STEP 1 · LISTEN",
+      meta: "Headset ready",
       html: `
         <div class="ui-tray">
           <div class="ui-tray-label">Listening</div>
           <div class="ui-card">
             <div class="ui-card-head">
-              <strong><img src="./logo.svg" alt="" width="15" height="15" /> Voice session</strong>
+              <strong><img src="./logo.svg" alt="" width="15" height="15" /> Voice control</strong>
               <span class="ui-head-right"><span>Paused</span><kbd>Right Ctrl</kbd></span>
             </div>
             <div class="ui-diff-stack">
               <div class="ui-diff-row">
                 <div class="ui-thumb changed"><i></i><i></i><i></i></div>
                 <div class="ui-diff-meta">
-                  <strong>Bluetooth HFP mic awake</strong>
-                  <span>Silent communications sidecar active</span>
+                  <strong>Bluetooth headset mic ready</strong>
+                  <span>Works the moment you open ZeroDrag</span>
                 </div>
                 <span class="ui-badge allow">Ready</span>
               </div>
               <div class="ui-diff-row">
                 <div class="ui-thumb"><i></i><i></i><i></i></div>
                 <div class="ui-diff-meta">
-                  <strong>Background noise ignored</strong>
-                  <span>Starts paused until Start or Right Ctrl</span>
+                  <strong>Ignores background noise</strong>
+                  <span>Waits until you hold Right Ctrl or click Start</span>
                 </div>
-                <span class="ui-badge skip">Idle</span>
+                <span class="ui-badge skip">Quiet</span>
               </div>
             </div>
           </div>
@@ -89,30 +89,30 @@
       `,
     },
     {
-      tag: "STAGE 02 · PERCEPTION",
-      meta: "DXGI + UIA Delta",
+      tag: "STEP 2 · LOOK AT SCREEN",
+      meta: "Private by default",
       html: `
         <div class="ui-tray">
-          <div class="ui-tray-label">Frames</div>
+          <div class="ui-tray-label">Screen check</div>
           <div class="ui-card">
             <div class="ui-card-head">
-              <strong><img src="./logo.svg" alt="" width="15" height="15" /> Screen &rarr; Gemini</strong>
+              <strong><img src="./logo.svg" alt="" width="15" height="15" /> Screen &rarr; AI model</strong>
               <span class="ui-head-right"><span>9:41</span></span>
             </div>
             <div class="ui-diff-stack">
               <div class="ui-diff-row">
                 <div class="ui-thumb changed"><i></i><i></i><i></i></div>
                 <div class="ui-diff-meta">
-                  <strong>Search field changed</strong>
-                  <span>09:41:02.48 &middot; PasswordBox redacted</span>
+                  <strong>Search bar updated</strong>
+                  <span>Only changed parts are sent &middot; passwords hidden</span>
                 </div>
                 <span class="ui-badge sent">Sent</span>
               </div>
               <div class="ui-diff-row">
                 <div class="ui-thumb"><i></i><i></i><i></i></div>
                 <div class="ui-diff-meta">
-                  <strong>No change</strong>
-                  <span>09:41:02.86 &middot; unchanged frame</span>
+                  <strong>Nothing changed</strong>
+                  <span>Skipped to keep things fast and private</span>
                 </div>
                 <span class="ui-badge skip">Skipped</span>
               </div>
@@ -122,32 +122,32 @@
       `,
     },
     {
-      tag: "STAGE 03 · ROUTER & SAFETY GATE",
-      meta: "Deterministic Rust",
+      tag: "STEP 3 · DECIDE SAFELY",
+      meta: "Always asks on risk",
       html: `
         <div class="ui-tray">
-          <div class="ui-tray-label">Policy</div>
+          <div class="ui-tray-label">Safety check</div>
           <div class="ui-card">
             <div class="ui-card-head">
-              <strong>SafetyGate evaluation</strong>
-              <span class="ui-head-right"><span>4 tiers</span></span>
+              <strong>Before running any action</strong>
+              <span class="ui-head-right"><span>Protected</span></span>
             </div>
             <div class="ui-diff-stack">
               <div class="ui-diff-row">
                 <div class="ui-thumb changed"><i></i><i></i><i></i></div>
                 <div class="ui-diff-meta">
-                  <strong>"turn volume down"</strong>
-                  <span>press "volume_down" &middot; 0 API calls</span>
+                  <strong>"Turn volume down"</strong>
+                  <span>Simple task &middot; runs instantly on your PC</span>
                 </div>
-                <span class="ui-badge allow">Allowed</span>
+                <span class="ui-badge allow">Runs now</span>
               </div>
               <div class="ui-diff-row">
                 <div class="ui-thumb"><i></i><i></i><i></i></div>
                 <div class="ui-diff-meta">
-                  <strong>launch "cmd.exe"</strong>
-                  <span>Tier3Critical &middot; waiting for approval</span>
+                  <strong>"Open command prompt"</strong>
+                  <span>System tool &middot; waits for your approval</span>
                 </div>
-                <span class="ui-badge pause">Paused</span>
+                <span class="ui-badge pause">Asks first</span>
               </div>
             </div>
           </div>
@@ -155,8 +155,8 @@
       `,
     },
     {
-      tag: "STAGE 04 · NATIVE ACT",
-      meta: "SendInput · UIA Invoke",
+      tag: "STEP 4 · DO IT FOR YOU",
+      meta: "Esc twice to stop",
       html: `
         <div class="ui-tray">
           <div class="ui-tray-label">Now</div>
@@ -171,19 +171,19 @@
                 <span class="ui-step-t">0.9 s</span>
               </li>
               <li class="ui-step done">
-                <span class="ui-step-l"><span class="ui-dot">&#10003;</span>Launched Spotify (local)</span>
+                <span class="ui-step-l"><span class="ui-dot">&#10003;</span>Opened Spotify</span>
                 <span class="ui-step-t">0.4 s</span>
               </li>
               <li class="ui-step done">
-                <span class="ui-step-l"><span class="ui-dot">&#10003;</span>Typed "Starboy{ENTER}"</span>
+                <span class="ui-step-l"><span class="ui-dot">&#10003;</span>Searched "Starboy"</span>
                 <span class="ui-step-t">0.8 s</span>
               </li>
               <li class="ui-step running">
-                <span class="ui-step-l"><span class="ui-dot"></span>Verify matching artist</span>
+                <span class="ui-step-l"><span class="ui-dot"></span>Checking song match</span>
                 <span class="ui-step-t">in 1 s</span>
               </li>
               <li class="ui-step">
-                <span class="ui-step-l"><span class="ui-dot"></span>Done &amp; armed Esc &times; 2</span>
+                <span class="ui-step-l"><span class="ui-dot"></span>Done &amp; ready for next command</span>
                 <span class="ui-step-t">&mdash;</span>
               </li>
             </ol>
