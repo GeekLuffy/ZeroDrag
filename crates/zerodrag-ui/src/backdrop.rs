@@ -148,11 +148,11 @@ impl ThemeTokens {
             border_subtle: ColorRgba::from_u8(255, 255, 255, 22),
             text_primary: ColorRgba::from_u8(243, 244, 246, 255),
             text_secondary: ColorRgba::from_u8(148, 156, 173, 255),
-            accent: ColorRgba::from_u8(16, 185, 129, 255),
+            accent: ColorRgba::from_u8(95, 168, 232, 255),
             danger: ColorRgba::from_u8(239, 68, 68, 235),
-            confirm: ColorRgba::from_u8(16, 185, 129, 235),
-            overlay_highlight_fill: ColorRgba::from_u8(16, 185, 129, 36),
-            overlay_highlight_stroke: ColorRgba::from_u8(16, 185, 129, 220),
+            confirm: ColorRgba::from_u8(66, 194, 144, 235),
+            overlay_highlight_fill: ColorRgba::from_u8(232, 184, 146, 46),
+            overlay_highlight_stroke: ColorRgba::from_u8(95, 168, 232, 235),
         }
     }
 
@@ -171,8 +171,8 @@ impl ThemeTokens {
             accent: ColorRgba::from_u8(37, 99, 235, 255),
             danger: ColorRgba::from_u8(210, 42, 58, 235),
             confirm: ColorRgba::from_u8(22, 163, 74, 235),
-            overlay_highlight_fill: ColorRgba::from_u8(37, 99, 235, 36),
-            overlay_highlight_stroke: ColorRgba::from_u8(37, 99, 235, 225),
+            overlay_highlight_fill: ColorRgba::from_u8(232, 184, 146, 54),
+            overlay_highlight_stroke: ColorRgba::from_u8(37, 99, 235, 240),
         }
     }
 

@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{RwLock, mpsc};
 use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, InputInjector, SafetyDecision, SafetyGate};
 use zerodrag_win::audio::{
-    AudioConfig, NoiseGateVad, VadEvent, VoiceState, WasapiCapture, WasapiCaptureHandle,
+    AudioConfig, EarlyPauseDetector, EarlySignal, FrameSlicer, NoiseGateVad, VadEvent, VoiceState,
+    WasapiCapture, WasapiCaptureHandle,
 };
 use zerodrag_win::capture::DxgiScreenCapture;
 use zerodrag_win::hooks::SafetyHookState;
@@ -15,6 +16,46 @@ use zerodrag_win::vault;
 use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
 const MIN_VOICE_SAMPLES: usize = 4_800; // 300 ms at 16 kHz (filters brief clicks/taps before API call)
+const PTT_FRAME_LEN: usize = 320; // 20 ms at 16 kHz
+const MIN_PTT_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
+const SILENCE_RMS_THRESHOLD: f32 = 0.00178; // ~ -55 dBFS
+
+fn frame_rms(frame: &[i16]) -> f32 {
+    if frame.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = frame
+        .iter()
+        .map(|&s| {
+            let n = f64::from(s) / 32768.0;
+            n * n
+        })
+        .sum();
+    (sum_sq / frame.len() as f64).sqrt() as f32
+}
+
+/// Trims leading and trailing 20ms (320-sample) silent frames below -55 dBFS
+/// (RMS ~0.00178) and returns `None` if all frames are silent or shorter than
+/// 1,600 samples.
+fn trim_and_check_speech(samples: &[i16]) -> Option<&[i16]> {
+    if samples.len() < MIN_PTT_SAMPLES {
+        return None;
+    }
+    let (frames, _) = samples.as_chunks::<PTT_FRAME_LEN>();
+    let first = frames
+        .iter()
+        .position(|f| frame_rms(f) >= SILENCE_RMS_THRESHOLD)?;
+    let last = frames
+        .iter()
+        .rposition(|f| frame_rms(f) >= SILENCE_RMS_THRESHOLD)?;
+    let start = first * PTT_FRAME_LEN;
+    let end = (last + 1) * PTT_FRAME_LEN;
+    let trimmed = &samples[start..end];
+    if trimmed.len() < MIN_PTT_SAMPLES {
+        return None;
+    }
+    Some(trimmed)
+}
 
 /// Returns `true` only if an utterance has sustained energy above `threshold`
 /// across enough 20ms frames to represent real speech (filtering clicks, coughs,
@@ -46,7 +87,32 @@ fn has_enough_speech_energy(samples: &[i16], threshold: f32) -> bool {
     false
 }
 
-const CONTEXT_TTL_SECS: u64 = 60;
+const CONTEXT_TTL_SECS: u64 = 15;
+
+fn is_followup_goal(goal: &str) -> bool {
+    let lower = goal.trim().to_ascii_lowercase();
+    const PREFIXES: &[&str] = &["open any", "play the", "click it", "close it", "do it"];
+    if PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    const DEICTIC_WORDS: &[&str] = &[
+        "it", "that", "this", "these", "those", "here", "there", "first", "second", "top", "last",
+        "next", "prev", "previous", "back", "again", "more", "same", "another",
+    ];
+    lower.split_whitespace().any(|w| {
+        let clean = w.trim_matches(|c: char| c.is_ascii_punctuation());
+        DEICTIC_WORDS.contains(&clean)
+    })
+}
+
+fn is_stateless_hardware_cmd(cmd: &zerodrag_core::ActionCommand) -> bool {
+    matches!(
+        cmd,
+        zerodrag_core::ActionCommand::MediaKey { .. }
+            | zerodrag_core::ActionCommand::SetVolume { .. }
+            | zerodrag_core::ActionCommand::ToggleMute
+    )
+}
 
 fn enrich_goal_with_context(
     goal: &str,
@@ -55,6 +121,7 @@ fn enrich_goal_with_context(
     if let Some((ctx, at)) = last_context
         && at.elapsed() <= std::time::Duration::from_secs(CONTEXT_TTL_SECS)
         && !ctx.trim().is_empty()
+        && is_followup_goal(goal)
     {
         format!("[Previous action: {ctx}]\n{goal}")
     } else {
@@ -85,6 +152,39 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Explicit standalone 1-word voice commands allowed without a verb.
+const ALLOWED_SINGLE_WORD_COMMANDS: &[&str] = &[
+    "stop",
+    "cancel",
+    "abort",
+    "mute",
+    "unmute",
+    "pause",
+    "play",
+    "copy",
+    "paste",
+    "undo",
+    "redo",
+    "save",
+    "refresh",
+    "reload",
+    "again",
+    "louder",
+    "quieter",
+    "softer",
+    "screenshot",
+    "snip",
+    "go",
+    "ok",
+    "yes",
+    "no",
+    "up",
+    "down",
+    "back",
+    "next",
+    "prev",
+];
+
 fn is_noise_transcript(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -97,17 +197,41 @@ fn is_noise_transcript(text: &str) -> bool {
         return true;
     }
     let mut words = trimmed.split_whitespace();
-    if let (Some(first), None) = (words.next(), words.next()) {
-        let clean = first.trim_matches(|c: char| c.is_ascii_punctuation());
-        if clean.chars().count() <= 1 {
-            return true;
-        }
-        let lower = clean.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "uh" | "um" | "ah" | "er" | "eh" | "hm" | "mm" | "ha" | "oh"
-        ) {
-            return true;
+    if let Some(first) = words.next() {
+        let second = words.next();
+        let third = words.next();
+        if second.is_none() {
+            let clean = first.trim_matches(|c: char| c.is_ascii_punctuation());
+            if clean.chars().count() <= 1 {
+                return true;
+            }
+            let lower = clean.to_ascii_lowercase();
+            if !ALLOWED_SINGLE_WORD_COMMANDS.contains(&lower.as_str()) {
+                return true;
+            }
+        } else if third.is_none() {
+            let w1 = first
+                .trim_matches(|c: char| c.is_ascii_punctuation())
+                .to_ascii_lowercase();
+            let w2 = second
+                .unwrap_or_default()
+                .trim_matches(|c: char| c.is_ascii_punctuation())
+                .to_ascii_lowercase();
+            if matches!(
+                (w1.as_str(), w2.as_str()),
+                ("then", "also")
+                    | ("and", "also")
+                    | ("and", "then")
+                    | ("so", "then")
+                    | ("so", "also")
+                    | ("also", "then")
+                    | ("uh", "okay")
+                    | ("um", "okay")
+                    | ("um", "yes")
+                    | ("uh", "yes")
+            ) {
+                return true;
+            }
         }
     }
     false
@@ -202,6 +326,7 @@ pub enum UiEvent {
 pub fn parse_agent_mode(label: &str) -> AgentMode {
     match label {
         "Dry-Run" | "DryRun" => AgentMode::DryRun,
+        "Background" => AgentMode::Background,
         "Drive" => AgentMode::Drive,
         _ => AgentMode::Guide,
     }
@@ -218,13 +343,20 @@ pub fn build_live_agent(
     String,
 > {
     let planner = MultiProviderPlanner::new(planner_config);
-    let screen = DxgiScreenCapture::new(0);
+    let user_cfg = crate::config::load_user_config();
+    let effective_mode = if mode == AgentMode::Drive && user_cfg.background_mode {
+        AgentMode::Background
+    } else {
+        mode
+    };
+    let screen = DxgiScreenCapture::new(0).with_private_capture(user_cfg.private_capture);
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state))
-        .with_smooth_cursor(crate::config::load_user_config().show_cursor_movement);
+        .with_smooth_cursor(user_cfg.show_cursor_movement)
+        .with_background_mode(effective_mode == AgentMode::Background);
 
     Ok(AgentLoop {
-        mode,
+        mode: effective_mode,
         screen,
         uia,
         planner,
@@ -235,6 +367,12 @@ pub fn build_live_agent(
         step_history: Vec::new(),
         cached_elements: Vec::new(),
         last_frame_hash: None,
+        prev_frame_hash: None,
+        feedback: Vec::new(),
+        repeat_streak: 0,
+        consecutive_errors: 0,
+        last_mutating_no_change: false,
+        done_rejected_once: false,
     })
 }
 
@@ -253,6 +391,7 @@ pub fn spawn_runtime_workers(
     let user_cfg = crate::config::load_user_config();
     let audio_cfg = AudioConfig {
         vad_rms_threshold: user_cfg.vad_rms_threshold,
+        endpoint_silence_ms: 550,
         barge_in_speech_ms: user_cfg.barge_in_speech_ms,
         ..AudioConfig::default()
     };
@@ -263,7 +402,6 @@ pub fn spawn_runtime_workers(
     let custom_aliases = user_cfg.custom_aliases;
     let live_voice_enabled = user_cfg.live_voice_enabled;
     let live_model = user_cfg.live_model;
-    let show_cursor_movement = user_cfg.show_cursor_movement;
 
     let (goal_tx, mut goal_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(64);
@@ -302,10 +440,14 @@ pub fn spawn_runtime_workers(
                 // Voice VAD / Push-to-Talk -> Gemini transcription -> goal_tx task.
                 let vad_audio_cfg = audio_cfg.clone();
                 tokio::spawn(async move {
+                    let mut early_detector =
+                        EarlyPauseDetector::new(vad_audio_cfg.sample_rate_hz, 250, 0.005);
                     let mut vad = NoiseGateVad::new(vad_audio_cfg);
+                    let mut slicer = FrameSlicer::new(320);
                     let mut live_session = crate::live::PersistentLiveSession::new();
                     let mut speech_buf: Vec<i16> = Vec::new();
                     let mut in_speech = false;
+                    let mut pending_barge_in = false;
                     let mut ptt_buf: Vec<i16> = Vec::new();
                     let mut ptt_active = false;
 
@@ -317,7 +459,10 @@ pub fn spawn_runtime_workers(
                             if !ptt_active {
                                 ptt_active = true;
                                 in_speech = false;
+                                pending_barge_in = false;
                                 vad.reset();
+                                early_detector.reset();
+                                slicer.clear();
                                 speech_buf.clear();
                                 ptt_buf.clear();
                                 if voice_safety.agent_driving.load(Ordering::SeqCst) {
@@ -332,18 +477,25 @@ pub fn spawn_runtime_workers(
                         } else if ptt_active {
                             ptt_active = false;
                             let utterance = std::mem::take(&mut ptt_buf);
-                            if utterance.len() >= 1_600 {
-                                pending_utterance = Some(utterance);
-                            } else {
+                            if utterance.len() < MIN_PTT_SAMPLES {
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: "PTT: tap too short — hold Right Ctrl to speak."
                                         .to_string(),
                                 });
+                            } else if let Some(trimmed) = trim_and_check_speech(&utterance) {
+                                pending_utterance = Some(trimmed.to_vec());
+                            } else {
+                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                    message: "Listening...".to_string(),
+                                });
                             }
                         } else if !voice_enabled.load(Ordering::SeqCst) {
                             vad.reset();
+                            early_detector.reset();
+                            slicer.clear();
                             speech_buf.clear();
                             in_speech = false;
+                            pending_barge_in = false;
                             continue;
                         } else {
                             let vstate = if voice_safety.agent_driving.load(Ordering::SeqCst) {
@@ -356,52 +508,86 @@ pub fn spawn_runtime_workers(
                                 last != 0
                                     && now_epoch_ms().saturating_sub(last) < post_action_cooldown_ms
                             };
-                            for ev in vad.process_frame(&samples, vstate) {
-                                match ev {
-                                    VadEvent::SpeechStart => {
-                                        if in_post_action_cooldown() {
-                                            vad.reset();
+                            for frame in slicer.push(&samples) {
+                                for ev in vad.process_frame(&frame, vstate) {
+                                    match ev {
+                                        VadEvent::SpeechStart => {
+                                            if in_post_action_cooldown() {
+                                                vad.reset();
+                                                early_detector.reset();
+                                                in_speech = false;
+                                                pending_barge_in = false;
+                                                speech_buf.clear();
+                                                continue;
+                                            }
+                                            in_speech = true;
+                                            speech_buf.clear();
+                                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                                message: "Listening: hearing speech...".to_string(),
+                                            });
+                                        }
+                                        VadEvent::SpeechChunk(chunk) => {
+                                            if in_speech {
+                                                speech_buf.extend_from_slice(&chunk);
+                                            }
+                                        }
+                                        VadEvent::BargeIn => {
+                                            if in_post_action_cooldown() {
+                                                vad.reset();
+                                                early_detector.reset();
+                                                in_speech = false;
+                                                pending_barge_in = false;
+                                                speech_buf.clear();
+                                                continue;
+                                            }
+                                            pending_barge_in = true;
+                                            in_speech = true;
+                                            speech_buf.clear();
+                                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                                message: "Listening: possible barge-in..."
+                                                    .to_string(),
+                                            });
+                                        }
+                                        VadEvent::SpeechEnd => {
                                             in_speech = false;
+                                            early_detector.reset();
+                                            let Some(trimmed) = trim_and_check_speech(&speech_buf)
+                                            else {
+                                                speech_buf.clear();
+                                                pending_barge_in = false;
+                                                continue;
+                                            };
+                                            if !has_enough_speech_energy(
+                                                trimmed,
+                                                audio_cfg.vad_rms_threshold,
+                                            ) {
+                                                speech_buf.clear();
+                                                pending_barge_in = false;
+                                                continue;
+                                            }
+                                            pending_utterance = Some(trimmed.to_vec());
                                             speech_buf.clear();
-                                            continue;
-                                        }
-                                        in_speech = true;
-                                        speech_buf.clear();
-                                        let _ = voice_ui_tx.send(UiEvent::Status {
-                                            message: "Listening: hearing speech...".to_string(),
-                                        });
-                                    }
-                                    VadEvent::SpeechChunk(chunk) => {
-                                        if in_speech {
-                                            speech_buf.extend_from_slice(&chunk);
                                         }
                                     }
-                                    VadEvent::BargeIn => {
-                                        if in_post_action_cooldown() {
-                                            vad.reset();
-                                            in_speech = false;
-                                            speech_buf.clear();
-                                            continue;
-                                        }
-                                        voice_safety.aborted.store(true, Ordering::SeqCst);
-                                        in_speech = true;
-                                        speech_buf.clear();
-                                        let _ = voice_ui_tx.send(UiEvent::Status {
-                                            message: "Barge-in: interrupted current action."
-                                                .to_string(),
-                                        });
-                                    }
-                                    VadEvent::SpeechEnd => {
-                                        in_speech = false;
-                                        if !has_enough_speech_energy(
-                                            &speech_buf,
-                                            audio_cfg.vad_rms_threshold,
-                                        ) {
-                                            speech_buf.clear();
-                                            continue;
-                                        }
-                                        pending_utterance = Some(std::mem::take(&mut speech_buf));
-                                    }
+                                }
+                                if early_detector.feed(&frame) == EarlySignal::StartEarly
+                                    && in_speech
+                                    && pending_utterance.is_none()
+                                    && let Some(trimmed) = trim_and_check_speech(&speech_buf)
+                                        .filter(|t| {
+                                            has_enough_speech_energy(t, audio_cfg.vad_rms_threshold)
+                                        })
+                                        .map(|t| t.to_vec())
+                                {
+                                    pending_utterance = Some(trimmed);
+                                    speech_buf.clear();
+                                    vad.reset();
+                                    in_speech = false;
+                                    early_detector.reset();
+                                    append_log(
+                                        "INFO",
+                                        "Early pause detected (250ms); dispatching utterance",
+                                    );
                                 }
                             }
                         }
@@ -410,6 +596,7 @@ pub fn spawn_runtime_workers(
                             continue;
                         };
                         let Ok(key) = vault::read_secret("gemini", "default") else {
+                            pending_barge_in = false;
                             let _ = voice_ui_tx.send(UiEvent::Status {
                                 message: "Heard speech — paste & verify a Gemini API key first."
                                     .to_string(),
@@ -449,11 +636,20 @@ pub fn spawn_runtime_workers(
                         };
                         match transcribe_res {
                             Ok(goal) if is_noise_transcript(&goal) => {
+                                pending_barge_in = false;
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: "Listening...".to_string(),
                                 });
                             }
                             Ok(goal) => {
+                                if pending_barge_in {
+                                    pending_barge_in = false;
+                                    voice_safety.aborted.store(true, Ordering::SeqCst);
+                                    let _ = voice_ui_tx.send(UiEvent::Status {
+                                        message: "Barge-in: interrupted current action."
+                                            .to_string(),
+                                    });
+                                }
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: format!("Heard: \"{goal}\""),
                                 });
@@ -464,17 +660,19 @@ pub fn spawn_runtime_workers(
                                 let _ = voice_goal_tx.send((goal, mode));
                             }
                             Err(err) => {
+                                pending_barge_in = false;
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: format!("Voice skipped: {err}"),
                                 });
                             }
                         }
-                        while pcm_rx.try_recv().is_ok() {}
                     }
                 });
 
                 // Goal execution loop with short-term cross-turn context memory.
                 let mut last_context: Option<(String, std::time::Instant)> = None;
+                let mut last_local_cmd: Option<(zerodrag_core::ActionCommand, std::time::Instant)> =
+                    None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
                     let resolved = resolve_custom_alias(&raw_goal, &custom_aliases);
                     let (goal_slice, quit_after) = split_trailing_quit_self(&resolved);
@@ -490,12 +688,28 @@ pub fn spawn_runtime_workers(
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
 
-                    if fast_path_enabled
-                        && mode != AgentMode::Guide
-                        && let Some(plan) = zerodrag_core::fast_path::try_resolve_local(&goal)
-                    {
+                    let local_plan = if fast_path_enabled && mode != AgentMode::Guide {
+                        if matches!(
+                            goal.trim().to_ascii_lowercase().trim_end_matches(['.', '!']),
+                            "again" | "do it again" | "one more time" | "a little more"
+                        ) {
+                            last_local_cmd
+                                .as_ref()
+                                .filter(|(_, at)| {
+                                    at.elapsed() <= std::time::Duration::from_secs(CONTEXT_TTL_SECS)
+                                })
+                                .map(|(cmd, _)| zerodrag_core::FastPathPlan::Single(cmd.clone()))
+                        } else {
+                            zerodrag_core::fast_path::try_resolve_local(&goal)
+                        }
+                    } else {
+                        None
+                    };
+
+                    if let Some(plan) = local_plan {
+                        let live_cfg = crate::config::load_user_config();
                         let injector = WinInputInjector::new(Arc::clone(&worker_safety))
-                            .with_smooth_cursor(show_cursor_movement);
+                            .with_smooth_cursor(live_cfg.show_cursor_movement);
                         let gate = SafetyGate;
                         let (steps, done_summary) = plan.into_steps();
                         let total_steps = steps.len();
@@ -528,6 +742,18 @@ pub fn spawn_runtime_workers(
                                 SafetyDecision::Allow => {
                                     match injector.execute(&step.command).await {
                                         Ok(()) => {
+                                            if is_stateless_hardware_cmd(&step.command) {
+                                                last_local_cmd = None;
+                                            } else if !matches!(
+                                                step.command,
+                                                zerodrag_core::ActionCommand::Done { .. }
+                                                    | zerodrag_core::ActionCommand::AskUser { .. }
+                                            ) {
+                                                last_local_cmd = Some((
+                                                    step.command.clone(),
+                                                    std::time::Instant::now(),
+                                                ));
+                                            }
                                             if mode == AgentMode::Drive {
                                                 last_action_ms
                                                     .store(now_epoch_ms(), Ordering::SeqCst);
@@ -577,13 +803,28 @@ pub fn spawn_runtime_workers(
 
                         worker_safety.set_driving(false);
                         if completed {
-                            last_context = Some((done_summary.clone(), std::time::Instant::now()));
+                            let lower_summary = done_summary.to_ascii_lowercase();
+                            let stateless_local = lower_summary.contains("media")
+                                || lower_summary.contains("playback")
+                                || lower_summary.contains("volume")
+                                || lower_summary.contains("mute")
+                                || lower_summary.contains("stop")
+                                || lower_summary.contains("pause");
+                            if stateless_local {
+                                last_context = None;
+                            } else {
+                                last_context =
+                                    Some((done_summary.clone(), std::time::Instant::now()));
+                            }
                             if total_steps > 1 {
                                 append_log("INFO", &done_summary);
                                 let _ = ui_tx.send(UiEvent::Status {
                                     message: done_summary,
                                 });
                             }
+                        } else {
+                            last_context = None;
+                            last_local_cmd = None;
                         }
                         if !fallback_to_planner {
                             if quit_after && !worker_safety.is_aborted() {
@@ -598,7 +839,19 @@ pub fn spawn_runtime_workers(
                         }
                     }
 
-                    let planner_goal = enrich_goal_with_context(&goal, last_context.as_ref());
+                    let base_goal = enrich_goal_with_context(&goal, last_context.as_ref());
+                    let planner_goal = {
+                        let cfg = crate::config::load_user_config();
+                        let fg_title = zerodrag_win::uia::enumerate_visible_windows()
+                            .into_iter()
+                            .find(|w| w.is_foreground)
+                            .map(|w| w.title)
+                            .unwrap_or_default();
+                        match crate::config::format_app_note_context(&cfg.app_notes, &fg_title) {
+                            Some(note) => format!("{base_goal}\n\n{note}"),
+                            None => base_goal,
+                        }
+                    };
                     let _ = ui_tx.send(UiEvent::Status {
                         message: format!("Planning ({mode_label}): {goal}..."),
                     });
@@ -642,7 +895,19 @@ pub fn spawn_runtime_workers(
                                     }
                                 }
                                 AgentEvent::ExecutedAction { line } => {
-                                    last_context = Some((line.clone(), std::time::Instant::now()));
+                                    let lower_line = line.to_ascii_lowercase();
+                                    let stateless = lower_line.starts_with("media ")
+                                        || lower_line.starts_with("set_volume ")
+                                        || lower_line == "mute"
+                                        || lower_line.contains("volume_up")
+                                        || lower_line.contains("volume_down")
+                                        || lower_line.contains("volume_mute");
+                                    if stateless {
+                                        last_context = None;
+                                    } else {
+                                        last_context =
+                                            Some((line.clone(), std::time::Instant::now()));
+                                    }
                                     if mode == AgentMode::Drive {
                                         last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
                                     }
@@ -734,6 +999,7 @@ mod tests {
         assert_eq!(parse_agent_mode("Guide"), AgentMode::Guide);
         assert_eq!(parse_agent_mode("Dry-Run"), AgentMode::DryRun);
         assert_eq!(parse_agent_mode("DryRun"), AgentMode::DryRun);
+        assert_eq!(parse_agent_mode("Background"), AgentMode::Background);
         assert_eq!(parse_agent_mode("Drive"), AgentMode::Drive);
         assert_eq!(parse_agent_mode("unknown"), AgentMode::Guide);
     }
@@ -753,6 +1019,10 @@ mod tests {
         assert!(!is_noise_transcript("ok"));
         assert!(!is_noise_transcript("up"));
         assert!(!is_noise_transcript("no"));
+        assert!(is_noise_transcript("msconfig"));
+        assert!(is_noise_transcript("notepad"));
+        assert!(is_noise_transcript("cmd"));
+        assert!(is_noise_transcript("gen"));
     }
 
     #[test]
@@ -767,6 +1037,10 @@ mod tests {
         assert_eq!(
             enrich_goal_with_context("open any post", None),
             "open any post"
+        );
+        assert_eq!(
+            enrich_goal_with_context("open spotify", Some(&fresh)),
+            "open spotify"
         );
     }
 
@@ -825,5 +1099,27 @@ mod tests {
             *s = 4_000;
         }
         assert!(has_enough_speech_energy(&speech, 0.025));
+    }
+
+    #[test]
+    fn trim_and_check_speech_trims_silence_and_rejects_short_or_quiet() {
+        // Pure silence is rejected.
+        assert_eq!(trim_and_check_speech(&vec![0i16; 3_200]), None);
+        // Near-silence below -55 dBFS (~58 amplitude) is rejected.
+        assert_eq!(trim_and_check_speech(&vec![20i16; 3_200]), None);
+        // Too short (< 1600 samples) is rejected even if loud.
+        assert_eq!(trim_and_check_speech(&vec![4_000i16; 1_280]), None);
+        // Speech surrounded by leading and trailing silent frames is trimmed.
+        let mut buf = vec![0i16; 320 * 2]; // 2 leading silent frames
+        buf.extend(std::iter::repeat_n(3_000i16, 320 * 6)); // 6 active frames (1920 samples)
+        buf.extend(std::iter::repeat_n(0i16, 320 * 3)); // 3 trailing silent frames
+        let trimmed = trim_and_check_speech(&buf).expect("expected speech slice");
+        assert_eq!(trimmed.len(), 320 * 6);
+        assert!(trimmed.iter().all(|&s| s == 3_000));
+        // Active region shorter than 1600 samples after trimming is rejected.
+        let mut brief = vec![0i16; 320 * 4];
+        brief.extend(std::iter::repeat_n(3_000i16, 320 * 2));
+        brief.extend(std::iter::repeat_n(0i16, 320 * 4));
+        assert_eq!(trim_and_check_speech(&brief), None);
     }
 }

@@ -226,7 +226,21 @@ struct StreamGenerateContentResponse {
 
 #[derive(Debug, Deserialize)]
 struct Candidate {
-    content: Option<Content>,
+    content: Option<ResponseContent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResponseContent {
+    #[serde(default)]
+    parts: Vec<ResponsePart>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResponsePart {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    thought: bool,
 }
 
 /// Google Gemini REST SSE client using `streamGenerateContent?alt=sse`
@@ -536,10 +550,10 @@ where
                     if !self.buffer.trim().is_empty() {
                         let tail = std::mem::take(&mut self.buffer);
                         let line = tail.trim_end_matches('\r');
-                        if let Ok(Some(text)) = parse_gemini_sse_line(line, &self.api_key)
-                            && !text.is_empty()
-                        {
-                            self.pending.push_back(Ok(text));
+                        match parse_gemini_sse_line(line, &self.api_key) {
+                            Ok(Some(text)) if !text.is_empty() => self.pending.push_back(Ok(text)),
+                            Ok(_) => {}
+                            Err(e) => self.pending.push_back(Err(e)),
                         }
                     }
                     self.finished = true;
@@ -575,7 +589,9 @@ pub fn parse_gemini_sse_line(line: &str, api_key: &str) -> Result<Option<String>
     for candidate in parsed.candidates {
         if let Some(content) = candidate.content {
             for part in content.parts {
-                if let Part::Text { text } = part {
+                if !part.thought
+                    && let Some(text) = part.text
+                {
                     combined.push_str(&text);
                 }
             }
@@ -731,7 +747,10 @@ pub fn parse_live_server_event(
         if let Some(tr) = sc.get("inputTranscription")
             && let Some(text) = tr.get("text").and_then(|t| t.as_str())
         {
-            let finished = tr.get("finished").and_then(|f| f.as_bool()).unwrap_or(true);
+            let finished = tr
+                .get("finished")
+                .and_then(|f| f.as_bool())
+                .unwrap_or(false);
             return Ok(LiveServerEvent::InputTranscription {
                 text: text.to_string(),
                 finished,
@@ -762,6 +781,13 @@ pub fn parse_live_server_event(
             .and_then(|p| p.as_array())
         {
             for part in parts {
+                if part
+                    .get("thought")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
                 if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
                     model_parts.push(LiveContentPart::Text(text.to_string()));
                 } else if let Some(inline) = part.get("inlineData") {
@@ -794,14 +820,20 @@ pub fn parse_live_server_event(
         let mut function_calls = Vec::new();
         if let Some(calls) = tc.get("functionCalls").and_then(|c| c.as_array()) {
             for call in calls {
-                let id = call.get("id").and_then(|v| v.as_str()).map(String::from);
-                let name = call
+                let Some(name) = call
                     .get("name")
                     .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
+                    .filter(|s| !s.trim().is_empty())
+                else {
+                    continue;
+                };
+                let id = call.get("id").and_then(|v| v.as_str()).map(String::from);
                 let args = call.get("args").cloned().unwrap_or(serde_json::Value::Null);
-                function_calls.push(LiveFunctionCall { id, name, args });
+                function_calls.push(LiveFunctionCall {
+                    id,
+                    name: name.to_string(),
+                    args,
+                });
             }
         }
         return Ok(LiveServerEvent::ToolCall { function_calls });
@@ -1056,7 +1088,32 @@ impl GeminiLiveSession {
                                     break;
                                 }
                             }
-                            Some(Ok(Message::Close(_))) | None => break,
+                            Some(Ok(Message::Close(frame))) => {
+                                if let Some(cf) = frame {
+                                    let reason = sanitize_error(cf.reason.as_ref(), &api_key);
+                                    tracing::warn!(
+                                        code = ?cf.code,
+                                        reason = %reason,
+                                        "Gemini Live WebSocket closed by server"
+                                    );
+                                    if cf.code
+                                        != tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal
+                                    {
+                                        let _ = in_tx
+                                            .send(Err(format!(
+                                                "Gemini Live WebSocket closed ({:?}): {}",
+                                                cf.code, reason
+                                            )))
+                                            .await;
+                                    }
+                                } else {
+                                    tracing::warn!(
+                                        "Gemini Live WebSocket closed by server without close frame"
+                                    );
+                                }
+                                break;
+                            }
+                            None => break,
                             Some(Ok(_)) => {}
                             Some(Err(e)) => {
                                 let _ = in_tx.send(Err(sanitize_error(&e.to_string(), &api_key))).await;
@@ -1386,6 +1443,89 @@ mod tests {
         assert!(SUPPORTED_GEMINI_MODELS.contains(&"gemini-live-duplex-1"));
     }
 
+    #[test]
+    fn input_transcription_defaults_finished_to_false() {
+        let json = r#"{
+            "serverContent": {
+                "inputTranscription": {
+                    "text": "hello wor"
+                }
+            }
+        }"#;
+        let ev = parse_live_server_event(json, "k").unwrap();
+        assert_eq!(
+            ev,
+            LiveServerEvent::InputTranscription {
+                text: "hello wor".to_string(),
+                finished: false,
+            }
+        );
+
+        let finished_json = r#"{
+            "serverContent": {
+                "inputTranscription": {
+                    "text": "hello world",
+                    "finished": true
+                }
+            }
+        }"#;
+        let ev_done = parse_live_server_event(finished_json, "k").unwrap();
+        assert_eq!(
+            ev_done,
+            LiveServerEvent::InputTranscription {
+                text: "hello world".to_string(),
+                finished: true,
+            }
+        );
+    }
+
+    #[test]
+    fn live_model_turn_skips_thought_parts() {
+        let json = r#"{
+            "serverContent": {
+                "modelTurn": {
+                    "parts": [
+                        {"text": "internal thought", "thought": true},
+                        {"text": "visible reply"}
+                    ]
+                }
+            }
+        }"#;
+        let ev = parse_live_server_event(json, "k").unwrap();
+        assert_eq!(
+            ev,
+            LiveServerEvent::ServerContent {
+                model_parts: vec![LiveContentPart::Text("visible reply".to_string())],
+                turn_complete: false,
+                interrupted: false,
+            }
+        );
+    }
+
+    #[test]
+    fn live_tool_call_skips_entries_with_missing_or_blank_name() {
+        let json = r#"{
+            "toolCall": {
+                "functionCalls": [
+                    {"id": "bad_1", "args": {"x": 1}},
+                    {"id": "bad_2", "name": "   ", "args": {"x": 2}},
+                    {"id": "good_1", "name": "click_ui", "args": {"x": 10, "y": 20}}
+                ]
+            }
+        }"#;
+        let ev = parse_live_server_event(json, "k").unwrap();
+        assert_eq!(
+            ev,
+            LiveServerEvent::ToolCall {
+                function_calls: vec![LiveFunctionCall {
+                    id: Some("good_1".to_string()),
+                    name: "click_ui".to_string(),
+                    args: serde_json::json!({"x": 10, "y": 20}),
+                }]
+            }
+        );
+    }
+
     #[tokio::test]
     async fn live_session_rejects_empty_api_key() {
         let res = GeminiLiveSession::connect("   ", DEFAULT_GEMINI_MODEL).await;
@@ -1487,4 +1627,20 @@ pub fn parse_models_list_json(body: &str, api_key: &str) -> Result<Vec<String>, 
         .into_iter()
         .map(|m| m.name.trim_start_matches("models/").to_string())
         .collect())
+}
+
+#[cfg(test)]
+mod thought_filter_tests {
+    use super::*;
+
+    #[test]
+    fn parse_gemini_sse_line_skips_thought_parts() {
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"internal reasoning","thought":true},{"text":"click #42"}]}}]}"#;
+        let out = parse_gemini_sse_line(line, "test-key").expect("valid sse");
+        assert_eq!(out.as_deref(), Some("click #42"));
+
+        let thought_only = r#"data: {"candidates":[{"content":{"parts":[{"text":"thinking only","thought":true}]}}]}"#;
+        let out_empty = parse_gemini_sse_line(thought_only, "test-key").expect("valid sse");
+        assert_eq!(out_empty, None);
+    }
 }

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -12,9 +13,9 @@ pub struct AudioConfig {
     pub frame_ms: u32,
     /// Minimum normalized RMS threshold [0.0, 1.0] for speech detection.
     pub vad_rms_threshold: f32,
-    /// Continuous silence duration (ms) required to emit `VadEvent::SpeechEnd` (default: 400).
+    /// Continuous silence duration (ms) required to emit `VadEvent::SpeechEnd` (default: 900).
     pub endpoint_silence_ms: u32,
-    /// Continuous speech duration (ms) required during Thinking/Acting to emit `VadEvent::BargeIn` (default: 380).
+    /// Continuous speech duration (ms) required during Thinking/Acting to emit `VadEvent::BargeIn` (default: 450).
     pub barge_in_speech_ms: u32,
 }
 
@@ -48,7 +49,59 @@ pub enum VadEvent {
     BargeIn,
 }
 
-/// Stateful RMS + adaptive noise-floor VAD with silence endpointing and barge-in gating.
+/// Steady background sound (fan, hum, music) at least ~10 dB below peak speech
+/// for this duration closes the utterance and raises the adaptive noise floor.
+const NOISE_ESCAPE_MS: u32 = 750;
+/// Amplitude ratio corresponding to -10 dB relative to peak utterance RMS.
+const NOISE_ESCAPE_PEAK_RATIO: f32 = 0.316;
+/// Max amplitude ratio (~6 dB) allowed within a steady noise run.
+const NOISE_STEADY_SPREAD_RATIO: f32 = 2.0;
+
+/// Max number of 20ms frames retained in the barge-in pre-roll buffer (~300ms).
+const BARGE_IN_PREROLL_FRAMES: usize = 15;
+
+/// Fixed-size PCM-16 frame re-chunker that carries partial remainders across pushes.
+#[derive(Debug, Clone)]
+pub struct FrameSlicer {
+    frame_samples: usize,
+    remainder: Vec<i16>,
+}
+
+impl FrameSlicer {
+    /// Creates a new slicer emitting frames of exactly `frame_samples` samples.
+    pub fn new(frame_samples: usize) -> Self {
+        Self {
+            frame_samples: frame_samples.max(1),
+            remainder: Vec::new(),
+        }
+    }
+
+    /// Appends `samples` and returns all complete fixed-size frames ready to process.
+    pub fn push(&mut self, samples: &[i16]) -> Vec<Vec<i16>> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        self.remainder.extend_from_slice(samples);
+        let full_frames = self.remainder.len() / self.frame_samples;
+        if full_frames == 0 {
+            return Vec::new();
+        }
+        let consume = full_frames * self.frame_samples;
+        let mut out = Vec::with_capacity(full_frames);
+        for chunk in self.remainder[..consume].chunks_exact(self.frame_samples) {
+            out.push(chunk.to_vec());
+        }
+        self.remainder.drain(..consume);
+        out
+    }
+
+    /// Discards any buffered partial remainder samples.
+    pub fn clear(&mut self) {
+        self.remainder.clear();
+    }
+}
+
+/// Stateful RMS + adaptive noise-floor VAD with silence endpointing, steady-noise escape, and barge-in gating.
 #[derive(Debug, Clone)]
 pub struct NoiseGateVad {
     config: AudioConfig,
@@ -57,6 +110,11 @@ pub struct NoiseGateVad {
     silence_accum_ms: u32,
     barge_in_accum_ms: u32,
     barge_in_triggered: bool,
+    peak_rms: f32,
+    steady_ms: u32,
+    steady_lo: f32,
+    steady_hi: f32,
+    preroll: VecDeque<Vec<i16>>,
 }
 
 impl NoiseGateVad {
@@ -70,6 +128,11 @@ impl NoiseGateVad {
             silence_accum_ms: 0,
             barge_in_accum_ms: 0,
             barge_in_triggered: false,
+            peak_rms: 0.0,
+            steady_ms: 0,
+            steady_lo: 0.0,
+            steady_hi: 0.0,
+            preroll: VecDeque::with_capacity(BARGE_IN_PREROLL_FRAMES),
         }
     }
 
@@ -89,6 +152,47 @@ impl NoiseGateVad {
         self.silence_accum_ms = 0;
         self.barge_in_accum_ms = 0;
         self.barge_in_triggered = false;
+        self.peak_rms = 0.0;
+        self.steady_ms = 0;
+        self.steady_lo = 0.0;
+        self.steady_hi = 0.0;
+        self.preroll.clear();
+    }
+
+    fn update_steady_noise(&mut self, rms: f32, is_speech: bool, frame_ms: u32) -> bool {
+        if !is_speech {
+            self.steady_ms = 0;
+            return false;
+        }
+        self.peak_rms = self.peak_rms.max(rms);
+        if rms > self.peak_rms * NOISE_ESCAPE_PEAK_RATIO {
+            self.steady_ms = 0;
+            return false;
+        }
+        let lo = if self.steady_ms > 0 {
+            self.steady_lo.min(rms)
+        } else {
+            rms
+        };
+        let hi = if self.steady_ms > 0 {
+            self.steady_hi.max(rms)
+        } else {
+            rms
+        };
+        if self.steady_ms > 0 && lo > 0.0 && hi <= lo * NOISE_STEADY_SPREAD_RATIO {
+            self.steady_lo = lo;
+            self.steady_hi = hi;
+            self.steady_ms = self.steady_ms.saturating_add(frame_ms);
+        } else {
+            self.steady_lo = rms;
+            self.steady_hi = rms;
+            self.steady_ms = frame_ms;
+        }
+        if self.steady_ms >= NOISE_ESCAPE_MS {
+            self.noise_floor = self.noise_floor.max(self.steady_hi).clamp(0.0005, 0.25);
+            return true;
+        }
+        false
     }
 
     /// Processes a mono PCM-16 frame under the current [`VoiceState`].
@@ -121,19 +225,70 @@ impl NoiseGateVad {
                     {
                         self.barge_in_triggered = true;
                         self.in_speech = true;
+                        self.peak_rms = rms;
+                        self.steady_ms = 0;
                         events.push(VadEvent::BargeIn);
+                        for buffered in self.preroll.drain(..) {
+                            events.push(VadEvent::SpeechChunk(buffered));
+                        }
                         events.push(VadEvent::SpeechChunk(samples.to_vec()));
                     } else if self.in_speech {
-                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                        if self.update_steady_noise(rms, is_speech, frame_ms) {
+                            self.reset();
+                            events.push(VadEvent::SpeechEnd);
+                        } else {
+                            events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                        }
+                    } else {
+                        if self.preroll.len() >= BARGE_IN_PREROLL_FRAMES {
+                            self.preroll.pop_front();
+                        }
+                        self.preroll.push_back(samples.to_vec());
                     }
                 } else {
                     self.barge_in_accum_ms = 0;
+                    self.steady_ms = 0;
                     if self.in_speech {
                         self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
                         if self.silence_accum_ms >= self.config.endpoint_silence_ms {
                             self.in_speech = false;
                             self.barge_in_triggered = false;
                             self.silence_accum_ms = 0;
+                            self.preroll.clear();
+                            events.push(VadEvent::SpeechEnd);
+                        } else {
+                            events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                        }
+                    } else {
+                        self.preroll.clear();
+                    }
+                }
+            }
+            VoiceState::Idle | VoiceState::Listening => {
+                self.barge_in_accum_ms = 0;
+                self.barge_in_triggered = false;
+                self.preroll.clear();
+
+                if is_speech {
+                    self.silence_accum_ms = 0;
+                    if !self.in_speech {
+                        self.in_speech = true;
+                        self.peak_rms = rms;
+                        self.steady_ms = 0;
+                        events.push(VadEvent::SpeechStart);
+                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                    } else if self.update_steady_noise(rms, is_speech, frame_ms) {
+                        self.reset();
+                        events.push(VadEvent::SpeechEnd);
+                    } else {
+                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                    }
+                } else {
+                    self.steady_ms = 0;
+                    if self.in_speech {
+                        self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
+                        if self.silence_accum_ms >= self.config.endpoint_silence_ms {
+                            self.reset();
                             events.push(VadEvent::SpeechEnd);
                         } else {
                             events.push(VadEvent::SpeechChunk(samples.to_vec()));
@@ -141,31 +296,119 @@ impl NoiseGateVad {
                     }
                 }
             }
-            VoiceState::Idle | VoiceState::Listening => {
-                self.barge_in_accum_ms = 0;
-                self.barge_in_triggered = false;
-
-                if is_speech {
-                    self.silence_accum_ms = 0;
-                    if !self.in_speech {
-                        self.in_speech = true;
-                        events.push(VadEvent::SpeechStart);
-                    }
-                    events.push(VadEvent::SpeechChunk(samples.to_vec()));
-                } else if self.in_speech {
-                    self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
-                    if self.silence_accum_ms >= self.config.endpoint_silence_ms {
-                        self.in_speech = false;
-                        self.silence_accum_ms = 0;
-                        events.push(VadEvent::SpeechEnd);
-                    } else {
-                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
-                    }
-                }
-            }
         }
 
         events
+    }
+}
+
+/// Signals emitted by [`EarlyPauseDetector`] to start or discard speculative transcription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlySignal {
+    None,
+    StartEarly,
+    Invalidate,
+}
+
+/// Fixed 30 ms analysis window for [`EarlyPauseDetector`].
+const EARLY_WINDOW_MS: u32 = 30;
+/// Absolute minimum normalized RMS (~ -45 dBFS) required to count as voice.
+const EARLY_MIN_VOICE_RMS: f32 = 0.0056;
+/// Absolute minimum normalized RMS (~ -51 dBFS) above which audio is no longer quiet.
+const EARLY_MIN_QUIET_RMS: f32 = 0.0028;
+
+/// Asymmetric two-threshold pause detector for starting speech-to-text before endpointing completes.
+#[derive(Debug, Clone)]
+pub struct EarlyPauseDetector {
+    sample_rate_hz: u32,
+    pause_ms: u32,
+    initial_noise_floor: f32,
+    noise_floor: f32,
+    min_voice_rms: f32,
+    min_quiet_rms: f32,
+    heard: bool,
+    silent_samples: u64,
+    triggered: bool,
+    slicer: FrameSlicer,
+}
+
+impl EarlyPauseDetector {
+    /// Creates a new detector using 30 ms windows at `sample_rate_hz`.
+    pub fn new(sample_rate_hz: u32, pause_ms: u32, initial_noise_floor: f32) -> Self {
+        let rate = sample_rate_hz.max(1);
+        let floor = initial_noise_floor.clamp(0.0001, 0.25);
+        let window_samples =
+            ((u64::from(rate) * u64::from(EARLY_WINDOW_MS)) / 1000).max(1) as usize;
+        Self {
+            sample_rate_hz: rate,
+            pause_ms,
+            initial_noise_floor: floor,
+            noise_floor: floor,
+            min_voice_rms: EARLY_MIN_VOICE_RMS,
+            min_quiet_rms: EARLY_MIN_QUIET_RMS,
+            heard: false,
+            silent_samples: 0,
+            triggered: false,
+            slicer: FrameSlicer::new(window_samples),
+        }
+    }
+
+    /// Feeds PCM-16 mono samples (carrying partial 30 ms remainders across calls).
+    pub fn feed(&mut self, samples: &[i16]) -> EarlySignal {
+        let mut invalidated = false;
+
+        for window in self.slicer.push(samples) {
+            let rms = compute_rms_i16(&window);
+            let voice_thresh = self.min_voice_rms.max(self.noise_floor * 4.0);
+            let quiet_thresh = self.min_quiet_rms.max(self.noise_floor * 2.0);
+
+            let is_voice = rms > voice_thresh;
+            let is_sound = !is_voice && rms > quiet_thresh;
+
+            // Update the noise floor only before speech starts so soft trailing
+            // words over steady room noise never raise the floor over themselves.
+            if !self.heard && !is_voice {
+                self.noise_floor = (self.noise_floor * 0.95 + rms * 0.05).clamp(0.0001, 0.25);
+            }
+
+            if !is_voice && !(is_sound && self.heard) {
+                self.silent_samples = self.silent_samples.saturating_add(window.len() as u64);
+                continue;
+            }
+
+            if is_voice {
+                self.heard = true;
+            }
+            self.silent_samples = 0;
+            if self.triggered {
+                self.triggered = false;
+                invalidated = true;
+            }
+        }
+
+        if invalidated {
+            return EarlySignal::Invalidate;
+        }
+
+        if self.heard
+            && !self.triggered
+            && self.silent_samples.saturating_mul(1000)
+                >= u64::from(self.pause_ms).saturating_mul(u64::from(self.sample_rate_hz))
+        {
+            self.triggered = true;
+            return EarlySignal::StartEarly;
+        }
+
+        EarlySignal::None
+    }
+
+    /// Clears speech/pause state and partial window remainder for a new utterance.
+    pub fn reset(&mut self) {
+        self.noise_floor = self.initial_noise_floor;
+        self.heard = false;
+        self.silent_samples = 0;
+        self.triggered = false;
+        self.slicer.clear();
     }
 }
 
@@ -265,7 +508,7 @@ impl Default for AutoGain {
     fn default() -> Self {
         Self {
             target_rms: 0.08,
-            min_active_rms: 0.002,
+            min_active_rms: 0.004,
             max_gain: 16.0,
             current_gain: 1.0,
         }
@@ -974,6 +1217,37 @@ mod tests {
     }
 
     #[test]
+    fn vad_steady_noise_escape_ends_utterance_and_raises_floor() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+        let initial_floor = vad.noise_floor();
+
+        // Loud speech frame sets peak_rms (~0.49).
+        let start = vad.process_frame(&make_frame(16_000, frame_samples), VoiceState::Listening);
+        assert!(start.contains(&VadEvent::SpeechStart));
+
+        // Steady background music/hum (~0.061 RMS: above 0.025 threshold, <= 0.316 * 0.49 peak).
+        let mut escaped = false;
+        for _ in 0..45 {
+            let evs = vad.process_frame(&make_frame(2_000, frame_samples), VoiceState::Listening);
+            if evs.contains(&VadEvent::SpeechEnd) {
+                escaped = true;
+                break;
+            }
+        }
+        assert!(
+            escaped,
+            "steady noise for >= 750ms must emit SpeechEnd via steady-noise escape"
+        );
+        assert!(
+            vad.noise_floor() > initial_floor,
+            "steady-noise escape must raise noise_floor above initial {initial_floor}, got {}",
+            vad.noise_floor()
+        );
+    }
+
+    #[test]
     fn downsample_48khz_to_16khz_converts_length_and_values() {
         // 20ms at 48kHz = 960 samples -> 20ms at 16kHz = 320 samples.
         let src: Vec<f32> = (0..960)
@@ -1041,6 +1315,138 @@ mod tests {
             "gain must remain bounded, got {}",
             agc.current_gain()
         );
+    }
+
+    #[test]
+    fn frame_slicer_carries_remainder_across_pushes() {
+        let mut slicer = FrameSlicer::new(320);
+
+        let first = slicer.push(&[1i16; 200]);
+        assert!(first.is_empty());
+
+        let second = slicer.push(&[2i16; 500]);
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].len(), 320);
+        assert_eq!(second[0][0], 1);
+        assert_eq!(second[0][200], 2);
+        assert_eq!(second[1].len(), 320);
+        assert!(second[1].iter().all(|&s| s == 2));
+
+        // 60 samples remain in the buffer; clearing discards them.
+        slicer.clear();
+        let third = slicer.push(&[3i16; 320]);
+        assert_eq!(third.len(), 1);
+        assert!(third[0].iter().all(|&s| s == 3));
+    }
+
+    #[test]
+    fn vad_steady_noise_resets_on_silence_dip() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+
+        // Establish high peak_rms (~0.49).
+        let start = vad.process_frame(&make_frame(16_000, frame_samples), VoiceState::Listening);
+        assert!(start.contains(&VadEvent::SpeechStart));
+
+        // 25 frames * 20ms = 500ms of steady noise (< 750ms).
+        for _ in 0..25 {
+            let evs = vad.process_frame(&make_frame(2_000, frame_samples), VoiceState::Listening);
+            assert!(!evs.contains(&VadEvent::SpeechEnd));
+        }
+
+        // Brief silence dip resets steady_ms.
+        let dip = vad.process_frame(&make_frame(0, frame_samples), VoiceState::Listening);
+        assert!(!dip.contains(&VadEvent::SpeechEnd));
+
+        // Another 25 frames (500ms) must not combine with the previous run to hit 750ms.
+        for _ in 0..25 {
+            let evs = vad.process_frame(&make_frame(2_000, frame_samples), VoiceState::Listening);
+            assert!(
+                !evs.contains(&VadEvent::SpeechEnd),
+                "separate noise bursts must not accumulate across silence"
+            );
+        }
+    }
+
+    #[test]
+    fn vad_barge_in_emits_preroll_chunks() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+
+        let mut trigger_events = Vec::new();
+        for i in 0..23 {
+            let amp = 6_000 + i as i16;
+            let events = vad.process_frame(&make_frame(amp, frame_samples), VoiceState::Acting);
+            if i < 22 {
+                assert!(!events.contains(&VadEvent::BargeIn));
+            } else {
+                trigger_events = events;
+            }
+        }
+
+        assert_eq!(trigger_events.first(), Some(&VadEvent::BargeIn));
+        let chunks: Vec<i16> = trigger_events
+            .iter()
+            .filter_map(|e| match e {
+                VadEvent::SpeechChunk(c) => Some(c[0]),
+                _ => None,
+            })
+            .collect();
+        // 15 pre-roll frames (indices 7..22) plus the triggering frame (index 22).
+        assert_eq!(chunks.len(), BARGE_IN_PREROLL_FRAMES + 1);
+        assert_eq!(chunks.first(), Some(&(6_000 + 7)));
+        assert_eq!(chunks.last(), Some(&(6_000 + 22)));
+    }
+
+    #[test]
+    fn early_pause_triggers_after_quiet_pause() {
+        let mut detector = EarlyPauseDetector::new(16_000, 250, 0.001);
+        let win = 480; // 30 ms at 16 kHz
+
+        // Feed voice in split chunks to exercise remainder carry-over.
+        assert_eq!(detector.feed(&make_frame(6_000, 300)), EarlySignal::None);
+        assert_eq!(detector.feed(&make_frame(6_000, 660)), EarlySignal::None);
+
+        // 8 quiet windows = 240 ms (< 250 ms): must not trigger yet.
+        for i in 0..8 {
+            assert_eq!(
+                detector.feed(&make_frame(0, win)),
+                EarlySignal::None,
+                "StartEarly fired too early at quiet window {i}"
+            );
+        }
+
+        // 9th quiet window = 270 ms (>= 250 ms): emits StartEarly once.
+        assert_eq!(detector.feed(&make_frame(0, win)), EarlySignal::StartEarly);
+        assert_eq!(detector.feed(&make_frame(0, win)), EarlySignal::None);
+    }
+
+    #[test]
+    fn early_pause_invalidates_when_speech_resumes() {
+        let mut detector = EarlyPauseDetector::new(16_000, 250, 0.001);
+        let win = 480; // 30 ms at 16 kHz
+
+        assert_eq!(
+            detector.feed(&make_frame(6_000, win * 2)),
+            EarlySignal::None
+        );
+        assert_eq!(
+            detector.feed(&make_frame(0, win * 9)),
+            EarlySignal::StartEarly
+        );
+
+        // Soft trailing sound (~0.0046 RMS: above quiet_thresh 0.0028, below voice_thresh 0.0056)
+        // must invalidate the early run.
+        assert_eq!(
+            detector.feed(&make_frame(150, win)),
+            EarlySignal::Invalidate
+        );
+
+        // Reset restores initial idle state.
+        detector.reset();
+        assert_eq!(detector.feed(&make_frame(0, win * 10)), EarlySignal::None);
     }
 
     #[test]

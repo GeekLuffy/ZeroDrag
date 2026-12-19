@@ -8,6 +8,48 @@ use crate::hooks::{SafetyHookState, ZERODRAG_EXTRA_INFO};
 /// Inter-keystroke pacing delay to prevent dropped characters in Electron/Win32 apps.
 const TYPE_PACING_MS: u64 = 15;
 
+/// Trims trailing horizontal whitespace and strips a trailing enter sequence
+/// (`\r\n`, `\n`, `\\r\\n`, `\\n`, or case-insensitive `{enter}`).
+fn strip_trailing_enter(text: &str) -> (&str, bool) {
+    let trimmed = text.trim_end_matches([' ', '\t']);
+    for suffix in ["\r\n", "\n", "\\r\\n", "\\n"] {
+        if let Some(stripped) = trimmed.strip_suffix(suffix) {
+            return (stripped, true);
+        }
+    }
+    const ENTER_TAG: &str = "{enter}";
+    if trimmed.len() >= ENTER_TAG.len() {
+        let split = trimmed.len() - ENTER_TAG.len();
+        if trimmed.is_char_boundary(split) && trimmed[split..].eq_ignore_ascii_case(ENTER_TAG) {
+            return (trimmed[..split].trim_end_matches([' ', '\t']), true);
+        }
+    }
+    (trimmed, false)
+}
+
+/// Validates an `OpenUrl` target before passing it to `ShellExecuteW`.
+fn validate_open_url(url: &str) -> Result<(), String> {
+    let lower = url.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err(format!("blocked non-HTTP URL scheme: {url}"));
+    };
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '<' | '>'))
+    {
+        return Err(format!("blocked malformed URL: {url}"));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("blocked unsafe URL authority: {url}"));
+    }
+    Ok(())
+}
+
 /// Standard Windows mouse wheel notch delta.
 const WHEEL_DELTA: i32 = 120;
 
@@ -25,7 +67,7 @@ pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
     for raw in trimmed.split('+') {
         let token = raw
             .trim()
-            .trim_matches(|c| c == '"' || c == '\'' || c == '`')
+            .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '{' | '}'))
             .to_ascii_lowercase();
         if token.is_empty() {
             return Err(format!("empty key token in combo: {combo}"));
@@ -45,6 +87,18 @@ pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
             "down" => 0x28,
             "left" => 0x25,
             "right" => 0x27,
+            "home" => 0x24,
+            "end" => 0x23,
+            "pageup" | "page_up" | "pgup" => 0x21,
+            "pagedown" | "page_down" | "pgdn" => 0x22,
+            "printscreen" | "prtsc" => 0x2C,
+            "volume_up" | "vol_up" | "volumeup" => 0xAF,
+            "volume_down" | "vol_down" | "volumedown" => 0xAE,
+            "volume_mute" | "vol_mute" | "volumemute" | "mute" => 0xAD,
+            "media_play_pause" | "play_pause" => 0xB3,
+            "media_stop" | "stop_media" => 0xB2,
+            "media_next" | "next_track" => 0xB0,
+            "media_prev" | "prev_track" | "previous_track" => 0xB1,
             _ if token.len() == 1 => {
                 let b = token.as_bytes()[0];
                 if b.is_ascii_lowercase() {
@@ -90,6 +144,7 @@ pub fn normalize_virtual_coord(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i3
 pub struct WinInputInjector {
     safety: Arc<SafetyHookState>,
     smooth_cursor: bool,
+    background_mode: bool,
 }
 
 impl WinInputInjector {
@@ -97,11 +152,17 @@ impl WinInputInjector {
         Self {
             safety,
             smooth_cursor: true,
+            background_mode: false,
         }
     }
 
     pub fn with_smooth_cursor(mut self, enabled: bool) -> Self {
         self.smooth_cursor = enabled;
+        self
+    }
+
+    pub fn with_background_mode(mut self, enabled: bool) -> Self {
+        self.background_mode = enabled;
         self
     }
 
@@ -186,15 +247,7 @@ impl InputInjector for WinInputInjector {
                         KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
                     };
 
-                    let mut press_enter_after = false;
-                    let mut clean_text = text.as_str();
-                    for suffix in ["{ENTER}", "{enter}", "\\n", "\n"] {
-                        if let Some(stripped) = clean_text.strip_suffix(suffix) {
-                            clean_text = stripped;
-                            press_enter_after = true;
-                            break;
-                        }
-                    }
+                    let (clean_text, press_enter_after) = strip_trailing_enter(text);
 
                     for unit in clean_text.encode_utf16() {
                         self.ensure_safe()?;
@@ -275,6 +328,9 @@ impl InputInjector for WinInputInjector {
                     Err("SendInput requires Windows".into())
                 }
             }
+            ActionCommand::Click { x, y } if self.background_mode => {
+                post_click_at_screen_point(*x, *y)
+            }
             ActionCommand::Click { x, y }
             | ActionCommand::DoubleClick { x, y }
             | ActionCommand::RightClick { x, y }
@@ -322,7 +378,7 @@ impl InputInjector for WinInputInjector {
 
                         let mut start = POINT::default();
                         if unsafe { GetCursorPos(&mut start) }.is_ok() {
-                            const STEPS: i32 = 8;
+                            const STEPS: i32 = 18;
                             for step in 1..STEPS {
                                 self.ensure_safe()?;
                                 let t = (step as f64) / (STEPS as f64);
@@ -334,7 +390,7 @@ impl InputInjector for WinInputInjector {
                                 unsafe {
                                     let _ = SendInput(&mv, std::mem::size_of::<INPUT>() as i32);
                                 }
-                                tokio::time::sleep(Duration::from_millis(8)).await;
+                                tokio::time::sleep(Duration::from_millis(12)).await;
                             }
                         }
                     }
@@ -439,10 +495,7 @@ impl InputInjector for WinInputInjector {
                 crate::uia::invoke_element_by_name(name).map(|_| ())
             }
             ActionCommand::OpenUrl { url } => {
-                let lower = url.to_ascii_lowercase();
-                if !lower.starts_with("https://") && !lower.starts_with("http://") {
-                    return Err(format!("blocked non-HTTP URL scheme: {url}"));
-                }
+                validate_open_url(url)?;
                 shell_open(url)
             }
             ActionCommand::LaunchApp { target } => {
@@ -471,6 +524,7 @@ impl InputInjector for WinInputInjector {
             ActionCommand::MediaKey { action } => {
                 let vk = match action {
                     MediaAction::PlayPause => 0xB3, // VK_MEDIA_PLAY_PAUSE
+                    MediaAction::Stop => 0xB2,      // VK_MEDIA_STOP
                     MediaAction::Next => 0xB0,      // VK_MEDIA_NEXT_TRACK
                     MediaAction::Prev => 0xB1,      // VK_MEDIA_PREV_TRACK
                 };
@@ -738,6 +792,16 @@ mod tests {
     }
 
     #[test]
+    fn parse_key_combo_volume_and_media_keys() {
+        assert_eq!(parse_key_combo("volume_up").unwrap(), vec![0xAF]);
+        assert_eq!(parse_key_combo("volume_down").unwrap(), vec![0xAE]);
+        assert_eq!(parse_key_combo("volume_mute").unwrap(), vec![0xAD]);
+        assert_eq!(parse_key_combo("play_pause").unwrap(), vec![0xB3]);
+        assert_eq!(parse_key_combo("next_track").unwrap(), vec![0xB0]);
+        assert_eq!(parse_key_combo("prev_track").unwrap(), vec![0xB1]);
+    }
+
+    #[test]
     fn parse_key_combo_rejects_unknown_keys() {
         assert!(parse_key_combo("ctrl+unknownkey").is_err());
         assert!(parse_key_combo("").is_err());
@@ -790,5 +854,30 @@ mod tests {
             normalize_virtual_coord(1919, 1079, -1920, 0, 3840, 1080),
             (65535, 65535)
         );
+    }
+
+    #[test]
+    fn strip_trailing_enter_handles_case_and_whitespace() {
+        assert_eq!(strip_trailing_enter("hello {ENTER}"), ("hello", true));
+        assert_eq!(strip_trailing_enter("hello {Enter}  "), ("hello", true));
+        assert_eq!(strip_trailing_enter("hello {enter}\t"), ("hello", true));
+        assert_eq!(strip_trailing_enter("hello\r\n "), ("hello", true));
+        assert_eq!(strip_trailing_enter("hello\n"), ("hello", true));
+        assert_eq!(strip_trailing_enter("hello\\n"), ("hello", true));
+        assert_eq!(strip_trailing_enter("hello   "), ("hello", false));
+    }
+
+    #[test]
+    fn validate_open_url_rejects_unsafe_urls() {
+        assert!(validate_open_url("https://github.com/rust-lang").is_ok());
+        assert!(validate_open_url("https://www.youtube.com/@channel").is_ok());
+        assert!(validate_open_url("ftp://example.com").is_err());
+        assert!(validate_open_url("https://example.com/a b").is_err());
+        assert!(validate_open_url("https://example.com\\path").is_err());
+        assert!(validate_open_url("https://example.com\"x").is_err());
+        assert!(validate_open_url("https://example.com<tag>").is_err());
+        assert!(validate_open_url("https://example.com/\n").is_err());
+        assert!(validate_open_url("https://good.com@evil.com/path").is_err());
+        assert!(validate_open_url("https:///path").is_err());
     }
 }

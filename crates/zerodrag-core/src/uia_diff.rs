@@ -6,10 +6,12 @@ fn is_visible(el: &UiElement) -> bool {
     !el.name.trim().is_empty() || el.control_type == "Edit"
 }
 
-/// Formats a single UIA element line using its 1-based `#ID`.
+/// Formats a single UIA element line using its 1-based `#ID` and exact click center `@cx,cy`.
 pub fn format_element_line(id: usize, el: &UiElement) -> String {
+    let cx = (el.bounds[0] + el.bounds[2]) / 2;
+    let cy = (el.bounds[1] + el.bounds[3]) / 2;
     format!(
-        "#{id} [{}] \"{}\" {:?}{}",
+        "#{id} [{}] \"{}\" @{cx},{cy} {:?}{}",
         el.control_type,
         el.name,
         el.bounds,
@@ -149,6 +151,13 @@ mod tests {
     }
 
     #[test]
+    fn format_element_line_includes_exact_center_coords() {
+        let b = el("Button", "Play", [800, 390, 840, 430], true);
+        let line = format_element_line(24, &b);
+        assert_eq!(line, "#24 [Button] \"Play\" @820,410 [800, 390, 840, 430]");
+    }
+
+    #[test]
     fn empty_prev_returns_none() {
         let curr = vec![el("Button", "Save", [0, 0, 80, 30], true)];
         assert_eq!(compute_uia_delta(&[], &curr, 64), None);
@@ -180,8 +189,8 @@ mod tests {
         curr.push(el("Link", "Docs", [20, 200, 100, 220], true));
 
         let delta = compute_uia_delta(&prev, &curr, 64).expect("expected delta");
-        assert!(delta.contains("+ #5 [Link] \"Docs\" [20, 200, 100, 220]"));
-        assert!(delta.contains("~ #2 [Button] \"Forward\" [50, 0, 90, 30]"));
+        assert!(delta.contains("+ #5 [Link] \"Docs\" @60,210 [20, 200, 100, 220]"));
+        assert!(delta.contains("~ #2 [Button] \"Forward\" @70,15 [50, 0, 90, 30]"));
         assert!(!delta.contains("Back"));
         assert!(!delta.contains("Reload"));
         assert!(!delta.contains("Home"));
