@@ -2,6 +2,19 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.0.2] - 2026-12-19
+
+### Bluetooth Audio & Voice
+- Added a silent `eRender` communications sidecar (`RenderSidecar` with `AudioCategory_Communications` and `AUDCLNT_BUFFERFLAGS_SILENT`) inside `WasapiCapture` so Windows Bluetooth Hands-Free (HFP/SCO) headsets activate their bidirectional mic link immediately on launch without needing another voice app open.
+- Set `IAudioClient2::SetClientProperties(AudioCategory_Communications)` on capture streams, added `1s` default-device hot-swap polling (`IMMDevice::GetId()`), and added bounded pure-Rust `AutoGain` so quiet headsets at low Windows input gain still trigger VAD reliably without boosting idle noise.
+
+### Reliability, Safety & UI
+- Stripped stray trailing markup tags (e.g. `[/command]`) in `dsl::parse_action_line` so malformed element IDs like `#20[/command]` parse cleanly.
+- Added `"stop"` / `"cancel"` / `"abort"` 0-API fast-path (`Done { summary: "Stopped." }`) to halt the current task without closing windows, and added clean self-exit (`is_quit_self_command` → `UiEvent::Quit` → `app.exit(0)`) for `"stop zero drag"`, `"close zero drag"`, `"quit zero drag"`, and `"exit zero drag"` so the window, tray icon, and background process shut down completely.
+- Expanded `safe_apps` in `SafetyGate` (`task manager`, `settings`, `control panel`, `brave`, `whatsapp`, `steam`, `snipping tool`, Office apps) so common desktop apps launch directly in `Drive` mode without confirmation popups (privileged shells like `powershell`/`cmd`/`regedit`/`diskpart` remain gated).
+- Fixed `.pill-status` overflow into the mode toggle (`min-width: 0; flex-shrink: 1; max-width: 220px`).
+- Kept the Dynamic Island hidden whenever the main ZeroDrag window is visible and not minimized so it never overlaps the titlebar.
+
 ## [1.0.1] - 2026-12-19
 
 ### Voice & Reliability

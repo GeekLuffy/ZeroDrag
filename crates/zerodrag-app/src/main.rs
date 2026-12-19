@@ -524,6 +524,10 @@ fn run_gui() {
                 .name("zerodrag-ui-bridge".into())
                 .spawn(move || {
                     while let Ok(ev) = ui_rx.recv() {
+                        if matches!(ev, UiEvent::Quit) {
+                            bridge_handle.exit(0);
+                            break;
+                        }
                         if let UiEvent::Confirm { ref line, .. } = ev
                             && let Ok(mut guard) = bridge_pending.lock()
                         {
@@ -531,11 +535,14 @@ fn run_gui() {
                         }
                         let _ = bridge_handle.emit("zerodrag://event", &ev);
 
-                        // Auto-show Dynamic Island when main window is hidden or unfocused.
+                        // Auto-show Dynamic Island whenever the main window is hidden, minimized,
+                        // or behind another app (e.g. Spotify), without overlapping its own titlebar when focused.
                         let main_focused = bridge_handle
                             .get_webview_window("main")
                             .map(|w| {
-                                w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
+                                w.is_visible().unwrap_or(false)
+                                    && !w.is_minimized().unwrap_or(false)
+                                    && w.is_focused().unwrap_or(false)
                             })
                             .unwrap_or(false);
                         if !main_focused

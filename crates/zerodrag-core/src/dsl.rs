@@ -249,8 +249,18 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
     }
 }
 
-fn try_parse_element_id(token: &str) -> Option<usize> {
+fn strip_trailing_markup(token: &str) -> &str {
     let trimmed = token.trim();
+    if let Some(idx) = trimmed.rfind("[/")
+        && trimmed.ends_with(']')
+    {
+        return trimmed[..idx].trim();
+    }
+    trimmed
+}
+
+fn try_parse_element_id(token: &str) -> Option<usize> {
+    let trimmed = strip_trailing_markup(token);
     let num = trimmed.strip_prefix('#')?;
     let id = num.parse::<usize>().ok()?;
     (id > 0).then_some(id)
@@ -303,6 +313,18 @@ mod tests {
             parse_action_line("eval rm -rf /"),
             Err(DslError::UnknownCommand(_))
         ));
+    }
+
+    #[test]
+    fn strips_trailing_closing_tag_from_element_id() {
+        assert_eq!(
+            parse_action_line("click #20[/command]").unwrap(),
+            ActionCommand::ClickElement { id: 20 }
+        );
+        assert_eq!(
+            parse_action_line("click_el #7[/action]").unwrap(),
+            ActionCommand::ClickElement { id: 7 }
+        );
     }
 
     #[test]

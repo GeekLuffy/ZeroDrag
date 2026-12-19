@@ -163,6 +163,11 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
 
     // Exact standalone phrases (checked before cue guardrails so "copy that" works).
     match lower.as_str() {
+        "stop" | "cancel" | "abort" | "never mind" => {
+            return Some(FastPathPlan::Single(ActionCommand::Done {
+                summary: "Stopped.".into(),
+            }));
+        }
         "copy" | "copy that" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+c".into(),

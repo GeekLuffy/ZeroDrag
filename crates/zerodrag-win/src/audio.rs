@@ -221,6 +221,14 @@ pub fn downsample_mono_f32_to_pcm16(samples: &[f32], src_rate: u32, dst_rate: u3
     out
 }
 
+/// Returns `true` when the active WASAPI capture device should be reopened on a new default endpoint.
+pub fn should_reopen_device(current_id: &str, latest_default_id: Option<&str>) -> bool {
+    let Some(latest) = latest_default_id else {
+        return false;
+    };
+    !latest.is_empty() && latest != current_id
+}
+
 /// Handle to a background WASAPI capture thread.
 pub struct WasapiCaptureHandle {
     stop_flag: Arc<AtomicBool>,
@@ -243,10 +251,71 @@ impl Drop for WasapiCaptureHandle {
     }
 }
 
+/// Bounded digital automatic gain control (AGC) for quiet microphones
+/// (for example, Bluetooth HFP headsets configured at low Windows input gain).
+#[derive(Debug, Clone)]
+pub struct AutoGain {
+    target_rms: f32,
+    min_active_rms: f32,
+    max_gain: f32,
+    current_gain: f32,
+}
+
+impl Default for AutoGain {
+    fn default() -> Self {
+        Self {
+            target_rms: 0.08,
+            min_active_rms: 0.002,
+            max_gain: 16.0,
+            current_gain: 1.0,
+        }
+    }
+}
+
+impl AutoGain {
+    /// Returns the currently applied linear gain factor.
+    pub fn current_gain(&self) -> f32 {
+        self.current_gain
+    }
+
+    /// Smoothly scales `samples` in place, boosting active quiet speech toward `target_rms`
+    /// while leaving near-silent background noise unamplified.
+    pub fn process_in_place(&mut self, samples: &mut [f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        let sum_sq: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+        let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+
+        let desired_gain = if rms >= self.min_active_rms {
+            (self.target_rms / rms).clamp(1.0, self.max_gain)
+        } else {
+            1.0
+        };
+
+        // Fast attack for speech, gentle release back to 1.0x during silence.
+        let alpha = if desired_gain > self.current_gain {
+            0.35
+        } else {
+            0.10
+        };
+        self.current_gain = (self.current_gain + (desired_gain - self.current_gain) * alpha)
+            .clamp(1.0, self.max_gain);
+
+        let g = self.current_gain;
+        if (g - 1.0).abs() > 0.01 {
+            for s in samples.iter_mut() {
+                *s = (*s * g).clamp(-1.0, 1.0);
+            }
+        }
+    }
+}
+
 /// Windows WASAPI shared-mode audio capture handle.
 pub struct WasapiCapture {
     config: AudioConfig,
     src_sample_rate: u32,
+    auto_gain: AutoGain,
     #[cfg(windows)]
     inner: windows_impl::WasapiInner,
 }
@@ -262,6 +331,7 @@ impl WasapiCapture {
             Ok(Self {
                 config,
                 src_sample_rate,
+                auto_gain: AutoGain::default(),
                 inner,
             })
         }
@@ -284,6 +354,7 @@ impl WasapiCapture {
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
 
         let frame_sleep = Duration::from_millis(u64::from(config.frame_ms.max(5)) / 2);
+        let device_check_interval = Duration::from_millis(1_000);
 
         let join_handle = std::thread::Builder::new()
             .name("zerodrag-wasapi-capture".to_string())
@@ -298,8 +369,28 @@ impl WasapiCapture {
                         return;
                     }
                 };
+                let mut last_device_check = std::time::Instant::now();
 
                 while !thread_stop.load(Ordering::SeqCst) {
+                    // Periodically check whether Windows switched the default capture endpoint
+                    // (e.g. Bluetooth earphones connected/reconnected after ZeroDrag started).
+                    if last_device_check.elapsed() >= device_check_interval {
+                        last_device_check = std::time::Instant::now();
+                        let latest_id = capture.default_capture_device_id();
+                        if should_reopen_device(capture.device_id(), latest_id.as_deref()) {
+                            tracing::info!(
+                                old_device = %capture.device_id(),
+                                new_device = ?latest_id,
+                                "Default capture endpoint changed; switching WASAPI stream"
+                            );
+                            capture.stop();
+                            if let Ok(new_cap) = Self::open(config.clone()) {
+                                capture = new_cap;
+                                continue;
+                            }
+                        }
+                    }
+
                     match capture.poll_pcm16() {
                         Ok(samples) if !samples.is_empty() => {
                             if tx.blocking_send(samples).is_err() {
@@ -312,7 +403,6 @@ impl WasapiCapture {
                         Err(err) => {
                             tracing::warn!(error = %err, "WASAPI capture read failed; attempting reconnect");
                             capture.stop();
-                            // Wait briefly and retry so Bluetooth HFP profile switches or reconnects recover automatically.
                             let mut reconnected = None;
                             while !thread_stop.load(Ordering::SeqCst) {
                                 std::thread::sleep(Duration::from_millis(500));
@@ -331,7 +421,10 @@ impl WasapiCapture {
                                 }
                             }
                             match reconnected {
-                                Some(c) => capture = c,
+                                Some(c) => {
+                                    capture = c;
+                                    last_device_check = std::time::Instant::now();
+                                }
                                 None => break,
                             }
                         }
@@ -366,11 +459,36 @@ impl WasapiCapture {
         self.src_sample_rate
     }
 
+    /// Returns the Windows MMDevice ID currently opened for capture.
+    pub fn device_id(&self) -> &str {
+        #[cfg(windows)]
+        {
+            self.inner.device_id()
+        }
+        #[cfg(not(windows))]
+        {
+            ""
+        }
+    }
+
+    /// Queries Windows for the current default capture endpoint ID (preferring `eCommunications`).
+    pub fn default_capture_device_id(&self) -> Option<String> {
+        #[cfg(windows)]
+        {
+            self.inner.default_capture_device_id()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
     /// Reads all currently queued audio packets, downsamples to `config.sample_rate_hz`, and returns PCM-16.
     pub fn poll_pcm16(&mut self) -> Result<Vec<i16>, String> {
         #[cfg(windows)]
         {
-            let mono_f32 = self.inner.read_available_mono_f32()?;
+            let mut mono_f32 = self.inner.read_available_mono_f32()?;
+            self.auto_gain.process_in_place(&mut mono_f32);
             Ok(downsample_mono_f32_to_pcm16(
                 &mono_f32,
                 self.src_sample_rate,
@@ -395,9 +513,11 @@ mod windows_impl {
     use super::AudioConfig;
     use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
     use windows::Win32::Media::Audio::{
-        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, IAudioCaptureClient, IAudioClient,
-        IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX,
-        WAVEFORMATEXTENSIBLE, eCapture, eCommunications, eConsole,
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMOPTIONS_NONE,
+        AudioCategory_Communications, AudioClientProperties, IAudioCaptureClient, IAudioClient,
+        IAudioClient2, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+        WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCapture, eCommunications, eConsole,
+        eRender,
     };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -418,16 +538,112 @@ mod windows_impl {
         Pcm32,
     }
 
+    struct RenderSidecar {
+        audio_client: IAudioClient,
+        render_client: IAudioRenderClient,
+        buffer_frames: u32,
+    }
+
+    impl RenderSidecar {
+        fn open(enumerator: &IMMDeviceEnumerator) -> Option<Self> {
+            let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eCommunications) }
+                .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) })
+                .ok()?;
+            let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }.ok()?;
+            if let Ok(client2) = windows::core::Interface::cast::<IAudioClient2>(&audio_client) {
+                let props = AudioClientProperties {
+                    cbSize: std::mem::size_of::<AudioClientProperties>() as u32,
+                    bIsOffload: false.into(),
+                    eCategory: AudioCategory_Communications,
+                    Options: AUDCLNT_STREAMOPTIONS_NONE,
+                };
+                let _ = unsafe { client2.SetClientProperties(&props) };
+            }
+            let fmt_ptr = unsafe { audio_client.GetMixFormat() }.ok()?;
+            // 100ms shared-mode render buffer in 100-nanosecond units.
+            let init_res = unsafe {
+                audio_client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, fmt_ptr, None)
+            };
+            unsafe { CoTaskMemFree(Some(fmt_ptr as *const _)) };
+            init_res.ok()?;
+            let buffer_frames = unsafe { audio_client.GetBufferSize() }.ok()?;
+            let render_client: IAudioRenderClient = unsafe { audio_client.GetService() }.ok()?;
+            // Prime one silent buffer so the Bluetooth HFP/SCO link spins up immediately.
+            if let Ok(ptr) = unsafe { render_client.GetBuffer(buffer_frames) } {
+                let _ = ptr;
+                let _ = unsafe {
+                    render_client.ReleaseBuffer(buffer_frames, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
+                };
+            }
+            unsafe { audio_client.Start() }.ok()?;
+            Some(Self {
+                audio_client,
+                render_client,
+                buffer_frames,
+            })
+        }
+
+        fn keep_alive(&self) {
+            if let Ok(padding) = unsafe { self.audio_client.GetCurrentPadding() } {
+                let avail = self.buffer_frames.saturating_sub(padding);
+                if avail > 0
+                    && let Ok(ptr) = unsafe { self.render_client.GetBuffer(avail) }
+                {
+                    let _ = ptr;
+                    let _ = unsafe {
+                        self.render_client
+                            .ReleaseBuffer(avail, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)
+                    };
+                }
+            }
+        }
+
+        fn stop(&self) {
+            let _ = unsafe { self.audio_client.Stop() };
+        }
+    }
+
     pub(super) struct WasapiInner {
+        enumerator: IMMDeviceEnumerator,
         audio_client: IAudioClient,
         capture_client: IAudioCaptureClient,
+        render_sidecar: Option<RenderSidecar>,
+        device_id: String,
         channels: u16,
         sample_format: SampleFormat,
         com_initialized: bool,
         stopped: bool,
     }
 
+    fn read_device_id(device: &windows::Win32::Media::Audio::IMMDevice) -> String {
+        unsafe {
+            match device.GetId() {
+                Ok(pwstr) => {
+                    let s = pwstr.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(pwstr.0 as *const _));
+                    s
+                }
+                Err(_) => String::new(),
+            }
+        }
+    }
+
     impl WasapiInner {
+        pub(super) fn device_id(&self) -> &str {
+            &self.device_id
+        }
+
+        pub(super) fn default_capture_device_id(&self) -> Option<String> {
+            let device = unsafe {
+                self.enumerator
+                    .GetDefaultAudioEndpoint(eCapture, eCommunications)
+            }
+            .or_else(|_| unsafe { self.enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) })
+            .ok()?;
+            let id = read_device_id(&device);
+            if id.is_empty() { None } else { Some(id) }
+        }
+
         pub(super) fn open(config: &AudioConfig) -> Result<(Self, u32), String> {
             let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             let com_initialized = if hr == S_OK || hr == S_FALSE {
@@ -454,6 +670,21 @@ mod windows_impl {
 
                 let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
                     .map_err(|e| format!("failed to activate IAudioClient: {e}"))?;
+
+                // Mark the stream as AudioCategory_Communications (matching WebRTC/voice apps)
+                // so Windows Audiosrv & Bluetooth HFP immediately activate live duplex capture.
+                if let Ok(client2) = windows::core::Interface::cast::<IAudioClient2>(&audio_client)
+                {
+                    let props = AudioClientProperties {
+                        cbSize: std::mem::size_of::<AudioClientProperties>() as u32,
+                        bIsOffload: false.into(),
+                        eCategory: AudioCategory_Communications,
+                        Options: AUDCLNT_STREAMOPTIONS_NONE,
+                    };
+                    if let Err(err) = unsafe { client2.SetClientProperties(&props) } {
+                        tracing::debug!(error = %err, "IAudioClient2::SetClientProperties failed");
+                    }
+                }
 
                 let fmt_ptr = unsafe { audio_client.GetMixFormat() }
                     .map_err(|e| format!("failed to query WASAPI mix format: {e}"))?;
@@ -488,10 +719,25 @@ mod windows_impl {
                 unsafe { audio_client.Start() }
                     .map_err(|e| format!("IAudioClient::Start failed: {e}"))?;
 
+                let device_id = read_device_id(&device);
+                // Open a silent eRender communications sidecar so Bluetooth HFP/SCO
+                // headsets establish and keep their bidirectional microphone link active.
+                let render_sidecar = RenderSidecar::open(&enumerator);
+                tracing::info!(
+                    device_id = %device_id,
+                    rate = src_sample_rate,
+                    channels,
+                    render_sidecar = render_sidecar.is_some(),
+                    "WASAPI capture opened"
+                );
+
                 Ok((
                     Self {
+                        enumerator,
                         audio_client,
                         capture_client,
+                        render_sidecar,
+                        device_id,
                         channels,
                         sample_format,
                         com_initialized,
@@ -509,6 +755,9 @@ mod windows_impl {
         }
 
         pub(super) fn read_available_mono_f32(&mut self) -> Result<Vec<f32>, String> {
+            if let Some(ref sidecar) = self.render_sidecar {
+                sidecar.keep_alive();
+            }
             let mut out = Vec::new();
             loop {
                 let packet_len = unsafe { self.capture_client.GetNextPacketSize() }
@@ -582,6 +831,9 @@ mod windows_impl {
         pub(super) fn stop(&mut self) {
             if !self.stopped {
                 let _ = unsafe { self.audio_client.Stop() };
+                if let Some(ref sidecar) = self.render_sidecar {
+                    sidecar.stop();
+                }
                 self.stopped = true;
             }
         }
@@ -748,6 +1000,81 @@ mod tests {
             (dst[319] - 16_333).abs() <= 64,
             "unexpected last sample: {}",
             dst[319]
+        );
+    }
+
+    #[test]
+    fn should_reopen_device_detects_endpoint_switch() {
+        assert!(!should_reopen_device("dev-a", None));
+        assert!(!should_reopen_device("dev-a", Some("")));
+        assert!(!should_reopen_device("dev-a", Some("dev-a")));
+        assert!(should_reopen_device("dev-a", Some("dev-b")));
+        assert!(should_reopen_device("", Some("dev-b")));
+    }
+
+    #[test]
+    fn auto_gain_leaves_silence_unboosted_and_boosts_quiet_speech() {
+        let mut agc = AutoGain::default();
+        // Low idle floor (~0.0006, matching quiet Bluetooth headset idle).
+        let mut noise = vec![0.0006_f32; 320];
+        agc.process_in_place(&mut noise);
+        assert!(
+            (agc.current_gain() - 1.0).abs() < 0.05,
+            "noise should not trigger gain boost, got {}",
+            agc.current_gain()
+        );
+
+        // Quiet speech (~0.006 RMS from headset at ~7% Windows input volume).
+        let mut quiet_speech = vec![0.006_f32; 320];
+        for _ in 0..8 {
+            let mut frame = vec![0.006_f32; 320];
+            agc.process_in_place(&mut frame);
+            quiet_speech = frame;
+        }
+        assert!(
+            quiet_speech[0] > 0.025,
+            "quiet speech should be boosted above VAD threshold, got {}",
+            quiet_speech[0]
+        );
+        assert!(
+            agc.current_gain() <= 16.0,
+            "gain must remain bounded, got {}",
+            agc.current_gain()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires live Windows audio capture hardware"]
+    fn live_wasapi_opens_default_device_and_reads_packets() {
+        let mut cap = WasapiCapture::open(AudioConfig::default()).expect("open default capture");
+        assert!(!cap.device_id().is_empty(), "expected non-empty device id");
+        assert_eq!(
+            cap.default_capture_device_id().as_deref(),
+            Some(cap.device_id())
+        );
+
+        let mut total_samples = 0usize;
+        let mut max_rms = 0.0_f32;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            let pcm = cap.poll_pcm16().expect("poll pcm16");
+            if !pcm.is_empty() {
+                max_rms = max_rms.max(compute_rms_i16(&pcm));
+                total_samples += pcm.len();
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        eprintln!(
+            "live WASAPI OK: device={} rate={}Hz samples={} max_rms={:.6} gain={:.2}x",
+            cap.device_id(),
+            cap.device_sample_rate(),
+            total_samples,
+            max_rms,
+            cap.auto_gain.current_gain()
+        );
+        assert!(
+            total_samples > 0,
+            "expected live PCM frames from default capture device"
         );
     }
 }
