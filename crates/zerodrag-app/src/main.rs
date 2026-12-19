@@ -227,7 +227,35 @@ fn get_user_config() -> crate::config::UserConfig {
 #[tauri::command]
 fn save_user_config(config: crate::config::UserConfig) -> Result<(), String> {
     crate::config::set_auto_startup(config.auto_startup)?;
+    zerodrag_core::set_active_permission_mode(config.permission_mode);
     crate::config::save_user_config(&config)
+}
+
+#[tauri::command]
+fn list_routines() -> Vec<zerodrag_core::Routine> {
+    crate::config::load_routines()
+}
+
+#[tauri::command]
+fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
+    crate::config::delete_routine(index)
+}
+
+#[tauri::command]
+fn run_routine(index: usize, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let routines = crate::config::load_routines();
+    let routine = routines
+        .get(index)
+        .ok_or_else(|| format!("routine #{index} not found"))?;
+    let mode = state
+        .active_mode
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "Guide".to_string());
+    state
+        .goal_tx
+        .send((routine.request.clone(), mode))
+        .map_err(|e| format!("failed to queue routine: {e}"))
 }
 
 #[tauri::command]
@@ -573,6 +601,9 @@ fn run_gui() {
             get_bootstrap_state,
             get_user_config,
             save_user_config,
+            list_routines,
+            delete_routine,
+            run_routine,
             submit_goal,
             set_mode,
             toggle_voice,
