@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 220" width="1060" height="220" fill="none" role="img" aria-label="ZeroDrag execution pipeline: Perceive, Route and Plan, SafetyGate, Act">
+  <style>
+    .box { fill: #16161a; stroke: #25252b; stroke-width: 1; }
+    .box-accent { fill: #18181d; stroke: #e8b892; stroke-opacity: 0.28; stroke-width: 1; }
+    .box-mint { fill: #161a19; stroke: #8fd3bf; stroke-opacity: 0.28; stroke-width: 1; }
+    .num { font: 600 11px "Cascadia Code", ui-monospace, Menlo, Consolas, monospace; fill: #8fd3bf; }
+    .num-p { font: 600 11px "Cascadia Code", ui-monospace, Menlo, Consolas, monospace; fill: #e8b892; }
+    .title { font: 600 16px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #ececee; }
+    .desc { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; fill: #98989e; }
+    .sub { font: 500 10.5px "Cascadia Code", ui-monospace, Menlo, Consolas, monospace; fill: #76767c; }
+    .wire { stroke: #2a2a32; stroke-width: 1.6; stroke-linecap: round; }
+    .pulse-wire { stroke: #e8b892; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 18 82; animation: flow 2.4s linear infinite; }
+    .pulse-mint { stroke: #8fd3bf; stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 18 82; animation: flow 2.4s linear infinite; }
+    .delay1 { animation-delay: 0.8s; }
+    .delay2 { animation-delay: 1.6s; }
+    .node-dot { animation: ping 2.2s ease-in-out infinite; }
+    @keyframes flow {
+      from { stroke-dashoffset: 100; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes ping {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-wire, .pulse-mint, .node-dot { animation: none; }
+    }
+  </style>
+
+  <!-- Connectors -->
+  <line x1="226" y1="110" x2="278" y2="110" class="wire"/>
+  <line x1="226" y1="110" x2="278" y2="110" class="pulse-mint"/>
+  <polygon points="274,104 284,110 274,116" fill="#8fd3bf"/>
+
+  <line x1="504" y1="110" x2="556" y2="110" class="wire"/>
+  <line x1="504" y1="110" x2="556" y2="110" class="pulse-wire delay1"/>
+  <polygon points="552,104 562,110 552,116" fill="#e8b892"/>
+
+  <line x1="782" y1="110" x2="834" y2="110" class="wire"/>
+  <line x1="782" y1="110" x2="834" y2="110" class="pulse-mint delay2"/>
+  <polygon points="830,104 840,110 830,116" fill="#8fd3bf"/>
+
+  <!-- Node 1: Perceive -->
+  <g transform="translate(10, 34)">
+    <rect width="216" height="152" rx="14" class="box"/>
+    <circle cx="192" cy="24" r="4" fill="#8fd3bf" class="node-dot"/>
+    <text x="20" y="30" class="num">01 · PERCEIVE</text>
+    <text x="20" y="60" class="title">Screen, UIA &amp; Mic</text>
+    <text x="20" y="84" class="desc">DXGI 1280px frames, STA</text>
+    <text x="20" y="101" class="desc">accessibility tree, and</text>
+    <text x="20" y="118" class="desc">WASAPI 16 kHz audio.</text>
+    <text x="20" y="138" class="sub">redacts IsPassword rects</text>
+  </g>
+
+  <!-- Node 2: Route & Plan -->
+  <g transform="translate(288, 34)">
+    <rect width="216" height="152" rx="14" class="box-accent"/>
+    <circle cx="192" cy="24" r="4" fill="#e8b892" class="node-dot"/>
+    <text x="20" y="30" class="num-p">02 · ROUTE &amp; PLAN</text>
+    <text x="20" y="60" class="title">Fast-Path + Planner</text>
+    <text x="20" y="84" class="desc">0-API local router under</text>
+    <text x="20" y="101" class="desc">50 ms; falls back to</text>
+    <text x="20" y="118" class="desc">pooled BYOK vision LLM.</text>
+    <text x="20" y="138" class="sub">+/-/~ UIA delta snapshots</text>
+  </g>
+
+  <!-- Node 3: SafetyGate -->
+  <g transform="translate(566, 34)">
+    <rect width="216" height="152" rx="14" class="box"/>
+    <circle cx="192" cy="24" r="4" fill="#e8b892" class="node-dot"/>
+    <text x="20" y="30" class="num-p">03 · SAFETY GATE</text>
+    <text x="20" y="60" class="title">4-Tier Risk Policy</text>
+    <text x="20" y="84" class="desc">Everyday apps run direct.</text>
+    <text x="20" y="101" class="desc">Shells, deletes &amp; secrets</text>
+    <text x="20" y="118" class="desc">require explicit confirm.</text>
+    <text x="20" y="138" class="sub">Esc x2 · Takeover pause</text>
+  </g>
+
+  <!-- Node 4: Act -->
+  <g transform="translate(844, 34)">
+    <rect width="206" height="152" rx="14" class="box-mint"/>
+    <circle cx="182" cy="24" r="4" fill="#8fd3bf" class="node-dot"/>
+    <text x="20" y="30" class="num">04 · ACT</text>
+    <text x="20" y="60" class="title">Native Input</text>
+    <text x="20" y="84" class="desc">Cursorless InvokePattern,</text>
+    <text x="20" y="101" class="desc">Tier 2 PostMessageW, and</text>
+    <text x="20" y="118" class="desc">paced Win32 SendInput.</text>
+    <text x="20" y="138" class="sub">bounds-verified clicks</text>
+  </g>
+</svg>

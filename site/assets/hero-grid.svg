@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" width="1200" height="620" fill="none" role="img" aria-hidden="true">
+  <defs>
+    <radialGradient id="gPeach" cx="22%" cy="32%" r="42%">
+      <stop offset="0%" stop-color="#e8b892" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#e8b892" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="gMint" cx="76%" cy="55%" r="40%">
+      <stop offset="0%" stop-color="#8fd3bf" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#8fd3bf" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.2" fill="#d4d4d4" fill-opacity="0.11"/>
+    </pattern>
+    <radialGradient id="maskGrad" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#fff" stop-opacity="1"/>
+      <stop offset="75%" stop-color="#fff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="fadeMask">
+      <rect width="1200" height="620" fill="url(#maskGrad)"/>
+    </mask>
+    <style>
+      .orb1 { animation: floatA 11s ease-in-out infinite; transform-origin: 260px 200px; }
+      .orb2 { animation: floatB 13s ease-in-out infinite; transform-origin: 900px 340px; }
+      .ring { animation: spin 42s linear infinite; transform-origin: 900px 300px; }
+      @keyframes floatA {
+        0%, 100% { transform: translate(0px, 0px); }
+        50% { transform: translate(34px, -18px); }
+      }
+      @keyframes floatB {
+        0%, 100% { transform: translate(0px, 0px); }
+        50% { transform: translate(-28px, 20px); }
+      }
+      @keyframes spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .orb1, .orb2, .ring { animation: none; }
+      }
+    </style>
+  </defs>
+
+  <rect width="1200" height="620" fill="url(#dots)" mask="url(#fadeMask)"/>
+  <ellipse cx="260" cy="200" rx="460" ry="300" fill="url(#gPeach)" class="orb1"/>
+  <ellipse cx="900" cy="340" rx="440" ry="280" fill="url(#gMint)" class="orb2"/>
+  <g class="ring" mask="url(#fadeMask)">
+    <circle cx="900" cy="300" r="210" stroke="#e8b892" stroke-opacity="0.14" stroke-dasharray="4 10"/>
+    <circle cx="900" cy="300" r="280" stroke="#8fd3bf" stroke-opacity="0.11" stroke-dasharray="2 14"/>
+  </g>
+</svg>
