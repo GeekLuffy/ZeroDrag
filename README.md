@@ -1,110 +1,126 @@
 <div align="center">
 
-<img src="assets/zerodrag-hero.svg" alt="ZeroDrag — Windows-native voice and screen agent" width="100%" />
-
-<br />
-
-[![Release](https://img.shields.io/badge/Release-v1.2.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.2.0)
-[![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
-[![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
-[![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
-
-<h3>Talk. It drives Windows.</h3>
-<p>A fast, open-source Windows 11 voice-and-screen desktop agent compiled to a <strong>single ~13 MB native executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
+<img src="assets/zerodrag-hero.svg" alt="ZeroDrag — Talk. It drives Windows." width="100%" />
 
 <p>
-  <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download zerodrag.exe</strong></a> ·
-  <a href="https://zerodrag.pro"><strong>Website</strong></a> ·
+  <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest"><img src="https://img.shields.io/badge/release-v1.2.0-c9956b?style=flat-square&labelColor=242426" alt="Release v1.2.0" /></a>
+  <a href="https://zerodrag.pro"><img src="https://img.shields.io/badge/website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426" alt="zerodrag.pro" /></a>
+  <img src="https://img.shields.io/badge/Windows-11_x64-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/Rust-native-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white" alt="Rust" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-34a87e?style=flat-square&labelColor=242426" alt="License: MIT" /></a>
+</p>
+
+<p><b>Talk. It drives Windows.</b></p>
+<p>Voice and screen desktop agent for Windows 11 in a single ~13 MB native Rust executable.<br />No Python. No Node.js. No Docker.</p>
+
+<p>
+  <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><img src="https://img.shields.io/badge/Download-zerodrag.exe_(Windows_11)-2563eb?style=for-the-badge&logo=windows&logoColor=white" alt="Download zerodrag.exe" /></a>
+</p>
+
+<p>
+  <a href="https://zerodrag.pro">Website</a> ·
   <a href="#features">Features</a> ·
   <a href="#safety">Safety</a> ·
-  <a href="#providers">Providers</a> ·
-  <a href="#quick-start">Quick Start</a> ·
+  <a href="#models">Models</a> ·
+  <a href="#install">Install</a> ·
   <a href="#shortcuts">Shortcuts</a>
+</p>
+
+<p>
+  <a href="https://zerodrag.pro"><img src="site/assets/og-image.png" alt="ZeroDrag preview" width="880" /></a>
+</p>
+
+<p>
+  <img src="site/assets/models/gemini.svg" alt="Gemini" width="22" height="22" />&nbsp;&nbsp;&nbsp;
+  <img src="site/assets/models/openai.svg" alt="OpenAI" width="22" height="22" />&nbsp;&nbsp;&nbsp;
+  <img src="site/assets/models/anthropic.svg" alt="Anthropic" width="22" height="22" />&nbsp;&nbsp;&nbsp;
+  <img src="site/assets/models/deepseek.svg" alt="DeepSeek" width="22" height="22" />&nbsp;&nbsp;&nbsp;
+  <img src="site/assets/models/openrouter.svg" alt="OpenRouter" width="22" height="22" />&nbsp;&nbsp;&nbsp;
+  <img src="site/assets/models/ollama.svg" alt="Ollama" width="22" height="22" />&nbsp;&nbsp;&nbsp;
+  <img src="site/assets/models/lmstudio.svg" alt="LM Studio" width="22" height="22" />&nbsp;&nbsp;&nbsp;
+  <img src="site/assets/models/vllm.svg" alt="vLLM" width="22" height="22" />
 </p>
 
 </div>
 
 ---
 
-## Why ZeroDrag?
+## Why ZeroDrag
 
-Most desktop agents ship hundreds of megabytes of Python environments, browser containers, or fragile scripts. **ZeroDrag is one portable `zerodrag.exe`** built directly on native Windows APIs in pure Rust—so common commands run locally in **under 50 ms**, your API keys stay encrypted in Windows Credential Manager, and you stay in complete control.
+Most desktop agents ship large Python environments, browser containers, or fragile scripts. **ZeroDrag is one portable `zerodrag.exe`** built directly on native Windows APIs in Rust.
 
 | | Typical desktop agents | **ZeroDrag** |
 | :--- | :--- | :--- |
 | **Install size** | Python + venv + Playwright (500 MB+) | **Single ~13 MB `.exe`** |
 | **Common commands** | Cloud LLM round-trip every time | **Local `<50 ms` fast-path** (0 API calls) |
-| **API key storage** | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
-| **Password safety** | Screenshots sent raw | **Auto-redacted `#000000` before encoding** |
-| **Emergency stop** | Alt-Tab and kill terminal | **`Esc × 2` kill switch + physical mouse pause** |
+| **API keys** | Plaintext `.env` files | **Windows Credential Manager (DPAPI)** |
+| **Passwords** | Raw screenshots sent to model | **Redacted `#000000` before encoding** |
+| **Emergency stop** | Alt-Tab and kill terminal | **`Esc × 2` kill switch + mouse pause** |
 
 ---
 
 ## Features
 
-- **Voice Control That Doesn't Hallucinate** — Hold **`Right Ctrl`** for Push-to-Talk or click **Start** for continuous listening. Built-in 20 ms frame slicing, adaptive noise gating, `250 ms` early pause detection, silence trimming, and transcript-gated barge-in ignore fans, coughs, and filler words so background noise never kills running tasks.
-- **Instant Local Fast-Path** — Everyday actions execute immediately without burning API quota:
-  - Open apps & Windows Settings (`open Spotify`, `bluetooth settings`, `task manager`)
-  - Control media & volume from any window (`stop spotify`, `stop music`, `volume 40%`, `mute`)
-  - Jump straight to Gmail sender searches (`open mail from GitHub`) or YouTube searches
-  - Solve math, snap windows, take screenshots, and run follow-up commands (`undo`, `redo`, `again`)
-- **Three Modes for Every Comfort Level**
-  - **Drive** *(default)*: Acts directly with semantic UI Automation and smooth, visible cursor movement.
-  - **Dry-Run**: Previews every planned step and waits for approval before executing.
-  - **Guide**: Highlights where to click without ever touching your mouse or keyboard.
-- **Background Mode & Private Capture** — Toggle **Background mode** in Settings to send clicks without hijacking your physical mouse pointer, and enable **Private capture** to mask everything outside the active window before frames ever leave your PC.
-- **Per-App Notes & Safe Routine Replay** — Add custom instructions scoped to specific apps and replay repeated UI workflows safely—only when live screen elements match unambiguously.
-- **Built-In SHA-256 Auto-Updater** — Check and apply updates directly from the brand menu or Settings with cryptographic hash verification and automatic rollback on failure.
-- **Customizable Workspace & Compact HUD** — Clean dark & light themes, surface transparency slider (`70%–100%`), UI scale (`90%–110%`), 5 accent colors, dismissible onboarding, hover tooltips on every control, system tray support, Dynamic Island status pill, and an always-on-top **`Ctrl+H`** compact capsule HUD.
+- **Voice Control That Doesn't Hallucinate** — Hold **`Right Ctrl`** for Push-to-Talk or click **Start** for continuous listening. Fixed 20 ms frame slicing, adaptive noise gating, `250 ms` early pause detection, silence trimming, and transcript-gated barge-in ignore fans, coughs, and filler words so noise never kills running tasks.
+- **Instant Local Fast-Path** — Common commands run locally without API calls:
+  - Apps & Windows Settings (`open Spotify`, `bluetooth settings`, `task manager`)
+  - Media & volume from any window (`stop spotify`, `stop music`, `volume 40%`, `mute`)
+  - Direct Gmail sender search (`open mail from GitHub`) and YouTube search
+  - Calculator math, window snapping, screenshots, and follow-ups (`undo`, `redo`, `again`)
+- **Three Modes**
+  - **Drive** *(default)*: Acts directly with UI Automation and smooth visible cursor movement.
+  - **Dry-Run**: Previews every action and waits for approval before executing.
+  - **Guide**: Highlights targets on screen without moving your mouse or keyboard.
+- **Background Mode & Private Capture** — Send clicks without moving your physical cursor, and mask everything outside the active window before frames are encoded.
+- **Per-App Notes & Safe Routine Replay** — Scoped instructions per app and safe replay of repeated UI flows only when live elements match unambiguously.
+- **SHA-256 Auto-Updater** — Checks and installs updates in place with checksum verification and rollback on failure.
+- **Custom UI & Compact HUD** — Dark and light themes, transparency slider (`70%–100%`), UI scale (`90%–110%`), 5 accent colors, onboarding strip, hover tooltips, system tray, Dynamic Island pill, and **`Ctrl+H`** compact HUD.
 
 ---
 
 ## Safety
 
-ZeroDrag is built around defense-in-depth—it pauses or asks whenever risk appears:
+- **Double-`Esc` Kill Switch** — Aborts immediately and releases held modifier keys.
+- **Physical Takeover** — Moving your mouse or typing in Drive mode pauses execution.
+- **Password Redaction** — Password rects are blacked out before JPEG encoding; values return `[REDACTED]`.
+- **4-Tier Risk Gate** — Shells, installers, deletes, and sensitive actions require confirmation; email drafts pause before Send.
+- **URL & Domain Guard** — Blocks unknown bare-domain misfires and malformed URLs.
 
-- **Double-`Esc` Kill Switch** — Aborts active runs and releases held modifier keys immediately from anywhere.
-- **Physical Takeover** — Moving your mouse or typing in Drive mode pauses automation instantly.
-- **Password & Secret Redaction** — Password fields are blacked out in memory *before* screenshot encoding, and values are replaced with `[REDACTED]`.
-- **4-Tier Risk Gate** — Shells, installers, deletes, and sensitive actions always require explicit confirmation; email drafts pause before clicking Send.
-- **Strict URL & Domain Hygiene** — Blocks unknown bare-domain misfires and malformed URLs before launching your browser.
-
-For deeper technical details, see [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
+See [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md) for details.
 
 ---
 
-## Providers
+## Models
 
-Bring your own API key (**BYOK**) or run completely offline. Keys are encrypted with **Windows DPAPI** and never leave your machine in plaintext.
+Bring your own API key (**BYOK**) or run offline. Keys are encrypted with **Windows DPAPI** and never written in plaintext.
 
 | Provider | Notes |
 | :--- | :--- |
-| **Google Gemini** *(Recommended)* | Fast REST SSE planner (`gemini-3.5-flash-lite`) + persistent Live Voice WebSocket |
-| **OpenAI** | Modern GPT presets (`gpt-6-luna`, `gpt-4.1`, `gpt-4o-mini`, `o4-mini`) |
-| **Anthropic** | Claude Messages API (`claude-haiku-5.5`, `claude-sonnet-4`) |
-| **OpenRouter** | Unified multi-vendor routing |
-| **DeepSeek · Qwen · GLM · Kimi** | Region-matched OpenAI-compatible endpoints |
-| **Local (Ollama / LM Studio / vLLM)** | 100% offline via custom OpenAI-compatible URL |
+| **Google Gemini** *(Recommended)* | Fast SSE planner (`gemini-3.5-flash-lite`) + persistent Live Voice WebSocket |
+| **OpenAI** | `gpt-6-luna`, `gpt-4.1`, `gpt-4o-mini`, `o4-mini` |
+| **Anthropic** | `claude-haiku-5.5`, `claude-sonnet-4` |
+| **OpenRouter** | Multi-vendor gateway |
+| **DeepSeek · Qwen · GLM · Kimi** | OpenAI-compatible endpoints |
+| **Ollama · LM Studio · vLLM** | 100% local / offline |
 
 ---
 
-## Quick Start
+## Install
 
-### Option 1: Download the Binary (Recommended)
+### Download (Recommended)
 
-1. Download the latest [`zerodrag.exe`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe) (Windows 11 x64).
-2. *(Optional)* Verify integrity against [`SHA256SUMS.txt`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt):
+1. Download [`zerodrag.exe`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe) (Windows 11 x64).
+2. *(Optional)* Verify against [`SHA256SUMS.txt`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt):
    ```powershell
    Get-FileHash .\zerodrag.exe -Algorithm SHA256
    ```
-3. Launch `zerodrag.exe`, press **`Ctrl + 3`** to add your API key, and press **Start** or hold **`Right Ctrl`** to speak.
+3. Run `zerodrag.exe`, press **`Ctrl + 3`** to add your API key, then click **Start** or hold **`Right Ctrl`**.
 
-> **Note:** ZeroDrag is not code-signed yet, so Windows SmartScreen may show a warning on first launch (*More info → Run anyway*).
+> ZeroDrag is not code-signed yet, so Windows SmartScreen may warn on first run (*More info → Run anyway*).
 
-### Option 2: Build from Source
+### Build from source
 
-Requires **Windows 11 (x64)**, stable **Rust** (`x86_64-pc-windows-msvc`), and Visual Studio C++ Build Tools.
+Requires Windows 11 (x64), stable Rust (`x86_64-pc-windows-msvc`), and Visual Studio C++ Build Tools.
 
 ```powershell
 cargo build --release -p zerodrag-app
@@ -117,20 +133,20 @@ cargo build --release -p zerodrag-app
 
 | Shortcut | Action |
 | :--- | :--- |
-| `Right Ctrl` *(hold)* | **Push-to-Talk** — speak anytime, even while paused |
-| `Esc × 2` | **Emergency Stop** — abort immediately & release keys |
-| `Ctrl + H` | Toggle **Compact HUD** |
+| `Right Ctrl` *(hold)* | Push-to-Talk (works even while paused) |
+| `Esc × 2` | Emergency Stop |
+| `Ctrl + H` | Toggle Compact HUD |
 | `Ctrl + 1` | Command Workspace |
 | `Ctrl + 2` | Execution Logs |
 | `Ctrl + 3` | AI Providers & BYOK |
 | `Ctrl + 4` | Open Windows & Safety |
-| `Ctrl + 5` | Settings (General, Appearance, Voice, Shortcuts) |
+| `Ctrl + 5` | Settings |
 
 ---
 
-## MCP Server Mode
+## MCP Mode
 
-Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local fast-path actions, CSV reading, and Google Workspace draft/Sheets tools to MCP clients over stdio:
+Run ZeroDrag as a headless stdio MCP server:
 
 ```json
 {
@@ -145,17 +161,10 @@ Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local f
 
 ---
 
-## Community & Contributing
+## Links
 
-- **Releases & Changelog:** [Releases](https://github.com/GeekLuffy/ZeroDrag/releases) · [CHANGELOG.md](CHANGELOG.md)
-- **Bug reports & ideas:** [Open an issue](https://github.com/GeekLuffy/ZeroDrag/issues)
-- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md)
-- **Security:** See [SECURITY.md](SECURITY.md)
+- [Releases](https://github.com/GeekLuffy/ZeroDrag/releases) · [CHANGELOG.md](CHANGELOG.md) · [Issues](https://github.com/GeekLuffy/ZeroDrag/issues) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
-
-<div align="center">
-  <sub>If ZeroDrag saves you time, consider giving it a ⭐ on GitHub!</sub>
-</div>
+MIT — see [LICENSE](LICENSE).
