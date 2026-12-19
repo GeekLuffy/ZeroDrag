@@ -373,52 +373,65 @@
     {
       island: '"Open Spotify and play Starboy"',
       steps: [
-        { text: "Opened Spotify", time: "0.4 s" },
+        { text: "Opened Spotify Desktop", time: "0.4 s" },
         { text: 'Typed "Starboy" in search', time: "0.8 s" },
         { text: "Clicked Play (verified artist)", time: "Done" },
       ],
       html: `
-        <div class="sim-win">
-          <div class="sim-bar">
-            <span class="sim-bar-brand"><i class="sim-dot green"></i>Spotify</span>
-            <span>Desktop</span>
+        <div class="real-win rw-spotify">
+          <div class="rw-chrome">
+            <span class="rw-brand"><img src="./assets/apps/spotify.svg" alt="Spotify" />Spotify</span>
+            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
-          <div class="sim-body">
-            <div class="sim-search" id="spSearch">
-              <span class="sim-search-ph" id="spText">What do you want to play?</span>
-              <span class="sim-search-btn">Search</span>
+          <div class="sp-shell">
+            <div class="sp-side">
+              <div class="sp-nav">Home</div>
+              <div class="sp-nav on">Search</div>
+              <div class="sp-nav">Your Library</div>
             </div>
-            <div class="sim-result" id="spRes">
-              <div class="sim-thumb" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/></svg>
+            <div class="sp-main">
+              <div class="sp-search" id="spSearch">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                <span class="sim-search-ph" id="spText">What do you want to play?</span>
               </div>
-              <div class="sim-info">
-                <strong>Starboy</strong>
-                <span id="spSub">The Weeknd &middot; Song</span>
+              <div class="sp-label">Top result</div>
+              <div class="sp-row" id="spRes">
+                <div class="sp-cover">S</div>
+                <div class="sp-info">
+                  <strong>Starboy</strong>
+                  <span id="spSub">The Weeknd, Daft Punk &middot; Song</span>
+                </div>
+                <span class="sp-dur">3:50</span>
+                <div class="sp-playbtn" id="spPlay" aria-label="Play">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </div>
               </div>
-              <span class="sim-play" id="spPlay">Play</span>
             </div>
+          </div>
+          <div class="sp-now">
+            <span id="spNowLbl">Idle</span>
+            <div class="sp-bar" id="spBar"><i></i></div>
+            <span>3:50</span>
           </div>
         </div>
       `,
       run: () => {
-        setStatus("Opening Spotify...");
-        moveCursor("35%", "40%", 450, () => {
+        setStatus("Play Starboy");
+        moveCursor("48%", "34%", 420, () => {
           document.getElementById("spSearch")?.classList.add("focus");
           markStep(0);
-          setStatus('Typing "Starboy"...');
           typeInto("spText", "Starboy", 85, () => {
             markStep(1);
             document.getElementById("spRes")?.classList.add("show");
-            setStatus("Clicking Play...");
-            moveCursor("82%", "68%", 550, () => {
+            moveCursor("87%", "60%", 560, () => {
               document.getElementById("spRes")?.classList.add("playing");
-              const p = document.getElementById("spPlay");
-              if (p) { p.textContent = "Playing"; p.classList.add("active"); }
+              document.getElementById("spPlay")?.classList.add("active");
+              document.getElementById("spBar")?.classList.add("run");
               const sub = document.getElementById("spSub");
               if (sub) sub.textContent = "Now playing · Verified artist";
+              const nl = document.getElementById("spNowLbl");
+              if (nl) nl.textContent = "Playing · Starboy";
               markStep(2);
-              setStatus("Done — playing Starboy");
             });
           });
         });
@@ -427,51 +440,52 @@
     {
       island: '"Open YouTube and search lofi beats"',
       steps: [
-        { text: "Opened YouTube in browser", time: "0.3 s" },
+        { text: "Opened youtube.com", time: "0.3 s" },
         { text: 'Searched "lofi beats"', time: "0.9 s" },
-        { text: "Clicked top video", time: "Done" },
+        { text: "Started top video", time: "Done" },
       ],
       html: `
-        <div class="sim-win">
-          <div class="sim-bar">
-            <span class="sim-bar-brand"><i class="sim-dot red"></i>YouTube</span>
-            <span>youtube.com</span>
+        <div class="real-win rw-yt">
+          <div class="rw-chrome">
+            <span class="rw-brand">Browser</span>
+            <span class="yt-url">youtube.com/results</span>
+            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
-          <div class="sim-body">
-            <div class="sim-search" id="ytSearch">
-              <span class="sim-search-ph" id="ytText">Search YouTube...</span>
-              <span class="sim-search-btn">Go</span>
+          <div class="yt-body">
+            <div class="yt-nav">
+              <span class="yt-wordmark"><img src="./assets/apps/youtube.svg" alt="YouTube" />YouTube</span>
+              <div class="yt-search" id="ytSearch">
+                <span class="sim-search-ph" id="ytText">Search</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+              </div>
             </div>
-            <div class="sim-result" id="ytRes">
-              <div class="sim-thumb yt" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            <div class="yt-card" id="ytRes">
+              <div class="yt-thumb-box">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                <span class="yt-live">LIVE</span>
               </div>
-              <div class="sim-info">
-                <strong>lofi hip hop radio — beats to study</strong>
-                <span id="ytSub">Lofi Girl &middot; 28K watching</span>
+              <div class="yt-meta">
+                <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
+                <span>Lofi Girl &middot; 28K watching</span>
+                <span class="yt-watch" id="ytPlay">Watch now</span>
               </div>
-              <span class="sim-play" id="ytPlay">Watch</span>
             </div>
           </div>
         </div>
       `,
       run: () => {
-        setStatus("Opening YouTube...");
-        moveCursor("38%", "40%", 450, () => {
+        setStatus("Search YouTube");
+        moveCursor("52%", "32%", 420, () => {
           document.getElementById("ytSearch")?.classList.add("focus");
           markStep(0);
-          setStatus('Typing "lofi beats"...');
           typeInto("ytText", "lofi beats", 75, () => {
             markStep(1);
             document.getElementById("ytRes")?.classList.add("show");
-            setStatus("Opening top result...");
-            moveCursor("81%", "68%", 550, () => {
+            moveCursor("56%", "66%", 560, () => {
+              document.getElementById("ytRes")?.classList.add("playing");
               const p = document.getElementById("ytPlay");
-              if (p) { p.textContent = "Playing"; p.classList.add("yt-active"); }
-              const sub = document.getElementById("ytSub");
-              if (sub) sub.textContent = "Playing now · 1080p";
+              if (p) { p.textContent = "Playing"; p.classList.add("active"); }
               markStep(2);
-              setStatus("Done — video opened");
             });
           });
         });
@@ -485,45 +499,52 @@
         { text: "Turned Bluetooth on", time: "Done" },
       ],
       html: `
-        <div class="sim-win">
-          <div class="sim-bar">
-            <span class="sim-bar-brand"><i class="sim-dot blue"></i>Windows Settings</span>
-            <span>ms-settings:</span>
+        <div class="real-win rw-win11">
+          <div class="rw-chrome">
+            <span class="rw-brand">Settings</span>
+            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
-          <div class="sim-body">
-            <div class="dw-slider-wrap">
-              <div class="dw-slider-head">
-                <strong>System Volume</strong>
-                <span id="setVol">70%</span>
-              </div>
-              <div class="dw-track"><div class="dw-fill" id="setFill" style="width:70%"></div></div>
+          <div class="w11-shell">
+            <div class="w11-side">
+              <div class="w11-nav">System</div>
+              <div class="w11-nav on">Bluetooth &amp; devices</div>
+              <div class="w11-nav">Network &amp; internet</div>
+              <div class="w11-nav">Personalization</div>
             </div>
-            <div class="sim-result show" id="setBtRow">
-              <div class="sim-info">
-                <strong>Bluetooth</strong>
-                <span id="setBtSub">Off &middot; Click to connect</span>
+            <div class="w11-main">
+              <div class="w11-title">Sound &amp; Bluetooth</div>
+              <div class="w11-card">
+                <div class="dw-slider-head">
+                  <strong>Output volume</strong>
+                  <span id="setVol">70%</span>
+                </div>
+                <div class="dw-track"><div class="dw-fill" id="setFill" style="width:70%"></div></div>
               </div>
-              <span class="dw-switch" id="setBtSw" aria-hidden="true"><i></i></span>
+              <div class="w11-card w11-row">
+                <div>
+                  <strong>Bluetooth</strong>
+                  <span id="setBtSub">Off &middot; Headphones disconnected</span>
+                </div>
+                <span class="dw-switch" id="setBtSw" aria-hidden="true"><i></i></span>
+              </div>
             </div>
           </div>
         </div>
       `,
       run: () => {
-        setStatus("Lowering volume...");
+        setStatus("Windows Settings");
         markStep(0);
-        moveCursor("44%", "40%", 450, () => {
+        moveCursor("56%", "46%", 450, () => {
           const v = document.getElementById("setVol");
           const f = document.getElementById("setFill");
           if (v) v.textContent = "40%";
           if (f) f.style.width = "40%";
           markStep(1);
-          setStatus("Enabling Bluetooth...");
-          moveCursor("82%", "70%", 600, () => {
+          moveCursor("87%", "72%", 600, () => {
             document.getElementById("setBtSw")?.classList.add("on");
             const sub = document.getElementById("setBtSub");
             if (sub) sub.textContent = "On · Headset connected";
             markStep(2);
-            setStatus("Done — Settings updated");
           });
         });
       },
@@ -532,53 +553,51 @@
       island: '"Calculate 12 times 4"',
       steps: [
         { text: "Opened Calculator", time: "0.3 s" },
-        { text: 'Typed "12 * 4="', time: "0.5 s" },
+        { text: 'Typed "12 × 4 ="', time: "0.5 s" },
         { text: "Verified result: 48", time: "Done" },
       ],
       html: `
-        <div class="sim-win">
-          <div class="sim-bar">
-            <span class="sim-bar-brand"><i class="sim-dot peach"></i>Calculator</span>
-            <span>Standard</span>
+        <div class="real-win rw-calc">
+          <div class="rw-chrome">
+            <span class="rw-brand">Calculator</span>
+            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
-          <div class="sim-body">
-            <div class="sim-calc-disp" id="calcDisp">0</div>
-            <div class="sim-calc-keys">
-              <span class="sim-ckey" id="ck1">1</span>
-              <span class="sim-ckey" id="ck2">2</span>
-              <span class="sim-ckey op" id="ckm">&times;</span>
-              <span class="sim-ckey" id="ck4">4</span>
-              <span class="sim-ckey op" id="cke">=</span>
+          <div class="calc-body">
+            <div class="calc-expr" id="calcExpr">Standard</div>
+            <div class="calc-disp" id="calcDisp">0</div>
+            <div class="calc-grid">
+              <span class="cbtn">7</span><span class="cbtn">8</span><span class="cbtn">9</span><span class="cbtn op" id="ckm">&times;</span>
+              <span class="cbtn" id="ck4">4</span><span class="cbtn">5</span><span class="cbtn">6</span><span class="cbtn op">&minus;</span>
+              <span class="cbtn" id="ck1">1</span><span class="cbtn" id="ck2">2</span><span class="cbtn">3</span><span class="cbtn op">+</span>
+              <span class="cbtn">0</span><span class="cbtn">.</span><span class="cbtn op">C</span><span class="cbtn eq" id="cke">=</span>
             </div>
           </div>
         </div>
       `,
       run: () => {
-        const hit = (id, disp, status, delay) => {
+        const hit = (id, disp, expr, delay) => {
           later(() => {
             const k = document.getElementById(id);
-            if (k) {
-              k.classList.add("hit");
-              later(() => k.classList.remove("hit"), 220);
-            }
+            if (k) { k.classList.add("hit"); later(() => k.classList.remove("hit"), 200); }
             const d = document.getElementById("calcDisp");
+            const e = document.getElementById("calcExpr");
             if (d) d.textContent = disp;
-            setStatus(status);
+            if (e) e.textContent = expr;
           }, delay);
         };
-        setStatus("Opening Calculator...");
-        moveCursor("16%", "72%", 250);
+        setStatus("Calculate 12 × 4");
         markStep(0);
-        hit("ck1", "1", "Entering 12...", 400);
-        later(() => moveCursor("33%", "72%"), 550);
-        hit("ck2", "12", "Entering 12...", 780);
-        later(() => moveCursor("50%", "72%"), 920);
-        hit("ckm", "12 ×", "Multiplying...", 1160);
-        later(() => moveCursor("67%", "72%"), 1300);
-        hit("ck4", "12 × 4", "Entering 4...", 1540);
+        moveCursor("35%", "72%", 250);
+        hit("ck1", "1", "1", 400);
+        later(() => moveCursor("45%", "72%"), 560);
+        hit("ck2", "12", "12", 780);
+        later(() => moveCursor("65%", "48%"), 940);
+        hit("ckm", "12", "12 ×", 1160);
+        later(() => moveCursor("35%", "60%"), 1320);
+        hit("ck4", "4", "12 × 4", 1540);
         markStep(1);
-        later(() => moveCursor("84%", "72%"), 1720);
-        hit("cke", "48", "Done — result is 48", 2000);
+        later(() => moveCursor("65%", "82%"), 1720);
+        hit("cke", "48", "12 × 4 =", 2000);
         later(() => markStep(2), 2060);
       },
     },
