@@ -385,10 +385,10 @@
           </div>
           <div class="sp-3col">
             <div class="sp-side">
-              <div class="sp-nav">Home</div>
-              <div class="sp-nav on">Search</div>
-              <div class="sp-nav">Your Library</div>
-              <div class="sp-nav">Liked Songs</div>
+              <div class="sp-nav sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>Home</div>
+              <div class="sp-nav on sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>Search</div>
+              <div class="sp-nav sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M9 19V5M14 19l5-13"/></svg>Library</div>
+              <div class="sp-nav sp-nav-ico"><span class="sp-liked-dot"></span>Liked Songs</div>
             </div>
             <div class="sp-main">
               <div class="sp-search" id="spSearch">
@@ -431,28 +431,37 @@
           </div>
           <div class="sp-now">
             <span id="spNowLbl">Idle</span>
+            <div class="sp-ctrl" aria-hidden="true">
+              <span>&#9198;</span>
+              <span class="sp-pp" id="spFootPlay">&#9654;</span>
+              <span>&#9197;</span>
+            </div>
             <div class="sp-bar" id="spBar"><i></i></div>
-            <span>3:50</span>
+            <div class="sp-vol" aria-hidden="true"><span>&#128266;</span><div class="sp-vol-bar"><i></i></div></div>
           </div>
         </div>
       `,
       run: () => {
         setStatus("Play Starboy");
-        moveCursor("48%", "34%", 420, () => {
+        moveCursor("44%", "30%", 420, () => {
           document.getElementById("spSearch")?.classList.add("focus");
           markStep(0);
           typeInto("spText", "Starboy", 85, () => {
             markStep(1);
             document.getElementById("spRes")?.classList.add("show");
             document.getElementById("spMore")?.classList.add("show");
-            moveCursor("87%", "60%", 560, () => {
+            moveCursor("71%", "56%", 560, () => {
               document.getElementById("spRes")?.classList.add("playing");
               document.getElementById("spPlay")?.classList.add("active");
               document.getElementById("spBar")?.classList.add("run");
+              const fp = document.getElementById("spFootPlay");
+              if (fp) fp.innerHTML = "&#10074;&#10074;";
               const sub = document.getElementById("spSub");
               if (sub) sub.textContent = "Now playing · Verified artist";
               const nl = document.getElementById("spNowLbl");
               if (nl) nl.textContent = "Playing · Starboy";
+              const nps = document.getElementById("spNpState");
+              if (nps) nps.textContent = "Now playing";
               markStep(2);
             });
           });
@@ -468,10 +477,15 @@
       ],
       html: `
         <div class="real-win rw-yt">
-          <div class="rw-chrome">
-            <span class="rw-brand">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
-            <span class="yt-url-bar"><span class="lock">&#128274;</span><span id="ytUrlTxt">https://www.youtube.com/</span></span>
-            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+          <div class="br-tabs">
+            <span class="br-tab on"><img src="./assets/apps/youtube.svg" alt="" />YouTube<span class="br-tab-x">&times;</span></span>
+            <span class="br-tab"><img src="./assets/apps/gmail.svg" alt="" />Inbox &mdash; Gmail</span>
+            <span class="br-newtab">+</span>
+            <span class="br-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+          </div>
+          <div class="br-omnibox">
+            <span class="br-navbtns">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
+            <span class="br-url"><span class="lock">&#128274;</span><span id="ytUrlTxt">https://www.youtube.com/</span></span>
           </div>
           <div class="yt-body">
             <div class="yt-nav">
@@ -480,12 +494,15 @@
                 <span class="sim-search-ph" id="ytText">Search</span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
               </div>
+              <div class="yt-topbar-icons" aria-hidden="true">
+                <span class="yt-user-av">Z</span>
+              </div>
             </div>
             <div class="yt-layout">
               <div class="yt-side" aria-hidden="true">
                 <div class="yt-sitem on">Home</div>
                 <div class="yt-sitem">Shorts</div>
-                <div class="yt-sitem">You</div>
+                <div class="yt-sitem">Subs</div>
                 <div class="yt-sitem">History</div>
                 <div class="yt-sitem">Playlists</div>
               </div>
@@ -504,18 +521,18 @@
                   </div>
                   <div class="yt-meta">
                     <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
-                    <span>Lofi Girl &middot; 28K watching</span>
+                    <span class="yt-ch"><i class="yt-av"></i>Lofi Girl &middot; 28K watching</span>
                     <span class="yt-watch" id="ytPlay">Watch now</span>
                   </div>
                 </div>
                 <div class="yt-more-grid" id="ytMore">
                   <div class="yt-mini-card">
                     <div class="yt-mini-thumb t1"><span class="yt-mini-dur">1:42:10</span></div>
-                    <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span>Study Sessions &middot; 412K</span></div>
+                    <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span class="yt-ch"><i class="yt-av b"></i>Study Beats &middot; 412K</span></div>
                   </div>
                   <div class="yt-mini-card">
                     <div class="yt-mini-thumb t2"><span class="yt-mini-dur">2:18:04</span></div>
-                    <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span>Cafe Music &middot; 1.2M</span></div>
+                    <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span class="yt-ch"><i class="yt-av c"></i>Cafe Music &middot; 1.2M</span></div>
                   </div>
                 </div>
               </div>
@@ -525,7 +542,7 @@
       `,
       run: () => {
         setStatus("Search YouTube");
-        moveCursor("52%", "32%", 420, () => {
+        moveCursor("50%", "34%", 420, () => {
           document.getElementById("ytSearch")?.classList.add("focus");
           markStep(0);
           typeInto("ytText", "lofi beats", 75, () => {
@@ -534,7 +551,7 @@
             if (u) u.textContent = "https://www.youtube.com/results?search_query=lofi+beats";
             document.getElementById("ytRes")?.classList.add("show");
             document.getElementById("ytMore")?.classList.add("show");
-            moveCursor("56%", "56%", 560, () => {
+            moveCursor("56%", "58%", 560, () => {
               const u2 = document.getElementById("ytUrlTxt");
               if (u2) u2.textContent = "https://www.youtube.com/watch?v=jfKfPfyJRdk";
               document.getElementById("ytRes")?.classList.add("playing");
@@ -561,10 +578,12 @@
           </div>
           <div class="w11-shell">
             <div class="w11-side">
-              <div class="w11-nav">System</div>
-              <div class="w11-nav on">Bluetooth &amp; devices</div>
-              <div class="w11-nav">Network &amp; internet</div>
-              <div class="w11-nav">Personalization</div>
+              <div class="w11-nav"><i class="w11-ico home"></i>Home</div>
+              <div class="w11-nav"><i class="w11-ico sys"></i>System</div>
+              <div class="w11-nav on"><i class="w11-ico bt"></i>Bluetooth &amp; devices</div>
+              <div class="w11-nav"><i class="w11-ico net"></i>Network &amp; internet</div>
+              <div class="w11-nav"><i class="w11-ico pers"></i>Personalization</div>
+              <div class="w11-nav"><i class="w11-ico apps"></i>Apps</div>
             </div>
             <div class="w11-main">
               <div class="w11-title">Bluetooth &amp; devices</div>
@@ -572,7 +591,7 @@
                 <div class="w11-dev-tile" id="w11Dev1">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/></svg>
                   <strong>Headset</strong>
-                  <span id="w11DevSub">Paired</span>
+                  <span id="w11DevSub">Paired &middot; 82%</span>
                 </div>
                 <div class="w11-dev-tile">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 18v-6a9 9 0 0 1 18 0v6"/></svg>
@@ -606,13 +625,13 @@
       run: () => {
         setStatus("Windows Settings");
         markStep(0);
-        moveCursor("56%", "46%", 450, () => {
+        moveCursor("56%", "56%", 450, () => {
           const v = document.getElementById("setVol");
           const f = document.getElementById("setFill");
           if (v) v.textContent = "40%";
           if (f) f.style.width = "40%";
           markStep(1);
-          moveCursor("87%", "72%", 600, () => {
+          moveCursor("87%", "78%", 600, () => {
             document.getElementById("setBtSw")?.classList.add("on");
             document.getElementById("w11Dev1")?.classList.add("connected");
             const dsub = document.getElementById("w11DevSub");
@@ -633,33 +652,48 @@
       ],
       html: `
         <div class="real-win rw-gmail">
-          <div class="rw-chrome">
-            <span class="rw-brand"><img src="./assets/apps/gmail.svg" alt="Gmail" />Gmail</span>
-            <span class="yt-url-bar"><span class="lock">&#128274;</span><span id="gmUrl">https://mail.google.com/mail/u/0/</span></span>
-            <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+          <div class="br-tabs">
+            <span class="br-tab on"><img src="./assets/apps/gmail.svg" alt="" />Inbox (12) &mdash; Gmail<span class="br-tab-x">&times;</span></span>
+            <span class="br-tab"><img src="./assets/apps/youtube.svg" alt="" />YouTube</span>
+            <span class="br-newtab">+</span>
+            <span class="br-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
+          </div>
+          <div class="br-omnibox">
+            <span class="br-navbtns">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
+            <span class="br-url"><span class="lock">&#128274;</span><span id="gmUrl">https://mail.google.com/mail/u/0/#inbox</span></span>
           </div>
           <div class="gm-shell">
             <div class="gm-side">
               <div class="gm-compose" id="gmCompBtn">Compose</div>
-              <div class="gm-nav on">Inbox</div>
+              <div class="gm-nav on">Inbox<span class="gm-badge">12</span></div>
               <div class="gm-nav">Starred</div>
-              <div class="gm-nav">Drafts</div>
+              <div class="gm-nav">Sent</div>
+              <div class="gm-nav">Drafts<span class="gm-badge">2</span></div>
             </div>
             <div class="gm-main">
-              <div class="gm-search">Search mail</div>
-              <div class="gm-row" id="gmRow1">
+              <div class="gm-search">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                Search mail
+              </div>
+              <div class="gm-row-rich unread" id="gmRow1">
+                <span class="gm-chk"></span>
+                <span class="gm-star on">&#9733;</span>
                 <strong>GitHub</strong>
                 <span class="gm-subj">[ZeroDrag] Release v1.1.0 published</span>
-                <span class="gm-time">9:32</span>
+                <span class="gm-time">9:32 AM</span>
               </div>
-              <div class="gm-row">
+              <div class="gm-row-rich">
+                <span class="gm-chk"></span>
+                <span class="gm-star">&#9734;</span>
                 <strong>Linear</strong>
-                <span class="gm-subj">Weekly sprint summary &middot; 4 closed</span>
-                <span class="gm-time">8:14</span>
+                <span class="gm-subj">Weekly sprint summary &middot; 4 issues closed</span>
+                <span class="gm-time">8:14 AM</span>
               </div>
-              <div class="gm-row">
+              <div class="gm-row-rich">
+                <span class="gm-chk"></span>
+                <span class="gm-star">&#9734;</span>
                 <strong>Team Notes</strong>
-                <span class="gm-subj">Project demo checklist ready</span>
+                <span class="gm-subj">Project demo checklist ready for review</span>
                 <span class="gm-time">Yesterday</span>
               </div>
             </div>
@@ -669,11 +703,11 @@
       run: () => {
         setStatus("Open Gmail");
         markStep(0);
-        moveCursor("16%", "28%", 450, () => {
+        moveCursor("16%", "40%", 450, () => {
           const u = document.getElementById("gmUrl");
           if (u) u.textContent = "https://mail.google.com/mail/?view=cm&fs=1";
           markStep(1);
-          moveCursor("56%", "46%", 620, () => {
+          moveCursor("54%", "54%", 620, () => {
             document.getElementById("gmRow1")?.classList.add("active");
             markStep(2);
           });
