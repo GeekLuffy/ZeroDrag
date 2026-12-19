@@ -288,7 +288,7 @@ impl WasapiCapture {
         let join_handle = std::thread::Builder::new()
             .name("zerodrag-wasapi-capture".to_string())
             .spawn(move || {
-                let mut capture = match Self::open(config) {
+                let mut capture = match Self::open(config.clone()) {
                     Ok(c) => {
                         let _ = init_tx.send(Ok(()));
                         c
@@ -310,8 +310,30 @@ impl WasapiCapture {
                             std::thread::sleep(frame_sleep);
                         }
                         Err(err) => {
-                            tracing::warn!(error = %err, "WASAPI capture read failed; stopping");
-                            break;
+                            tracing::warn!(error = %err, "WASAPI capture read failed; attempting reconnect");
+                            capture.stop();
+                            // Wait briefly and retry so Bluetooth HFP profile switches or reconnects recover automatically.
+                            let mut reconnected = None;
+                            while !thread_stop.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(500));
+                                if thread_stop.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                match Self::open(config.clone()) {
+                                    Ok(c) => {
+                                        tracing::info!("WASAPI capture stream reconnected");
+                                        reconnected = Some(c);
+                                        break;
+                                    }
+                                    Err(re_err) => {
+                                        tracing::debug!(error = %re_err, "WASAPI reconnect attempt failed");
+                                    }
+                                }
+                            }
+                            match reconnected {
+                                Some(c) => capture = c,
+                                None => break,
+                            }
                         }
                     }
                 }
@@ -375,7 +397,7 @@ mod windows_impl {
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, IAudioCaptureClient, IAudioClient,
         IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX,
-        WAVEFORMATEXTENSIBLE, eCapture, eConsole,
+        WAVEFORMATEXTENSIBLE, eCapture, eCommunications, eConsole,
     };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -421,8 +443,14 @@ mod windows_impl {
                     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
                         .map_err(|e| format!("failed to create MMDeviceEnumerator: {e}"))?;
 
-                let device = unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eConsole) }
-                    .map_err(|e| format!("no default audio capture device available: {e}"))?;
+                // Prefer eCommunications so Bluetooth headsets immediately wake their HFP mic profile;
+                // fall back to eConsole when no communications capture endpoint is configured.
+                let device =
+                    unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, eCommunications) }
+                        .or_else(|_| unsafe {
+                            enumerator.GetDefaultAudioEndpoint(eCapture, eConsole)
+                        })
+                        .map_err(|e| format!("no default audio capture device available: {e}"))?;
 
                 let audio_client: IAudioClient = unsafe { device.Activate(CLSCTX_ALL, None) }
                     .map_err(|e| format!("failed to activate IAudioClient: {e}"))?;
