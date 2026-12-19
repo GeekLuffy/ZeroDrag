@@ -119,7 +119,10 @@
     document.querySelectorAll(".dock-item").forEach((d) => {
       d.classList.toggle("active", d.dataset.page === page);
     });
-    if (page === "windows") refreshWindows();
+    if (page === "windows") {
+      refreshWindows();
+      refreshRoutines();
+    }
     if (page === "command") refreshUia();
     if (page === "settings") loadUserConfig();
   }
@@ -249,6 +252,50 @@
       });
     } catch (e) {
       appendLog("error", `Window list error: ${e}`);
+    }
+  }
+
+  async function refreshRoutines() {
+    const container = document.getElementById("routineList");
+    if (!container || !invoke) return;
+    try {
+      const routines = await invoke("list_routines");
+      container.innerHTML = routines && routines.length
+        ? routines.map((r, i) => `
+          <div class="win-item">
+            <div>
+              <strong>${escHtml(r.request || r.target || `Routine #${i + 1}`)}</strong>
+              <div class="mono-muted">${escHtml(r.target || "")} · ${(r.steps || []).length} steps</div>
+            </div>
+            <div class="row-actions">
+              <button class="btn btn-xs btn-primary run-routine-btn" data-index="${i}">Run</button>
+              <button class="btn btn-xs btn-ghost del-routine-btn" data-index="${i}">Delete</button>
+            </div>
+          </div>`).join("")
+        : `<div class="empty-state">No saved routines yet.</div>`;
+      container.querySelectorAll(".run-routine-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await invoke("run_routine", { index: Number(btn.dataset.index) });
+            appendLog("info", `Queued routine #${Number(btn.dataset.index) + 1}`);
+            switchPage("command");
+          } catch (e) {
+            appendLog("error", `Routine run failed: ${e}`);
+          }
+        });
+      });
+      container.querySelectorAll(".del-routine-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await invoke("delete_routine", { index: Number(btn.dataset.index) });
+            refreshRoutines();
+          } catch (e) {
+            appendLog("error", `Routine delete failed: ${e}`);
+          }
+        });
+      });
+    } catch (e) {
+      appendLog("error", `Routines load error: ${e}`);
     }
   }
 
@@ -458,6 +505,7 @@
       if (show) refreshUia();
     });
     document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
+    document.getElementById("refreshRoutinesBtn")?.addEventListener("click", refreshRoutines);
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       document.getElementById("approvalCard").classList.add("hidden");
       if (invoke) {
@@ -645,7 +693,54 @@
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
     const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
+    const cfgExcludedApps = document.getElementById("cfgExcludedApps");
+    const cfgAppNotes = document.getElementById("cfgAppNotes");
+    const cfgCustomAliases = document.getElementById("cfgCustomAliases");
     let loadedUserConfig = null;
+    let currentPermissionMode = "auto";
+
+    function syncPermissionButtons(mode) {
+      const valid = ["request_review", "auto", "turbo"].includes(mode) ? mode : "auto";
+      currentPermissionMode = valid;
+      document.querySelectorAll(".perm-option").forEach((btn) => {
+        const active = btn.dataset.perm === valid;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-checked", String(active));
+      });
+    }
+
+    function parseLineList(text) {
+      return String(text || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    function parseKvLines(text, sep) {
+      const out = {};
+      for (const raw of parseLineList(text)) {
+        const idx = raw.indexOf(sep);
+        if (idx <= 0) continue;
+        const k = raw.slice(0, idx).trim();
+        const v = raw.slice(idx + sep.length).trim();
+        if (k && v) out[k] = v;
+      }
+      return out;
+    }
+
+    function formatKvLines(obj, sep) {
+      if (!obj || typeof obj !== "object") return "";
+      return Object.entries(obj)
+        .map(([k, v]) => `${k}${sep}${v}`)
+        .join("\n");
+    }
+
+    document.querySelectorAll(".perm-option").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncPermissionButtons(btn.dataset.perm);
+        saveUserConfigNow("Saved permissions");
+      });
+    });
 
     document.querySelectorAll(".settings-nav-item").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -683,6 +778,16 @@
         cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
+        syncPermissionButtons(loadedUserConfig.permission_mode || "auto");
+        if (cfgExcludedApps) {
+          cfgExcludedApps.value = (loadedUserConfig.excluded_apps || []).join("\n");
+        }
+        if (cfgAppNotes) {
+          cfgAppNotes.value = formatKvLines(loadedUserConfig.app_notes, ": ");
+        }
+        if (cfgCustomAliases) {
+          cfgCustomAliases.value = formatKvLines(loadedUserConfig.custom_aliases, " => ");
+        }
         setSettingsStatus("");
       } catch (err) {
         setSettingsStatus(`Error: ${err}`, "error");
@@ -706,6 +811,10 @@
         live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
+        permission_mode: currentPermissionMode,
+        excluded_apps: cfgExcludedApps ? parseLineList(cfgExcludedApps.value) : (base.excluded_apps || []),
+        app_notes: cfgAppNotes ? parseKvLines(cfgAppNotes.value, ":") : (base.app_notes || {}),
+        custom_aliases: cfgCustomAliases ? parseKvLines(cfgCustomAliases.value, "=>") : (base.custom_aliases || {}),
       };
       try {
         await invoke("save_user_config", { config: merged });
@@ -727,6 +836,9 @@
       cfgLiveModel,
       cfgVadRmsThreshold,
       cfgMaxAgentSteps,
+      cfgExcludedApps,
+      cfgAppNotes,
+      cfgCustomAliases,
     ].forEach((el) => {
       el?.addEventListener("change", () => saveUserConfigNow("Saved"));
     });
@@ -735,11 +847,26 @@
       saveUserConfigNow("Saved · restart for runtime");
     });
 
-    // Onboarding dismiss + Appearance customization (transparency, scale, accent)
+    // Onboarding dismiss, reopen, jump to Ctrl+3, and zero-key dry-run preview
     const onboardingCard = document.getElementById("onboardingCard");
     document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
       onboardingCard?.classList.add("hidden");
       localStorage.setItem("zd.onboarded", "1");
+    });
+    document.getElementById("onbApiKeyBtn")?.addEventListener("click", () => {
+      switchPage("byok");
+    });
+    document.getElementById("showOnboardingBtn")?.addEventListener("click", () => {
+      localStorage.removeItem("zd.onboarded");
+      onboardingCard?.classList.remove("hidden");
+      switchPage("command");
+    });
+    document.getElementById("tryDemoBtn")?.addEventListener("click", () => {
+      appendLog("info", "Dry-run preview (no API key needed): \"open Calculator\"");
+      appendLog("action", "Preview: launch \"calc.exe\" (local fast path · 0 API calls · mouse untouched)");
+      appendLog("info", "Done: Ready to add your API key in Ctrl+3 or run a local quick chip.");
+      const status = document.getElementById("statusText");
+      if (status) status.textContent = "Preview complete";
     });
 
     const cfgOpacity = document.getElementById("cfgOpacity");
