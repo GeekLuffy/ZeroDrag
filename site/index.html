@@ -14,7 +14,7 @@
   <meta name="twitter:title" content="ZeroDrag — Open-source Windows voice and screen agent" />
   <meta name="twitter:description" content="Pure-Rust Windows 11 voice and screen automation. Zero Python, zero Docker, MIT licensed." />
   <meta name="twitter:image" content="https://zerodrag.pro/assets/og-image.png" />
-  <meta name="theme-color" content="#101012" />
+  <meta name="theme-color" content="#101010" />
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -67,101 +67,112 @@
   </header>
 
   <main id="top">
-    <!-- Hero -->
-    <section class="hero">
-      <img class="hero-backdrop" src="./assets/hero-grid.svg" alt="" aria-hidden="true" />
-      <div class="container hero-grid">
-        <div class="hero-copy reveal">
-          <a class="release-pill" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.0.2" target="_blank" rel="noreferrer">
-            <span class="dot"></span>
-            <span>Open Source · MIT · v1.0.2</span>
+    <!-- Hero (centered flagship layout + full-width live desktop stage) -->
+    <section class="hero hero-flagship">
+      <div class="container hero-center-copy reveal">
+        <a class="release-pill" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">
+          <span class="dot"></span>
+          <span>Open Source · MIT · v1.1.0</span>
+        </a>
+
+        <h1>Talk. It drives <span class="accent-text">Windows.</span></h1>
+        <p class="lead lead-center">
+          Pure-Rust Windows&nbsp;11 voice-and-screen desktop agent.
+          Sub-50&nbsp;ms local fast-path, Right&nbsp;Ctrl push-to-talk, and DPAPI-encrypted BYOK. Zero Python or Docker.
+        </p>
+
+        <div class="hero-ctas hero-ctas-center">
+          <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
+            </svg>
+            Download zerodrag.exe
+            <span class="btn-meta">v1.1.0</span>
           </a>
-
-          <h1>Talk. It drives<br /><span class="accent-text">Windows.</span></h1>
-          <p class="lead">
-            A single pure-Rust executable for voice-and-screen desktop automation on Windows&nbsp;11.
-            Sub-50&nbsp;ms local fast-path, bring-your-own-key multi-model planning, and zero Python, WSL, or Docker bloat.
-          </p>
-
-          <div class="hero-ctas">
-            <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/zerodrag.exe">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
-              </svg>
-              Download zerodrag.exe
-              <span class="btn-meta">v1.0.2</span>
-            </a>
-            <a class="btn btn-ghost" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.36-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.8c.85 0 1.7.12 2.5.35 1.9-1.32 2.74-1.05 2.74-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.26 10.26 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/>
-              </svg>
-              Star on GitHub
-            </a>
-          </div>
+          <a class="btn btn-ghost" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.36-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.8c.85 0 1.7.12 2.5.35 1.9-1.32 2.74-1.05 2.74-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.26 10.26 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/>
+            </svg>
+            Star on GitHub
+          </a>
         </div>
+      </div>
 
-        <!-- Coded interactive mockup -->
-          <div class="hero-stage reveal delay-1" aria-label="Interactive ZeroDrag desktop preview">
-            <div class="hero-aura" aria-hidden="true"></div>
-            <div class="island-preview" id="islandPreview">
-              <span class="island-wave" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span id="islandText">Listening: "Play Starboy on Spotify"</span>
+      <!-- Full-width Widescreen Live Desktop Stage -->
+      <div class="container reveal delay-1">
+        <div class="desk-shell" id="heroAppWindow" aria-label="Interactive ZeroDrag live desktop demo">
+          <div class="desk-topbar">
+            <div class="desk-tabs" role="tablist" aria-label="Watch live demos">
+              <button type="button" class="hd-tab active" role="tab" aria-selected="true" data-scenario="0">Spotify</button>
+              <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="1">YouTube</button>
+              <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="2">Settings</button>
+              <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="3">Gmail</button>
+              <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="4">Calculator</button>
             </div>
+            <div class="desk-top-right">
+              <img src="./logo.svg" alt="" width="14" height="14" />
+              <span>ZeroDrag &rarr; Local / Gemini</span>
+              <span class="desk-clock">9:41</span>
+            </div>
+          </div>
 
-            <div class="app-window" id="heroAppWindow">
-              <div class="mock-cursor" id="mockCursor" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+          <div class="desk-stage">
+            <!-- Left 68%: Mini Windows app screen + floating voice pill -->
+            <div class="desk-screen" id="hdCanvas">
+              <div class="hd-scene" id="hdScene"></div>
+              <div class="hd-cursor" id="hdCursor" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
                   <path d="M4 2l16 11-7 1.5L9.5 21 4 2z"/>
                 </svg>
-                <span class="cursor-ring"></span>
+                <span class="hd-ripple"></span>
               </div>
-            <div class="app-titlebar">
-              <div class="app-brand">
-                <img src="./logo.svg" alt="" width="14" height="14" />
-                <span>ZeroDrag</span>
-              </div>
-              <div class="app-pills">
-                <span class="app-status" id="mockStatus">Drive · Acting</span>
-                <div class="mock-seg" role="group" aria-label="Preview mode">
-                  <button type="button" class="mock-seg-btn" data-mode="Guide">Guide</button>
-                  <button type="button" class="mock-seg-btn" data-mode="Dry-Run">Dry-Run</button>
-                  <button type="button" class="mock-seg-btn active" data-mode="Drive">Drive</button>
-                </div>
-              </div>
-              <div class="app-win-dots" aria-hidden="true">
-                <span></span><span></span><span></span>
+              <div class="desk-voice-pill" id="islandPreview">
+                <span class="island-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span id="islandText">&ldquo;Open Spotify and play Starboy&rdquo;</span>
               </div>
             </div>
 
-            <div class="app-body">
-              <div class="app-main">
-                <div class="mock-input">
-                  <span class="prompt-wrap"><span id="mockPrompt">Play Starboy on Spotify</span><span class="caret" aria-hidden="true"></span></span>
-                  <span class="mock-run">Run</span>
-                </div>
-
-                <div class="mock-chips" role="tablist" aria-label="Try demo scenarios">
-                  <button type="button" class="chip-btn active" data-scenario="0">Spotify</button>
-                  <button type="button" class="chip-btn" data-scenario="1">Gmail</button>
-                  <button type="button" class="chip-btn" data-scenario="2">Settings</button>
-                  <button type="button" class="chip-btn" data-scenario="3">Calculator</button>
-                </div>
-
-                <div class="mock-stream" id="mockStream"></div>
+            <!-- Right 32%: Companion ZeroDrag control panel -->
+            <aside class="desk-panel">
+              <div class="dp-head">
+                <span class="dp-brand">
+                  <img src="./logo.svg" alt="" width="16" height="16" />
+                  <strong>ZeroDrag</strong>
+                </span>
+                <button type="button" class="mock-listen-btn" id="mockListenBtn" aria-pressed="false">
+                  <span class="listen-dot"></span>
+                  <span id="mockListenLabel">Working</span>
+                </button>
               </div>
 
-              <div class="app-side">
-                <div class="side-head">
-                  <span>UIA TREE</span>
-                  <span class="mono-dim" id="mockElCount">142</span>
-                </div>
-                <div id="mockTree" class="side-list"></div>
+              <div class="dp-prompt">
+                <span class="dp-mic" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/></svg>
+                </span>
+                <span class="dp-ph">Ask ZeroDrag to do something</span>
+                <kbd>RCtrl</kbd>
               </div>
-            </div>
 
-            <div class="app-mode-note" id="modeNote">
-              <strong>Drive mode:</strong> Executes verified UIA patterns and keystrokes directly, pausing on physical takeover or double-Esc.
-            </div>
+              <div class="mock-seg dp-seg" role="group" aria-label="Preview mode">
+                <button type="button" class="mock-seg-btn" data-mode="Guide">Guide</button>
+                <button type="button" class="mock-seg-btn" data-mode="Dry-Run">Dry-Run</button>
+                <button type="button" class="mock-seg-btn active" data-mode="Drive">Drive</button>
+              </div>
+              <p class="dp-note" id="modeNote">Acts directly &middot; Esc &times; 2 stops</p>
+
+              <div class="dp-now-label">Now</div>
+              <div class="dp-now-card">
+                <div class="dp-now-head">
+                  <strong id="hdLiveStatus">Play Starboy</strong>
+                  <span class="ui-head-right"><span id="hdElapsed">0:01</span><span class="ui-stop-btn"><i></i>Stop</span></span>
+                </div>
+                <ol class="hd-timeline dp-timeline" id="hdTimeline"></ol>
+              </div>
+            </aside>
+          </div>
+
+          <div class="desk-caption">
+            Interactive preview: ZeroDrag opens Spotify, searches YouTube, adjusts Windows Settings, and solves math in Calculator.
           </div>
         </div>
       </div>
@@ -191,7 +202,7 @@
             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
             <circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/>
           </svg>
-          <div class="metric-val" id="metricVersion">1.0.2</div>
+          <div class="metric-val" id="metricVersion">1.1.0</div>
           <div class="metric-label" id="metricDate">latest version</div>
         </a>
 
@@ -205,108 +216,134 @@
       </div>
     </section>
 
-    <!-- Features Bento -->
-    <section id="features" class="section">
-      <div class="container">
-        <div class="section-head reveal">
-          <p class="eyebrow">Capabilities</p>
-          <h2>Built directly on Win32, not wrapped in a browser.</h2>
-          <p class="section-sub">
-            ZeroDrag pairs native Windows accessibility, graphics, and audio APIs with a fast local router and any model provider you choose.
-          </p>
-        </div>
-
-        <div class="bento">
-          <article class="card bento-wide spotlight reveal">
-            <div class="card-tag">Dual-Path Execution</div>
-            <h3>Instant locally. Multimodal when it needs to see.</h3>
-            <p>
-              App launches, URLs, Workspace shortcuts, browser tabs, and media keys resolve locally in Rust with zero API calls.
-              Complex multi-step goals fall back seamlessly to screen + UIA delta snapshots (<code>+</code>/<code>-</code>/<code>~</code>) so prompts stay tiny and fast.
-            </p>
-            <div class="mini-diff">
-              <span class="diff-add">+ #24 [Button] Play "Starboy"</span>
-              <span class="diff-mod">~ #08 [ComboBox] Search: "Starboy"</span>
-              <span class="diff-del">- #19 [Pane] Loading spinner</span>
-            </div>
-          </article>
-
-          <article class="card spotlight reveal delay-1">
-            <div class="card-tag">Bluetooth Voice</div>
-            <h3>WASAPI + HFP-ready capture.</h3>
-            <p>
-              Silent communications sidecar wakes Bluetooth headset mics on launch, with 1&nbsp;s hot-swap, bounded auto-gain, and energy gating before transcription.
-            </p>
-            <img class="wave-art" src="./assets/voice-wave.svg" alt="Animated voice waveform" />
-          </article>
-
-          <article class="card spotlight reveal">
-            <div class="card-tag">Dynamic Island &amp; Tray</div>
-            <h3>Out of the way until active.</h3>
-            <p>
-              Closing hides to the system tray while staying responsive. A non-focus-stealing capsule pill appears at top-center only when ZeroDrag is hidden or unfocused.
-            </p>
-          </article>
-
-          <article class="card bento-wide spotlight reveal delay-1">
-            <div class="card-tag">BYOK &amp; Multi-Provider</div>
-            <h3>Bring your own key — encrypted in DPAPI.</h3>
-            <p>
-              API keys live in Windows Credential Manager, never plaintext config files. Switch between cloud providers or fully local models anytime:
-            </p>
-            <div class="chip-row">
-              <span>Google Gemini</span>
-              <span>OpenAI</span>
-              <span>Anthropic</span>
-              <span>DeepSeek</span>
-              <span>Qwen</span>
-              <span>OpenRouter</span>
-              <span>Ollama</span>
-              <span>LM Studio</span>
-              <span>vLLM</span>
-            </div>
-          </article>
-
-          <article class="card spotlight reveal">
-            <div class="card-tag">Productivity</div>
-            <h3>Workspace &amp; Office aware.</h3>
-            <p>
-              0-API routes for Gmail, Meet, Sheets, Docs, Slides, Drive, Excel, Word, and PowerPoint, plus draft-only Gmail &amp; Sheets MCP tools.
-            </p>
-          </article>
-
-          <article class="card spotlight reveal delay-1">
-            <div class="card-tag">Extensible</div>
-            <h3>MCP server built in.</h3>
-            <p>
-              Run <code>zerodrag.exe --mcp</code> to expose window listing, UIA snapshots, fast actions, CSV reading, and Workspace tools to external agents.
-            </p>
-          </article>
-
-          <article class="card spotlight reveal delay-2">
-            <div class="card-tag">Customizable</div>
-            <h3>Zero-recompile config.</h3>
-            <p>
-              Tune VAD sensitivity, cooldowns, step delays, and custom voice aliases in pure JSON via <code>%APPDATA%\ZeroDrag\config.json</code>.
-            </p>
-          </article>
+    <!-- Model logo bar (real local brand marks) -->
+    <section class="models-bar">
+      <div class="container reveal">
+        <p class="models-label">Bring your own key — or run fully local</p>
+        <div class="models-row" aria-label="Supported model providers">
+          <span class="model-item"><img class="model-logo" src="./assets/models/gemini.svg" alt="" width="17" height="17" />Gemini</span>
+          <span class="model-item"><img class="model-logo" src="./assets/models/openai.svg" alt="" width="17" height="17" />OpenAI</span>
+          <span class="model-item"><img class="model-logo" src="./assets/models/anthropic.svg" alt="" width="17" height="17" />Anthropic</span>
+          <span class="model-item"><img class="model-logo" src="./assets/models/deepseek.svg" alt="" width="17" height="17" />DeepSeek</span>
+          <span class="model-item"><img class="model-logo" src="./assets/models/openrouter.svg" alt="" width="17" height="17" />OpenRouter</span>
+          <span class="model-item"><img class="model-logo" src="./assets/models/ollama.svg" alt="" width="17" height="17" />Ollama</span>
+          <span class="model-item"><img class="model-logo" src="./assets/models/lmstudio.svg" alt="" width="17" height="17" />LM Studio</span>
+          <span class="model-item"><img class="model-logo" src="./assets/models/vllm.svg" alt="" width="17" height="17" />vLLM</span>
         </div>
       </div>
     </section>
 
-    <!-- Architecture -->
-    <section id="architecture" class="section section-alt">
+    <div class="container"><div class="dotted-rule" aria-hidden="true"></div></div>
+
+    <!-- Original frame-first interactive walkthrough -->
+    <section id="how-it-works" class="section sys-section">
       <div class="container">
-        <div class="section-head reveal">
-          <p class="eyebrow">Architecture</p>
-          <h2>Six small Rust crates. Bounded in-process channels.</h2>
-          <p class="section-sub">
-            No hidden daemons or bundled runtimes — just one Tokio pipeline wired directly into Windows&nbsp;11.
-          </p>
+        <div class="sys-head reveal">
+          <p class="eyebrow">HOW ZERODRAG WORKS</p>
+          <h2>Simple to talk to.<br />Careful with your computer.</h2>
         </div>
 
-        <div class="pipeline-wrap reveal">
-          <img src="./assets/pipeline-flow.svg" alt="ZeroDrag architecture pipeline: Perceive, Route and Plan, SafetyGate, Act" width="1060" height="220" />
+        <div class="sys-frame reveal" id="sysFrame">
+          <div class="sys-nav" role="tablist" aria-label="How ZeroDrag works">
+            <button type="button" class="sys-tab active" role="tab" aria-selected="true" data-stage="0">
+              <span class="sys-num">01</span>
+              <span class="sys-copy">
+                <strong>Listen</strong>
+                <span>Hold Right Ctrl and speak. Stays quiet until you ask, so background noise never triggers it.</span>
+              </span>
+            </button>
+            <button type="button" class="sys-tab" role="tab" aria-selected="false" data-stage="1">
+              <span class="sys-num">02</span>
+              <span class="sys-copy">
+                <strong>Look at screen</strong>
+                <span>Checks only what changed on your screen. Passwords stay hidden before anything leaves your PC.</span>
+              </span>
+            </button>
+            <button type="button" class="sys-tab" role="tab" aria-selected="false" data-stage="2">
+              <span class="sys-num">03</span>
+              <span class="sys-copy">
+                <strong>Decide safely</strong>
+                <span>Everyday commands run right away. Risky actions pause and ask for your okay first.</span>
+              </span>
+            </button>
+            <button type="button" class="sys-tab" role="tab" aria-selected="false" data-stage="3">
+              <span class="sys-num">04</span>
+              <span class="sys-copy">
+                <strong>Do it for you</strong>
+                <span>Opens apps, adjusts volume, clicks, and types — tap Esc twice anytime to stop right away.</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="sys-stage" aria-live="polite">
+            <div class="sys-stage-bar">
+              <span class="sys-stage-tag" id="sysStageTag">STEP 1 · LISTEN</span>
+              <span class="sys-stage-meta" id="sysStageMeta">Headset ready</span>
+            </div>
+            <div class="sys-stage-body" id="sysStageBody"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="container"><div class="dotted-rule" aria-hidden="true"></div></div>
+
+    <!-- Features (compact 3x2 grid) -->
+    <section id="features" class="section features-compact">
+      <div class="container">
+        <div class="section-head section-head-compact reveal">
+          <p class="eyebrow">Capabilities</p>
+          <h2>Built directly on Win32, not wrapped in a browser.</h2>
+        </div>
+
+        <div class="bento bento-compact">
+          <article class="card card-compact spotlight reveal">
+            <div class="card-icon ico-c-peach" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 10-12h-7l1-8z"/></svg>
+            </div>
+            <h3>Dual-path execution</h3>
+            <p>Apps, volume, URLs, and shortcuts run locally (&lt;50&nbsp;ms). Complex goals fall back to compact UIA diffs.</p>
+          </article>
+
+          <article class="card card-compact spotlight reveal delay-1">
+            <div class="card-icon ico-c-blue" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+            </div>
+            <h3>Right Ctrl PTT + HFP</h3>
+            <p>Starts paused. Silent Bluetooth sidecar wakes headset mics; persistent <code>GeminiLiveSession</code> cuts latency.</p>
+          </article>
+
+          <article class="card card-compact spotlight reveal delay-2">
+            <div class="card-icon ico-c-emerald" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="8" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg>
+            </div>
+            <h3>Dynamic Island &amp; tray</h3>
+            <p>Closes to tray quietly. Non-focus-stealing status pill floats top-center only when ZeroDrag is unfocused.</p>
+          </article>
+
+          <article class="card card-compact spotlight reveal">
+            <div class="card-icon ico-c-amber" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            </div>
+            <h3>DPAPI-encrypted BYOK</h3>
+            <p>Keys stay inside Windows Credential Manager — never plaintext JSON. Swap cloud or local Ollama anytime.</p>
+          </article>
+
+          <article class="card card-compact spotlight reveal delay-1">
+            <div class="card-icon ico-c-blue" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+            </div>
+            <h3>MCP server built in</h3>
+            <p>Run <code>zerodrag.exe --mcp</code> to expose windows, UIA diffs, CSV, and Workspace draft tools to agents.</p>
+          </article>
+
+          <article class="card card-compact spotlight reveal delay-2">
+            <div class="card-icon ico-c-peach" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </div>
+            <h3>Dedicated Settings</h3>
+            <p>Instant auto-save (<code>Ctrl+5</code>) for auto-startup, smooth cursor, VAD threshold, and live model.</p>
+          </article>
         </div>
       </div>
     </section>
@@ -345,9 +382,10 @@
 
       <div class="container shortcuts-bar reveal">
         <span class="shortcuts-title">Global Shortcuts</span>
+        <div class="shortcut-item"><kbd>Right Ctrl</kbd><span>Hold push-to-talk</span></div>
         <div class="shortcut-item"><kbd>Esc</kbd><kbd>Esc</kbd><span>Instant kill switch</span></div>
         <div class="shortcut-item"><kbd>Ctrl</kbd><kbd>H</kbd><span>Toggle compact HUD</span></div>
-        <div class="shortcut-item"><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>4</kbd><span>Switch workspace tab</span></div>
+        <div class="shortcut-item"><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>5</kbd><span>Switch workspace tab</span></div>
       </div>
     </section>
 
@@ -510,14 +548,14 @@
 
         <div class="roadmap-strip reveal">
           <div class="roadmap-head">
-            <span class="roadmap-badge">IN DEVELOPMENT · v1.1.0</span>
-            <a class="inline-link roadmap-link" href="https://github.com/GeekLuffy/ZeroDrag/pull/1" target="_blank" rel="noreferrer">View PR #1 →</a>
+            <span class="roadmap-badge">SHIPPED · v1.1.0</span>
+            <a class="inline-link roadmap-link" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">Release notes →</a>
           </div>
           <div class="roadmap-items">
-            <div class="roadmap-item"><span class="rm-dot rm-peach"></span>Start / Stop toggle (starts paused by default)</div>
-            <div class="roadmap-item"><span class="rm-dot rm-mint"></span>Anti-hallucination STT &amp; Spotify artist check</div>
-            <div class="roadmap-item"><span class="rm-dot rm-sky"></span>Opt-in live voice WebSocket (<code>GeminiLiveSession</code>)</div>
-            <div class="roadmap-item"><span class="rm-dot rm-lav"></span>Redesigned floating pill icon dock</div>
+            <div class="roadmap-item"><span class="rm-dot rm-peach"></span>Right Ctrl push-to-talk &amp; Start/Listening toggle (starts paused)</div>
+            <div class="roadmap-item"><span class="rm-dot rm-blue"></span>Persistent <code>GeminiLiveSession</code> &amp; anti-hallucination STT</div>
+            <div class="roadmap-item"><span class="rm-dot rm-peach"></span>Dedicated Settings page with auto-save &amp; Windows auto-startup</div>
+            <div class="roadmap-item"><span class="rm-dot rm-blue"></span>Exact multi-res coords, smooth cursor &amp; floating pill dock</div>
           </div>
         </div>
 
@@ -608,14 +646,14 @@
             </div>
             <h3>Windows</h3>
             <p class="dl-req">Windows 11, 64-bit · Portable</p>
-            <a class="dl-btn dl-btn-active" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/zerodrag.exe">
+            <a class="dl-btn dl-btn-active" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
               </svg>
               Download .exe
             </a>
             <div class="dl-sublinks">
-              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
+              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
               <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag#quick-start" target="_blank" rel="noreferrer">Build from source (Rust)</a>
             </div>
           </article>
@@ -641,12 +679,12 @@
             <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/README.md#quick-start" target="_blank" rel="noreferrer">Install guide</a>
           </p>
           <p class="dl-foot-links">
-            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.0.2" target="_blank" rel="noreferrer">Release notes (v1.0.2)</a>
+            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">Release notes (v1.1.0)</a>
             <span>·</span>
-            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
+            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
           </p>
           <div class="verify-inline dl-verify">
-            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # 6DE4EB10...204C00</code>
+            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # BAC42B74...09D2A9</code>
             <button class="copy-btn" type="button" data-copy-target="shaBox">Copy</button>
           </div>
         </div>
@@ -655,18 +693,50 @@
   </main>
 
   <footer class="footer">
-    <div class="container footer-inner">
-      <div class="footer-brand">
-        <img src="./logo.svg" alt="" width="18" height="18" />
-        <span>ZeroDrag</span>
-        <span class="mono-dim">MIT License · Built with Rust</span>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-col-brand">
+          <a class="footer-brand" href="#top">
+            <img src="./logo.svg" alt="" width="20" height="20" />
+            <span>ZeroDrag</span>
+          </a>
+          <p class="footer-desc">Free, open-source voice and screen control for Windows&nbsp;11. One small native app, zero tracking.</p>
+          <span class="mono-dim">MIT License &middot; Built with Rust</span>
+        </div>
+
+        <div class="footer-col">
+          <h4>Product</h4>
+          <a href="#download">Download v1.1.0</a>
+          <a href="#how-it-works">How it works</a>
+          <a href="#features">Capabilities</a>
+          <a href="#compare">Compare</a>
+          <a href="#faq">FAQ</a>
+        </div>
+
+        <div class="footer-col">
+          <h4>Project</h4>
+          <a href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">GitHub Repo</a>
+          <a href="https://github.com/GeekLuffy/ZeroDrag/releases" target="_blank" rel="noreferrer">Releases</a>
+          <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a>
+          <a href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
+        </div>
+
+        <div class="footer-col">
+          <h4>Community</h4>
+          <a href="https://github.com/GeekLuffy/ZeroDrag/issues" target="_blank" rel="noreferrer">Report an issue</a>
+          <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/CONTRIBUTING.md" target="_blank" rel="noreferrer">Contributing</a>
+          <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security</a>
+        </div>
       </div>
-      <div class="footer-links">
-        <a href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">GitHub</a>
-        <a href="https://github.com/GeekLuffy/ZeroDrag/releases" target="_blank" rel="noreferrer">Releases</a>
-        <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a>
-        <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security</a>
-        <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/CONTRIBUTING.md" target="_blank" rel="noreferrer">Contributing</a>
+
+      <div class="footer-bottom">
+        <span>ZeroDrag &middot; Open source under MIT</span>
+        <a class="footer-gh-link" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.36-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.8c.85 0 1.7.12 2.5.35 1.9-1.32 2.74-1.05 2.74-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.26 10.26 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/>
+          </svg>
+          GeekLuffy/ZeroDrag
+        </a>
       </div>
     </div>
   </footer>

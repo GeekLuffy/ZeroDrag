@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 64" width="280" height="64" fill="none" role="img" aria-label="Animated voice activity waveform">
   <style>
-    .b { fill: #8fd3bf; transform-box: fill-box; transform-origin: center; animation: eq 1.2s ease-in-out infinite; }
+    .b { fill: #6ba8dc; transform-box: fill-box; transform-origin: center; animation: eq 1.2s ease-in-out infinite; }
     .bp { fill: #e8b892; transform-box: fill-box; transform-origin: center; animation: eq 1.2s ease-in-out infinite; }
     .d1 { animation-delay: 0.05s; }
     .d2 { animation-delay: 0.18s; }

@@ -1,17 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180" fill="none" role="img" aria-label="Layered defense-in-depth safety shield">
   <style>
-    .outer { stroke: rgba(255,255,255,0.08); stroke-width: 1; fill: #16161a; }
-    .ring { stroke: #8fd3bf; stroke-opacity: 0.26; stroke-width: 1.2; stroke-dasharray: 6 8; animation: rot 24s linear infinite; transform-origin: 90px 90px; }
-    .shield { fill: #1b1b20; stroke: #e8b892; stroke-opacity: 0.72; stroke-width: 1.6; }
-    .check { stroke: #8fd3bf; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 46; stroke-dashoffset: 46; animation: draw 2.8s ease-in-out infinite; }
+    .outer { stroke: rgba(107,168,220,0.28); stroke-width: 1.2; fill: rgba(107,168,220,0.08); }
+    .ring { stroke: #6ba8dc; stroke-opacity: 0.65; stroke-width: 1.5; stroke-dasharray: 5 7; animation: rot 28s linear infinite; transform-origin: 90px 90px; }
+    .shield { fill: rgba(232,184,146,0.16); stroke: #e8b892; stroke-opacity: 0.95; stroke-width: 2.2; }
+    .check { stroke: #42c290; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 46; stroke-dashoffset: 46; animation: draw 2.8s ease-in-out infinite; }
     @keyframes rot {
       from { transform: rotate(0deg); }
       to { transform: rotate(360deg); }
     }
     @keyframes draw {
-      0% { stroke-dashoffset: 46; opacity: 0.4; }
+      0% { stroke-dashoffset: 46; opacity: 0.5; }
       45%, 80% { stroke-dashoffset: 0; opacity: 1; }
-      100% { stroke-dashoffset: 46; opacity: 0.4; }
+      100% { stroke-dashoffset: 46; opacity: 0.5; }
     }
     @media (prefers-reduced-motion: reduce) {
       .ring, .check { animation: none; stroke-dashoffset: 0; }
