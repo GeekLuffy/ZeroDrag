@@ -140,6 +140,40 @@ pub fn is_quit_self_command(goal: &str) -> bool {
     )
 }
 
+/// Splits a trailing self-exit clause such as `"and then close zerodrag"` or
+/// `"and after than close zerodrag"` from a compound goal so the primary goal runs
+/// cleanly and ZeroDrag exits right after it completes.
+pub fn split_trailing_quit_self(goal: &str) -> (&str, bool) {
+    let trimmed = goal.trim().trim_end_matches(['.', '!', '?']).trim();
+    if is_quit_self_command(trimmed) {
+        return ("", true);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const CONNECTORS: &[&str] = &[
+        " and after that ",
+        " and after than ",
+        ", after that ",
+        ", after than ",
+        " after that ",
+        " after than ",
+        ", and then ",
+        " and then ",
+        ", then ",
+        " then ",
+        ", and ",
+    ];
+    for conn in CONNECTORS {
+        if let Some(pos) = lower.rfind(conn) {
+            let head = trimmed[..pos].trim().trim_end_matches(',').trim();
+            let tail = trimmed[pos + conn.len()..].trim();
+            if !head.is_empty() && is_quit_self_command(tail) {
+                return (head, true);
+            }
+        }
+    }
+    (goal.trim(), false)
+}
+
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -413,8 +447,9 @@ pub fn spawn_runtime_workers(
                 // Goal execution loop with short-term cross-turn context memory.
                 let mut last_context: Option<(String, std::time::Instant)> = None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
-                    let goal = resolve_custom_alias(&raw_goal, &custom_aliases);
-                    if is_quit_self_command(&goal) {
+                    let resolved = resolve_custom_alias(&raw_goal, &custom_aliases);
+                    let (goal_slice, quit_after) = split_trailing_quit_self(&resolved);
+                    if quit_after && goal_slice.is_empty() {
                         append_log("INFO", "Quit requested by user command");
                         let _ = ui_tx.send(UiEvent::Status {
                             message: "Shutting down ZeroDrag...".to_string(),
@@ -422,6 +457,7 @@ pub fn spawn_runtime_workers(
                         let _ = ui_tx.send(UiEvent::Quit);
                         break;
                     }
+                    let goal = goal_slice.to_string();
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
 
@@ -520,6 +556,14 @@ pub fn spawn_runtime_workers(
                             }
                         }
                         if !fallback_to_planner {
+                            if quit_after && !worker_safety.is_aborted() {
+                                append_log("INFO", "Quit requested after goal completion");
+                                let _ = ui_tx.send(UiEvent::Status {
+                                    message: "Shutting down ZeroDrag...".to_string(),
+                                });
+                                let _ = ui_tx.send(UiEvent::Quit);
+                                break;
+                            }
                             continue;
                         }
                     }
@@ -610,6 +654,14 @@ pub fn spawn_runtime_workers(
                     }
 
                     worker_safety.set_driving(false);
+                    if quit_after && !worker_safety.is_aborted() {
+                        append_log("INFO", "Quit requested after goal completion");
+                        let _ = ui_tx.send(UiEvent::Status {
+                            message: "Shutting down ZeroDrag...".to_string(),
+                        });
+                        let _ = ui_tx.send(UiEvent::Quit);
+                        break;
+                    }
                 }
             });
         })
@@ -700,6 +752,29 @@ mod tests {
         assert!(!is_quit_self_command("cancel"));
         assert!(!is_quit_self_command("close spotify"));
         assert!(!is_quit_self_command("open task manager"));
+    }
+
+    #[test]
+    fn splits_trailing_quit_self_clauses() {
+        assert_eq!(split_trailing_quit_self("close zerodrag"), ("", true));
+        assert_eq!(
+            split_trailing_quit_self(
+                "play duro duro by paresh pahuja in spotify and after than close zerodrag"
+            ),
+            ("play duro duro by paresh pahuja in spotify", true)
+        );
+        assert_eq!(
+            split_trailing_quit_self("open calculator and then quit zero drag."),
+            ("open calculator", true)
+        );
+        assert_eq!(
+            split_trailing_quit_self("open notepad, then exit zerodrag"),
+            ("open notepad", true)
+        );
+        assert_eq!(
+            split_trailing_quit_self("open calculator and close spotify"),
+            ("open calculator and close spotify", false)
+        );
     }
 
     #[test]
