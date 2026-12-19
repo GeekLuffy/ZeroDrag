@@ -597,6 +597,7 @@
     const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
     const cfgLiveVoiceEnabled = document.getElementById("cfgLiveVoiceEnabled");
     const cfgShowCursorMovement = document.getElementById("cfgShowCursorMovement");
+    const cfgPrivateCapture = document.getElementById("cfgPrivateCapture");
     const cfgAutoStartup = document.getElementById("cfgAutoStartup");
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
@@ -633,6 +634,7 @@
         cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
         cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
         cfgShowCursorMovement.checked = loadedUserConfig.show_cursor_movement !== false;
+        cfgPrivateCapture.checked = Boolean(loadedUserConfig.private_capture);
         cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
         cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
@@ -654,6 +656,7 @@
         fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
         live_voice_enabled: Boolean(cfgLiveVoiceEnabled.checked),
         show_cursor_movement: Boolean(cfgShowCursorMovement.checked),
+        private_capture: Boolean(cfgPrivateCapture.checked),
         auto_startup: Boolean(cfgAutoStartup.checked),
         live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
@@ -673,6 +676,7 @@
       cfgFastPathEnabled,
       cfgLiveVoiceEnabled,
       cfgShowCursorMovement,
+      cfgPrivateCapture,
       cfgAutoStartup,
       cfgLiveModel,
       cfgVadRmsThreshold,

@@ -219,10 +219,11 @@ pub fn build_live_agent(
     String,
 > {
     let planner = MultiProviderPlanner::new(planner_config);
-    let screen = DxgiScreenCapture::new(0);
+    let user_cfg = crate::config::load_user_config();
+    let screen = DxgiScreenCapture::new(0).with_private_capture(user_cfg.private_capture);
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state))
-        .with_smooth_cursor(crate::config::load_user_config().show_cursor_movement)
+        .with_smooth_cursor(user_cfg.show_cursor_movement)
         .with_background_mode(mode == AgentMode::Background);
 
     Ok(AgentLoop {

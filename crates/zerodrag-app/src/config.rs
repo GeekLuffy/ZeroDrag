@@ -18,6 +18,7 @@ pub struct UserConfig {
     pub live_model: String,
     pub auto_startup: bool,
     pub show_cursor_movement: bool,
+    pub private_capture: bool,
 }
 
 impl Default for UserConfig {
@@ -34,6 +35,7 @@ impl Default for UserConfig {
             live_model: "gemini-live-duplex-1".to_string(),
             auto_startup: false,
             show_cursor_movement: true,
+            private_capture: false,
         }
     }
 }
@@ -218,6 +220,7 @@ mod tests {
             live_model: "gemini-live-duplex-1".to_string(),
             auto_startup: true,
             show_cursor_movement: false,
+            private_capture: true,
         };
         cfg.custom_aliases
             .insert("notes".to_string(), "open notepad".to_string());
