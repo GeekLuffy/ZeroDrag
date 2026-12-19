@@ -20,6 +20,7 @@ pub struct SafetyHookState {
     pub aborted: AtomicBool,
     pub user_takeover: AtomicBool,
     pub agent_driving: AtomicBool,
+    pub ptt_held: AtomicBool,
     driving_armed_ms: AtomicU64,
     last_esc_ms: AtomicU64,
 }
@@ -33,9 +34,18 @@ impl SafetyHookState {
         self.aborted.load(Ordering::SeqCst)
     }
 
+    pub fn is_ptt_held(&self) -> bool {
+        self.ptt_held.load(Ordering::SeqCst)
+    }
+
+    pub fn record_ptt_key(&self, down: bool) {
+        self.ptt_held.store(down, Ordering::SeqCst);
+    }
+
     pub fn reset(&self) {
         self.aborted.store(false, Ordering::SeqCst);
         self.user_takeover.store(false, Ordering::SeqCst);
+        self.ptt_held.store(false, Ordering::SeqCst);
         self.last_esc_ms.store(0, Ordering::SeqCst);
     }
 
@@ -86,12 +96,12 @@ mod win_impl {
     use std::thread::{self, JoinHandle};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
-    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RCONTROL};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
         LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
-        TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
-        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+        TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
+        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
 
     static HOOK_STATE: OnceLock<Arc<SafetyHookState>> = OnceLock::new();
@@ -104,7 +114,13 @@ mod win_impl {
 
             if !injected && let Some(state) = HOOK_STATE.get() {
                 let msg = wparam.0 as u32;
-                if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                if kb.vkCode == VK_RCONTROL.0 as u32 {
+                    match msg {
+                        WM_KEYDOWN | WM_SYSKEYDOWN => state.record_ptt_key(true),
+                        WM_KEYUP | WM_SYSKEYUP => state.record_ptt_key(false),
+                        _ => {}
+                    }
+                } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
                     if kb.vkCode == VK_ESCAPE.0 as u32 {
                         state.record_physical_esc(now_epoch_ms());
                     } else {
@@ -227,5 +243,29 @@ mod tests {
         state.agent_driving.store(true, Ordering::SeqCst);
         assert!(state.record_physical_input());
         assert!(state.user_takeover.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn ptt_key_tracks_hold_without_abort_or_takeover() {
+        let state = SafetyHookState::new();
+        assert!(!state.is_ptt_held());
+
+        state.agent_driving.store(true, Ordering::SeqCst);
+        state.record_ptt_key(true);
+        assert!(state.is_ptt_held());
+        assert!(!state.is_aborted());
+        assert!(!state.user_takeover.load(Ordering::SeqCst));
+
+        state.record_ptt_key(false);
+        assert!(!state.is_ptt_held());
+    }
+
+    #[test]
+    fn reset_clears_ptt_held() {
+        let state = SafetyHookState::new();
+        state.record_ptt_key(true);
+        assert!(state.is_ptt_held());
+        state.reset();
+        assert!(!state.is_ptt_held());
     }
 }

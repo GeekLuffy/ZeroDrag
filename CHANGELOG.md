@@ -2,6 +2,40 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.1.0] - 2026-12-19
+
+### Added
+- **Push-to-Talk (`Right Ctrl`)**: Global low-level hook (`VK_RCONTROL`) records raw PCM16 directly even when continuous listening is paused (`voice_enabled = false`), bypassing VAD background-noise triggers without swallowing keys or tripping user-takeover detection. Releasing after >=100 ms sends the utterance straight to transcription.
+- **Persistent `GeminiLiveSession`**: Reuses an open WebSocket connection across consecutive utterances when credentials and model match, with automatic reconnect on disconnect/transport error/credential change and seamless fallback to REST transcription.
+- **Start / Stop Toggle**: Added **Start / Stop** button in the titlebar and **Start / Stop ZeroDrag** in the system tray (synced via `zerodrag://voice`). ZeroDrag launches paused so it never listens to background audio until started.
+- **Dedicated Settings Page (`Ctrl+5`)**: Grouped sidebar layout (`General`, `Appearance`, `Voice`, `Shortcuts`) with warm peach pill switches, keyboard shortcut chips, and instant auto-save to `%APPDATA%\ZeroDrag\config.json` (preserving unexposed fields like `barge_in_speech_ms`, `post_action_cooldown_ms`, `step_delay_ms`, and `custom_aliases`).
+- **Auto-Startup & Cursor Movement Controls**: Added `auto_startup` (syncs `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ZeroDrag` cleanly with hidden window) and `show_cursor_movement` (optional 8-step eased cursor glide in Drive mode, abort-checked every step).
+- **Titlebar Logo Dropdown Menu**: Clicking the ZeroDrag logo opens a quick menu with `Settings`, `Compact HUD`, `Version 1.1.0`, and `Check for Updates`.
+
+### Improvements
+- **Exact Multi-Resolution Coordinate Scaling**: Replaced `vw`/`vh` division with `(vw - 1).max(1)` / `(vh - 1).max(1)` in `normalize_virtual_coord` so edge pixels map accurately across 1366×768, 1080p, 4K, ultrawide, and negative-origin multi-monitor setups.
+- **1-Shot Self-Correcting DSL Retry**: `AgentLoop` now retries once with syntax feedback when the planner returns malformed DSL output.
+- **Anti-Hallucination Voice Prompting**: Tightened speech-to-text prompting to reject music, singing, lyrics, background chatter, coughs, and muffled audio instead of guessing commands.
+- **Spotify Artist Verification**: Updated planner rules to ignore stale right-hand Now Playing panels and verify both song title and requested artist before completing.
+- **Config Persistence & Bootstrap**: `save_config_to` normalizes empty `live_model` values to `gemini-live-duplex-1`, and `bootstrap()` loads `UserConfig` on launch so UI toggles always match disk state.
+
+### Fixes
+- **Fast-Path `Done` Interception**: Handled `ActionCommand::Done` directly inside `runtime.rs` so `"stop"`, `"cancel"`, and `"abort"` complete locally without hitting `WinInputInjector` or falling back to the cloud planner.
+- **Trailing Self-Exit Clauses**: Added `split_trailing_quit_self` so compound requests like `"play ... and then close zerodrag"` complete the primary task and then exit cleanly.
+- **HUD Logo Menu Layering**: Added `position: relative; z-index: 100` to `.titlebar` to escape `backdrop-filter` stacking traps, and rendered `#brandMenu` inline next to the logo inside `640×116` Compact HUD mode. Choosing `Settings` or `Check for Updates` automatically exits HUD mode.
+- **Window List Overflow**: Added `overflow-x: hidden` on `.window-list` and stream lists to eliminate stray horizontal scrollbars.
+- **Settings Navigation Shortcut**: Wired `Ctrl+5` to open the Settings page alongside `Ctrl+1..4`.
+
+### UI & Small Things
+- Replaced the bottom workspace dock with a frosted floating pill icon dock featuring active peach indicator dots, hover tooltips, divider, and accented HUD toggle button.
+- Moved **Appearance** and **Updates** out of the **Windows** page into **Settings**, leaving **Windows** focused on Open Windows enumeration and Safety Guards (including `Push-to-Talk: Hold Right Ctrl`).
+- Switched Vesper dark-mode secondary accent from mint (`#8fd3bf`) to soft steel blue (`#6ba8dc`).
+- Refined typography and visual hierarchy: crisp `#ededed` primary text, calm sentence-case panel headers, muted secondary `Verify & Save` button (no longer clashing with the peach primary CTA), soft borderless tinted badges, and flatter provider list rows.
+- Bumped workspace version to `1.1.0` across `Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, and `ui/index.html`.
+
+### Website
+- Added the ZeroDrag landing page (`site/`) and GitHub Pages deployment workflow (`.github/workflows/pages.yml`) live at `zerodrag.pro`.
+
 ## [1.0.2] - 2026-12-19
 
 ### Bluetooth Audio & Voice

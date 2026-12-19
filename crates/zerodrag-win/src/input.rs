@@ -73,15 +73,36 @@ pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
     Ok(vks)
 }
 
+/// Normalizes a virtual-desktop pixel coordinate `(x, y)` into the Win32
+/// `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` range `[0, 65535]`.
+/// Uses `(vw - 1).max(1)` / `(vh - 1).max(1)` so the rightmost/bottommost pixel
+/// maps cleanly across 1366x768, 1080p, 4K, ultrawide, and multi-monitor layouts.
+pub fn normalize_virtual_coord(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
+    let denom_x = (vw - 1).max(1) as i64;
+    let denom_y = (vh - 1).max(1) as i64;
+    let norm_x = (((x - vx) as i64 * 65535) / denom_x).clamp(0, 65535) as i32;
+    let norm_y = (((y - vy) as i64 * 65535) / denom_y).clamp(0, 65535) as i32;
+    (norm_x, norm_y)
+}
+
 /// Windows `SendInput` executor with self-injection tagging (`ZERODRAG_EXTRA_INFO`)
 /// and abort/takeover checks before every character or click.
 pub struct WinInputInjector {
     safety: Arc<SafetyHookState>,
+    smooth_cursor: bool,
 }
 
 impl WinInputInjector {
     pub fn new(safety: Arc<SafetyHookState>) -> Self {
-        Self { safety }
+        Self {
+            safety,
+            smooth_cursor: true,
+        }
+    }
+
+    pub fn with_smooth_cursor(mut self, enabled: bool) -> Self {
+        self.smooth_cursor = enabled;
+        self
     }
 
     fn ensure_safe(&self) -> Result<(), String> {
@@ -278,15 +299,14 @@ impl InputInjector for WinInputInjector {
                             GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
                         )
                     };
-                    let norm_x = (((*x - vx) as i64 * 65535) / vw as i64).clamp(0, 65535) as i32;
-                    let norm_y = (((*y - vy) as i64 * 65535) / vh as i64).clamp(0, 65535) as i32;
+                    let (norm_x, norm_y) = normalize_virtual_coord(*x, *y, vx, vy, vw, vh);
 
-                    let make_mouse = |flags| INPUT {
+                    let make_mouse_at = |dx: i32, dy: i32, flags| INPUT {
                         r#type: INPUT_MOUSE,
                         Anonymous: INPUT_0 {
                             mi: MOUSEINPUT {
-                                dx: norm_x,
-                                dy: norm_y,
+                                dx,
+                                dy,
                                 mouseData: 0,
                                 dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                                 time: 0,
@@ -294,6 +314,30 @@ impl InputInjector for WinInputInjector {
                             },
                         },
                     };
+                    let make_mouse = |flags| make_mouse_at(norm_x, norm_y, flags);
+
+                    if self.smooth_cursor {
+                        use windows::Win32::Foundation::POINT;
+                        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+                        let mut start = POINT::default();
+                        if unsafe { GetCursorPos(&mut start) }.is_ok() {
+                            const STEPS: i32 = 8;
+                            for step in 1..STEPS {
+                                self.ensure_safe()?;
+                                let t = (step as f64) / (STEPS as f64);
+                                let eased = 1.0 - (1.0 - t) * (1.0 - t);
+                                let ix = start.x + ((*x - start.x) as f64 * eased).round() as i32;
+                                let iy = start.y + ((*y - start.y) as f64 * eased).round() as i32;
+                                let (inx, iny) = normalize_virtual_coord(ix, iy, vx, vy, vw, vh);
+                                let mv = [make_mouse_at(inx, iny, MOUSEEVENTF_MOVE)];
+                                unsafe {
+                                    let _ = SendInput(&mv, std::mem::size_of::<INPUT>() as i32);
+                                }
+                                tokio::time::sleep(Duration::from_millis(8)).await;
+                            }
+                        }
+                    }
 
                     let mut seq = vec![make_mouse(MOUSEEVENTF_MOVE)];
                     match cmd {
@@ -717,5 +761,34 @@ mod tests {
         assert_eq!(pack_lparam(-1, -1), 0xFFFF_FFFF);
         assert_eq!(pack_lparam(-10, 5), (5 << 16) | ((-10i16 as u16) as isize));
         assert_eq!(pack_lparam(5, -10), (((-10i16 as u16) as isize) << 16) | 5);
+    }
+
+    #[test]
+    fn normalize_virtual_coord_maps_edges_across_resolutions() {
+        // 1366x768 laptop
+        assert_eq!(normalize_virtual_coord(0, 0, 0, 0, 1366, 768), (0, 0));
+        assert_eq!(
+            normalize_virtual_coord(1365, 767, 0, 0, 1366, 768),
+            (65535, 65535)
+        );
+        // 1920x1080 desktop
+        assert_eq!(
+            normalize_virtual_coord(1919, 1079, 0, 0, 1920, 1080),
+            (65535, 65535)
+        );
+        // 3840x2160 4K
+        assert_eq!(
+            normalize_virtual_coord(3839, 2159, 0, 0, 3840, 2160),
+            (65535, 65535)
+        );
+        // Dual monitor with left monitor at negative origin (-1920, 0)
+        assert_eq!(
+            normalize_virtual_coord(-1920, 0, -1920, 0, 3840, 1080),
+            (0, 0)
+        );
+        assert_eq!(
+            normalize_virtual_coord(1919, 1079, -1920, 0, 3840, 1080),
+            (65535, 65535)
+        );
     }
 }

@@ -222,11 +222,25 @@ where
         }
         let ui_summary = sections.join("\n\n");
 
-        let line = self
+        let mut line = self
             .planner
             .plan_next_line(goal, frame.as_ref(), &ui_summary)
             .await?;
         self.cached_elements = elements.clone();
+
+        let cmd = match parse_action_line(&line) {
+            Ok(cmd) => cmd,
+            Err(parse_err) => {
+                let retry_summary = format!(
+                    "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line.]"
+                );
+                line = self
+                    .planner
+                    .plan_next_line(goal, frame.as_ref(), &retry_summary)
+                    .await?;
+                parse_action_line(&line).map_err(|e| e.to_string())?
+            }
+        };
 
         let is_exact_repeat = self
             .step_history
@@ -251,7 +265,6 @@ where
             return Ok(false);
         }
 
-        let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
         let decision = self.gate.evaluate(self.mode, &cmd);
 
         let _ = self
@@ -616,5 +629,66 @@ mod tests {
             }
         }
         assert!(saw_stopped);
+    }
+
+    #[tokio::test]
+    async fn retries_once_on_invalid_dsl_and_self_corrects() {
+        use std::collections::VecDeque;
+
+        struct RecordingPlanner {
+            lines: Mutex<VecDeque<&'static str>>,
+            summaries: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl PlannerBackend for RecordingPlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                ui_summary: &str,
+            ) -> Result<String, String> {
+                self.summaries.lock().unwrap().push(ui_summary.to_string());
+                Ok(self
+                    .lines
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or("done")
+                    .to_string())
+            }
+        }
+
+        let (tx, _rx) = mpsc::channel(16);
+        let mut agent = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: MockScreen,
+            uia: MockUia,
+            planner: RecordingPlanner {
+                lines: Mutex::new(VecDeque::from(["click 320", "click 320 240"])),
+                summaries: Mutex::new(Vec::new()),
+            },
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+        };
+
+        assert!(agent.run_step("click target").await.unwrap());
+        assert_eq!(agent.step_history, vec!["1. [desktop] click 320 240"]);
+
+        let executed = agent.injector.executed.lock().unwrap();
+        assert_eq!(executed.len(), 1);
+        assert_eq!(executed[0], ActionCommand::Click { x: 320, y: 240 });
+
+        let summaries = agent.planner.summaries.lock().unwrap();
+        assert_eq!(summaries.len(), 2);
+        assert!(summaries[1].contains("Syntax error in previous output `click 320`"));
+        assert!(summaries[1].contains("Emit ONE valid command line."));
     }
 }

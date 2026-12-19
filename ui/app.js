@@ -104,6 +104,7 @@
     });
     if (page === "windows") refreshWindows();
     if (page === "command") refreshUia();
+    if (page === "settings") loadUserConfig();
   }
 
   function appendLog(kind, text) {
@@ -351,14 +352,15 @@
       e.target.textContent = next === "reduced" ? "Reduced" : "Full";
     });
 
-    // Dock & Ctrl+1..4 navigation
+    // Dock & Ctrl+1..5 navigation
     document.querySelectorAll(".dock-item").forEach((btn) => {
+      if (!btn.dataset.page) return;
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
     document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
     window.addEventListener("keydown", (e) => {
-      if (e.ctrlKey && e.key >= "1" && e.key <= "4") {
-        const map = { "1": "command", "2": "logs", "3": "byok", "4": "windows" };
+      if (e.ctrlKey && e.key >= "1" && e.key <= "5") {
+        const map = { "1": "command", "2": "logs", "3": "byok", "4": "windows", "5": "settings" };
         switchPage(map[e.key]);
       }
     });
@@ -372,13 +374,25 @@
       });
     });
 
-    // Voice toggle
-    document.getElementById("voiceToggleBtn").addEventListener("click", async (e) => {
-      state.voiceEnabled = !state.voiceEnabled;
-      const btn = e.currentTarget;
-      btn.classList.toggle("active", state.voiceEnabled);
-      document.getElementById("voiceLabel").textContent = state.voiceEnabled ? "Voice On" : "Voice Off";
-      if (invoke) await invoke("toggle_voice", { enabled: state.voiceEnabled });
+    function syncVoiceButton(enabled) {
+      state.voiceEnabled = Boolean(enabled);
+      const btn = document.getElementById("voiceToggleBtn");
+      const label = document.getElementById("voiceLabel");
+      if (btn) btn.classList.toggle("active", state.voiceEnabled);
+      if (label) label.textContent = state.voiceEnabled ? "Listening" : "Start";
+    }
+
+    // Start / Stop ZeroDrag voice listening
+    document.getElementById("voiceToggleBtn").addEventListener("click", async () => {
+      const next = !state.voiceEnabled;
+      syncVoiceButton(next);
+      if (invoke) {
+        await invoke("toggle_voice", { enabled: next });
+        if (!next) {
+          await invoke("abort_agent");
+        }
+      }
+      document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
     });
 
     // Goal submission & quick chips
@@ -470,6 +484,51 @@
       }
     });
 
+    // Titlebar logo dropdown menu (Version + Check for Updates + quick actions)
+    const brandMenuBtn = document.getElementById("brandMenuBtn");
+    const brandMenu = document.getElementById("brandMenu");
+    const menuSettingsBtn = document.getElementById("menuSettingsBtn");
+    const menuHudBtn = document.getElementById("menuHudBtn");
+    const menuVersionText = document.getElementById("menuVersionText");
+    const menuCheckUpdatesBtn = document.getElementById("menuCheckUpdatesBtn");
+
+    function closeBrandMenu() {
+      if (!brandMenu || !brandMenuBtn) return;
+      brandMenu.hidden = true;
+      brandMenuBtn.setAttribute("aria-expanded", "false");
+    }
+
+    brandMenuBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!brandMenu) return;
+      const open = brandMenu.hidden;
+      brandMenu.hidden = !open;
+      brandMenuBtn.setAttribute("aria-expanded", String(open));
+    });
+    menuSettingsBtn?.addEventListener("click", () => {
+      closeBrandMenu();
+      if (hudActive) setHudMode(false);
+      switchPage("settings");
+    });
+    menuHudBtn?.addEventListener("click", () => {
+      closeBrandMenu();
+      setHudMode(!hudActive);
+    });
+    menuCheckUpdatesBtn?.addEventListener("click", () => {
+      closeBrandMenu();
+      if (hudActive) setHudMode(false);
+      switchPage("settings");
+      runUpdateCheck(true);
+    });
+    document.addEventListener("click", (e) => {
+      if (brandMenu && !brandMenu.hidden && !brandMenu.contains(e.target) && !brandMenuBtn?.contains(e.target)) {
+        closeBrandMenu();
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeBrandMenu();
+    });
+
     // GitHub Releases update checker
     let latestReleaseUrl = "";
     const updateStatusText = document.getElementById("updateStatusText");
@@ -482,6 +541,9 @@
       try {
         const res = await invoke("check_for_update");
         updateStatusText.textContent = res.message || `v${res.current_version}`;
+        if (menuVersionText && res.current_version) {
+          menuVersionText.textContent = `Version ${res.current_version}`;
+        }
         latestReleaseUrl = res.release_url || "";
         if (openUpdateBtn) {
           openUpdateBtn.classList.toggle("hidden", !res.update_available);
@@ -504,11 +566,105 @@
       }
     });
 
+    // Dedicated Settings page with sidebar tabs + auto-save (preserves all unexposed UserConfig fields)
+    const settingsSaveBtn = document.getElementById("settingsSaveBtn");
+    const settingsStatus = document.getElementById("settingsStatus");
+    const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
+    const cfgLiveVoiceEnabled = document.getElementById("cfgLiveVoiceEnabled");
+    const cfgShowCursorMovement = document.getElementById("cfgShowCursorMovement");
+    const cfgAutoStartup = document.getElementById("cfgAutoStartup");
+    const cfgLiveModel = document.getElementById("cfgLiveModel");
+    const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
+    const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
+    let loadedUserConfig = null;
+
+    document.querySelectorAll(".settings-nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.settingsTab;
+        if (!tab) return;
+        document.querySelectorAll(".settings-nav-item").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        document.querySelectorAll(".settings-pane").forEach((pane) => {
+          pane.classList.toggle("active", pane.dataset.settingsPane === tab);
+        });
+      });
+    });
+
+    function setSettingsStatus(text, kind = "") {
+      if (!settingsStatus) return;
+      settingsStatus.textContent = text;
+      settingsStatus.className = kind ? `settings-nav-status feedback-msg ${kind}` : "settings-nav-status feedback-msg";
+    }
+
+    async function loadUserConfig() {
+      try {
+        if (!invoke) {
+          setSettingsStatus("Backend unavailable.", "error");
+          return;
+        }
+        const cfg = await invoke("get_user_config");
+        loadedUserConfig = cfg || {};
+        cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
+        cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
+        cfgShowCursorMovement.checked = loadedUserConfig.show_cursor_movement !== false;
+        cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
+        cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
+        cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
+        cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
+        setSettingsStatus("");
+      } catch (err) {
+        setSettingsStatus(`Error: ${err}`, "error");
+      }
+    }
+
+    async function saveUserConfigNow(label = "Saved") {
+      if (!invoke) return;
+      const base = loadedUserConfig ? { ...loadedUserConfig } : {};
+      const vad = Number.parseFloat(cfgVadRmsThreshold.value);
+      const steps = Number.parseInt(cfgMaxAgentSteps.value, 10);
+      const modelVal = cfgLiveModel.value.trim() || "gemini-live-duplex-1";
+      const merged = {
+        ...base,
+        fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
+        live_voice_enabled: Boolean(cfgLiveVoiceEnabled.checked),
+        show_cursor_movement: Boolean(cfgShowCursorMovement.checked),
+        auto_startup: Boolean(cfgAutoStartup.checked),
+        live_model: modelVal,
+        vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
+        max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
+      };
+      try {
+        await invoke("save_user_config", { config: merged });
+        loadedUserConfig = merged;
+        cfgLiveModel.value = modelVal;
+        setSettingsStatus(label, "ok");
+      } catch (err) {
+        setSettingsStatus(`Error: ${err}`, "error");
+      }
+    }
+
+    [
+      cfgFastPathEnabled,
+      cfgLiveVoiceEnabled,
+      cfgShowCursorMovement,
+      cfgAutoStartup,
+      cfgLiveModel,
+      cfgVadRmsThreshold,
+      cfgMaxAgentSteps,
+    ].forEach((el) => {
+      el?.addEventListener("change", () => saveUserConfigNow("Saved"));
+    });
+
+    settingsSaveBtn?.addEventListener("click", () => {
+      saveUserConfigNow("Saved · restart for runtime");
+    });
+
     // Tauri backend bootstrap & event stream
     if (invoke) {
       const boot = await invoke("get_bootstrap_state");
       state.mode = boot.mode;
-      state.voiceEnabled = boot.voice_enabled;
+      syncVoiceButton(boot.voice_enabled);
       state.activeProvider = boot.active_provider;
       state.activeModel = boot.active_model;
       state.providers = boot.providers || [];
@@ -516,12 +672,16 @@
       document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
       document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
       selectProviderCard(boot.active_provider);
+      loadUserConfig();
       refreshUia();
       runUpdateCheck(false);
       setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
     }
 
     if (listen) {
+      await listen("zerodrag://voice", (ev) => {
+        syncVoiceButton(Boolean(ev.payload));
+      });
       await listen("zerodrag://event", (ev) => {
         const p = ev.payload;
         if (!p) return;
