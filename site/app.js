@@ -486,13 +486,17 @@
             markStep(1);
             document.getElementById("spRes")?.classList.add("show");
             document.getElementById("spMore")?.classList.add("show");
-            moveCursor("69%", "56%", 560, () => {
+            moveCursor("71%", "47%", 560, () => {
               document.getElementById("spRes")?.classList.add("playing");
-              document.getElementById("spPlay")?.classList.add("active");
+              const spPlay = document.getElementById("spPlay");
+              if (spPlay) {
+                spPlay.classList.add("active");
+                spPlay.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+              }
               document.getElementById("spEq")?.classList.add("on");
               document.getElementById("spBar")?.classList.add("run");
               const fp = document.getElementById("spFootPlay");
-              if (fp) fp.innerHTML = "&#10074;&#10074;";
+              if (fp) fp.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
               const tc = document.getElementById("spTimeCur");
               if (tc) tc.textContent = "0:42";
               const sub = document.getElementById("spSub");
@@ -813,6 +817,9 @@
               markStep(1);
               moveCursor("34%", "82%", 450, () => {
                 document.getElementById("gmSendBtn")?.classList.add("paused");
+                if (listenLabel && !listenBtn?.classList.contains("listening")) {
+                  listenLabel.textContent = "Approval";
+                }
                 markStep(2);
               });
             });
@@ -887,6 +894,9 @@
     });
     if (islandEl && !listenBtn?.classList.contains("listening")) {
       islandEl.textContent = s.island;
+    }
+    if (listenLabel && !listenBtn?.classList.contains("listening")) {
+      listenLabel.textContent = "Working";
     }
 
     hdScene.style.animation = "none";

@@ -1060,8 +1060,8 @@ html[data-theme="light"] .w11-dev-tile.connected span { color: #0067c0; }
 /* 3-col Spotify mini-grid */
 .sp-3col {
   display: grid;
-  grid-template-columns: 92px 1fr 124px;
-  min-height: 212px;
+  grid-template-columns: 118px 1fr 128px;
+  min-height: 256px;
 }
 .sp-np {
   background: #0d0d0d;
@@ -5284,7 +5284,10 @@ kbd {
 
 /* Authentic Spotify Desktop refinements */
 .sp-side-sep { height: 1px; background: #1f1f1f; margin: 2px 0; }
-.sp-pl { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 5px; font-size: 9.5px; color: #b3b3b3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-pl { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 5px; font-size: 9.5px; color: #b3b3b3; min-width: 0; overflow: hidden; }
+.sp-pl > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hd-scene { min-height: 326px; display: flex; flex-direction: column; justify-content: center; }
+.hd-scene > .real-win { width: 100%; }
 .sp-pl-dot { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
 .sp-pl-dot.liked { background: linear-gradient(135deg, #4f46e5, #c4b5fd); }
 .sp-pl-dot.code { background: linear-gradient(135deg, #059669, #0f172a); }
