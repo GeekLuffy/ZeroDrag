@@ -93,6 +93,7 @@
       prompt: "Play Starboy on Spotify",
       status: "Drive · Acting",
       count: "142",
+      sideTitle: "UIA TREE",
       tree: [
         { id: "#1", label: "Window · Spotify" },
         { id: "#8", label: "Combo · Quick Search" },
@@ -101,62 +102,94 @@
         { id: "#42", label: "Slider · Volume" },
       ],
       rows: [
-        { cls: "exec", text: 'Executed: launch "Spotify"' },
+        { cls: "exec", text: 'Executed: launch "Spotify" (local)' },
         { cls: "exec", text: 'Executed: press "ctrl+k"' },
         { cls: "exec", text: 'Executed: type "Starboy{ENTER}"' },
         { cls: "done", text: "Done: Starboy is now playing." },
       ],
     },
     {
-      island: 'Fast-Path: "Open Gmail"',
-      prompt: "Open Gmail",
+      island: "PTT held (Right Ctrl): listening...",
+      prompt: "Hold Right Ctrl → Open Gmail",
       status: "Local · 18ms",
       count: "84",
+      sideTitle: "VOICE SESSION",
       tree: [
-        { id: "#1", label: "Window · Browser" },
-        { id: "#5", label: "Tab · Inbox", active: true },
-        { id: "#12", label: "Button · Compose" },
-        { id: "#21", label: "Edit · Search mail" },
+        { id: "PTT", label: "Hook · VK_RCONTROL", active: true },
+        { id: "WS", label: "GeminiLive · Persistent" },
+        { id: "MIC", label: "WASAPI · HFP Ready" },
+        { id: "VAD", label: "Bypassed while held" },
       ],
       rows: [
-        { cls: "exec", text: 'Executed: open_url "https://mail.google.com" (local)' },
+        { cls: "exec", text: "PTT: Right Ctrl held (works while paused)" },
+        { cls: "exec", text: 'Executed: open_url "https://mail.google.com"' },
         { cls: "done", text: "Done: Opened Gmail with 0 API calls." },
       ],
     },
     {
-      island: 'Fast-Path: "Open Settings"',
-      prompt: "Open Settings",
-      status: "Local · 12ms",
-      count: "96",
+      island: "Settings: auto_startup saved",
+      prompt: "Open Settings (Ctrl+5)",
+      status: "Saved · JSON",
+      count: "4",
+      sideTitle: "SETTINGS",
       tree: [
-        { id: "#1", label: "Window · Settings", active: true },
-        { id: "#4", label: "List · System" },
-        { id: "#9", label: "List · Bluetooth" },
-        { id: "#14", label: "Edit · Find a setting" },
+        { id: "1", label: "General · Auto-startup", active: true },
+        { id: "2", label: "Appearance · Vesper" },
+        { id: "3", label: "Voice · Right Ctrl PTT" },
+        { id: "4", label: "Shortcuts · Esc×2" },
       ],
       rows: [
-        { cls: "exec", text: 'Executed: launch "Settings" (local)' },
-        { cls: "done", text: "Done: Settings focused (safe app, no prompt)." },
+        { cls: "exec", text: "auto_startup = true (HKCU\\...\\Run)" },
+        { cls: "exec", text: "show_cursor_movement = true (64 ms)" },
+        { cls: "done", text: "Saved: %APPDATA%\\ZeroDrag\\config.json" },
       ],
     },
     {
-      island: 'Fast-Path: "Open Calculator"',
-      prompt: "Open Calculator and compute 25 * 4",
-      status: "Drive · Done",
-      count: "48",
+      island: 'SafetyGate: paused cmd.exe',
+      prompt: "Open cmd.exe and run cleanup",
+      status: "Gate · Tier3",
+      count: "4",
+      sideTitle: "SAFETY GATE",
       tree: [
-        { id: "#1", label: "Window · Calculator" },
-        { id: "#6", label: "Text · Display is 100", active: true },
-        { id: "#11", label: "Button · Equals" },
-        { id: "#19", label: "Button · Clear" },
+        { id: "T1", label: "Low · Apps & URLs" },
+        { id: "T2", label: "Medium · System UI" },
+        { id: "T3", label: "High · Shells blocked", active: true },
+        { id: "KS", label: "Double-Esc · Armed" },
       ],
       rows: [
-        { cls: "exec", text: 'Executed: launch "Calculator" (local)' },
-        { cls: "exec", text: 'Executed: type "25*4="' },
-        { cls: "done", text: "Done: Result is 100." },
+        { cls: "blocked", text: 'Awaiting approval (Tier3Critical): launch "cmd.exe"' },
+        { cls: "exec", text: "Password fields redacted before capture" },
+        { cls: "done", text: "Protected: shells require explicit user OK." },
       ],
     },
   ];
+
+  // Interactive titlebar Start / Listening toggle
+  const listenBtn = document.getElementById("mockListenBtn");
+  const listenLabel = document.getElementById("mockListenLabel");
+  listenBtn?.addEventListener("click", () => {
+    const active = listenBtn.classList.toggle("listening");
+    listenBtn.setAttribute("aria-pressed", String(active));
+    if (listenLabel) listenLabel.textContent = active ? "Listening" : "Start";
+    if (islandEl) {
+      islandEl.textContent = active
+        ? "Listening: waiting for speech..."
+        : "Paused: hold Right Ctrl or click Start";
+    }
+  });
+
+  // Floating pill dock buttons inside hero preview
+  const dockMap = { activity: 0, settings: 2, safety: 3 };
+  document.querySelectorAll(".dock-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".dock-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      const target = dockMap[btn.dataset.dock];
+      if (typeof target === "number") {
+        renderScenario(target);
+        startCycle();
+      }
+    });
+  });
 
   // Subtle 3D tilt parallax on hero app mockup
   const heroWin = document.getElementById("heroAppWindow");
@@ -174,6 +207,7 @@
 
   const streamEl = document.getElementById("mockStream");
   const treeEl = document.getElementById("mockTree");
+  const sideTitleEl = document.getElementById("mockSideTitle");
   const countEl = document.getElementById("mockElCount");
   const promptEl = document.getElementById("mockPrompt");
   const statusEl = document.getElementById("mockStatus");
@@ -216,6 +250,7 @@
     if (statusEl) statusEl.textContent = s.status;
     if (islandEl) islandEl.textContent = s.island;
     if (countEl) countEl.textContent = s.count;
+    if (sideTitleEl && s.sideTitle) sideTitleEl.textContent = s.sideTitle;
 
     if (islandWrap) {
       islandWrap.classList.remove("bump");

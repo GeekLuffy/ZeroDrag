@@ -14,7 +14,7 @@
   <meta name="twitter:title" content="ZeroDrag — Open-source Windows voice and screen agent" />
   <meta name="twitter:description" content="Pure-Rust Windows 11 voice and screen automation. Zero Python, zero Docker, MIT licensed." />
   <meta name="twitter:image" content="https://zerodrag.pro/assets/og-image.png" />
-  <meta name="theme-color" content="#101012" />
+  <meta name="theme-color" content="#101010" />
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -72,24 +72,24 @@
       <img class="hero-backdrop" src="./assets/hero-grid.svg" alt="" aria-hidden="true" />
       <div class="container hero-grid">
         <div class="hero-copy reveal">
-          <a class="release-pill" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.0.2" target="_blank" rel="noreferrer">
+          <a class="release-pill" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">
             <span class="dot"></span>
-            <span>Open Source · MIT · v1.0.2</span>
+            <span>Open Source · MIT · v1.1.0</span>
           </a>
 
           <h1>Talk. It drives<br /><span class="accent-text">Windows.</span></h1>
           <p class="lead">
-            A single pure-Rust executable for voice-and-screen desktop automation on Windows&nbsp;11.
-            Sub-50&nbsp;ms local fast-path, bring-your-own-key multi-model planning, and zero Python, WSL, or Docker bloat.
+            Pure-Rust Windows&nbsp;11 voice-and-screen desktop agent.
+            Sub-50&nbsp;ms local fast-path, Right&nbsp;Ctrl push-to-talk, persistent live voice, and DPAPI-encrypted BYOK. Zero Python or Docker.
           </p>
 
           <div class="hero-ctas">
-            <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/zerodrag.exe">
+            <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
               </svg>
               Download zerodrag.exe
-              <span class="btn-meta">v1.0.2</span>
+              <span class="btn-meta">v1.1.0</span>
             </a>
             <a class="btn btn-ghost" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -121,20 +121,24 @@
                 <span>ZeroDrag</span>
               </div>
               <div class="app-pills">
-                <span class="app-status" id="mockStatus">Drive · Acting</span>
+                <span class="app-status" id="mockStatus">Ready</span>
                 <div class="mock-seg" role="group" aria-label="Preview mode">
                   <button type="button" class="mock-seg-btn" data-mode="Guide">Guide</button>
                   <button type="button" class="mock-seg-btn" data-mode="Dry-Run">Dry-Run</button>
                   <button type="button" class="mock-seg-btn active" data-mode="Drive">Drive</button>
                 </div>
+                <button type="button" class="mock-listen-btn" id="mockListenBtn" aria-pressed="false" title="Toggle voice listening">
+                  <span class="listen-dot"></span>
+                  <span id="mockListenLabel">Start</span>
+                </button>
               </div>
-              <div class="app-win-dots" aria-hidden="true">
-                <span></span><span></span><span></span>
+              <div class="app-win-controls" aria-hidden="true">
+                <span>&minus;</span><span>&#9633;</span><span>&times;</span>
               </div>
             </div>
 
             <div class="app-body">
-              <div class="app-main">
+              <div class="app-main" id="mockPaneActivity">
                 <div class="mock-input">
                   <span class="prompt-wrap"><span id="mockPrompt">Play Starboy on Spotify</span><span class="caret" aria-hidden="true"></span></span>
                   <span class="mock-run">Run</span>
@@ -142,9 +146,9 @@
 
                 <div class="mock-chips" role="tablist" aria-label="Try demo scenarios">
                   <button type="button" class="chip-btn active" data-scenario="0">Spotify</button>
-                  <button type="button" class="chip-btn" data-scenario="1">Gmail</button>
+                  <button type="button" class="chip-btn" data-scenario="1">Right Ctrl PTT</button>
                   <button type="button" class="chip-btn" data-scenario="2">Settings</button>
-                  <button type="button" class="chip-btn" data-scenario="3">Calculator</button>
+                  <button type="button" class="chip-btn" data-scenario="3">Safety Gate</button>
                 </div>
 
                 <div class="mock-stream" id="mockStream"></div>
@@ -152,10 +156,24 @@
 
               <div class="app-side">
                 <div class="side-head">
-                  <span>UIA TREE</span>
+                  <span id="mockSideTitle">UIA TREE</span>
                   <span class="mono-dim" id="mockElCount">142</span>
                 </div>
                 <div id="mockTree" class="side-list"></div>
+              </div>
+            </div>
+
+            <div class="mock-dock-wrap">
+              <div class="mock-dock" role="tablist" aria-label="Preview view">
+                <button type="button" class="dock-btn active" data-dock="activity" title="Activity">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                </button>
+                <button type="button" class="dock-btn" data-dock="settings" title="Settings">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+                <button type="button" class="dock-btn" data-dock="safety" title="Safety">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </button>
               </div>
             </div>
 
@@ -191,7 +209,7 @@
             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
             <circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/>
           </svg>
-          <div class="metric-val" id="metricVersion">1.0.2</div>
+          <div class="metric-val" id="metricVersion">1.1.0</div>
           <div class="metric-label" id="metricDate">latest version</div>
         </a>
 
@@ -232,10 +250,10 @@
           </article>
 
           <article class="card spotlight reveal delay-1">
-            <div class="card-tag">Bluetooth Voice</div>
-            <h3>WASAPI + HFP-ready capture.</h3>
+            <div class="card-tag">Voice &amp; PTT</div>
+            <h3>Right Ctrl push-to-talk + HFP-ready audio.</h3>
             <p>
-              Silent communications sidecar wakes Bluetooth headset mics on launch, with 1&nbsp;s hot-swap, bounded auto-gain, and energy gating before transcription.
+              Starts paused so background noise never triggers commands. Hold <code>Right Ctrl</code> to talk anytime, backed by a persistent <code>GeminiLiveSession</code> WebSocket and silent Bluetooth HFP sidecar.
             </p>
             <img class="wave-art" src="./assets/voice-wave.svg" alt="Animated voice waveform" />
           </article>
@@ -284,10 +302,10 @@
           </article>
 
           <article class="card spotlight reveal delay-2">
-            <div class="card-tag">Customizable</div>
-            <h3>Zero-recompile config.</h3>
+            <div class="card-tag">Settings &amp; Config</div>
+            <h3>Dedicated Settings page. Instant save.</h3>
             <p>
-              Tune VAD sensitivity, cooldowns, step delays, and custom voice aliases in pure JSON via <code>%APPDATA%\ZeroDrag\config.json</code>.
+              Grouped sidebar for General, Appearance, Voice, and Shortcuts (<code>Ctrl+5</code>). Auto-startup, smooth cursor movement, VAD tuning, and live model persist instantly to <code>config.json</code>.
             </p>
           </article>
         </div>
@@ -345,9 +363,10 @@
 
       <div class="container shortcuts-bar reveal">
         <span class="shortcuts-title">Global Shortcuts</span>
+        <div class="shortcut-item"><kbd>Right Ctrl</kbd><span>Hold push-to-talk</span></div>
         <div class="shortcut-item"><kbd>Esc</kbd><kbd>Esc</kbd><span>Instant kill switch</span></div>
         <div class="shortcut-item"><kbd>Ctrl</kbd><kbd>H</kbd><span>Toggle compact HUD</span></div>
-        <div class="shortcut-item"><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>4</kbd><span>Switch workspace tab</span></div>
+        <div class="shortcut-item"><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>5</kbd><span>Switch workspace tab</span></div>
       </div>
     </section>
 
@@ -510,14 +529,14 @@
 
         <div class="roadmap-strip reveal">
           <div class="roadmap-head">
-            <span class="roadmap-badge">IN DEVELOPMENT · v1.1.0</span>
-            <a class="inline-link roadmap-link" href="https://github.com/GeekLuffy/ZeroDrag/pull/1" target="_blank" rel="noreferrer">View PR #1 →</a>
+            <span class="roadmap-badge">SHIPPED · v1.1.0</span>
+            <a class="inline-link roadmap-link" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">Release notes →</a>
           </div>
           <div class="roadmap-items">
-            <div class="roadmap-item"><span class="rm-dot rm-peach"></span>Start / Stop toggle (starts paused by default)</div>
-            <div class="roadmap-item"><span class="rm-dot rm-mint"></span>Anti-hallucination STT &amp; Spotify artist check</div>
-            <div class="roadmap-item"><span class="rm-dot rm-sky"></span>Opt-in live voice WebSocket (<code>GeminiLiveSession</code>)</div>
-            <div class="roadmap-item"><span class="rm-dot rm-lav"></span>Redesigned floating pill icon dock</div>
+            <div class="roadmap-item"><span class="rm-dot rm-peach"></span>Right Ctrl push-to-talk &amp; Start/Listening toggle (starts paused)</div>
+            <div class="roadmap-item"><span class="rm-dot rm-blue"></span>Persistent <code>GeminiLiveSession</code> &amp; anti-hallucination STT</div>
+            <div class="roadmap-item"><span class="rm-dot rm-peach"></span>Dedicated Settings page with auto-save &amp; Windows auto-startup</div>
+            <div class="roadmap-item"><span class="rm-dot rm-blue"></span>Exact multi-res coords, smooth cursor &amp; floating pill dock</div>
           </div>
         </div>
 
@@ -608,14 +627,14 @@
             </div>
             <h3>Windows</h3>
             <p class="dl-req">Windows 11, 64-bit · Portable</p>
-            <a class="dl-btn dl-btn-active" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/zerodrag.exe">
+            <a class="dl-btn dl-btn-active" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
               </svg>
               Download .exe
             </a>
             <div class="dl-sublinks">
-              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
+              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
               <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag#quick-start" target="_blank" rel="noreferrer">Build from source (Rust)</a>
             </div>
           </article>
@@ -641,12 +660,12 @@
             <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/README.md#quick-start" target="_blank" rel="noreferrer">Install guide</a>
           </p>
           <p class="dl-foot-links">
-            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.0.2" target="_blank" rel="noreferrer">Release notes (v1.0.2)</a>
+            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">Release notes (v1.1.0)</a>
             <span>·</span>
-            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.0.2/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
+            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
           </p>
           <div class="verify-inline dl-verify">
-            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # 6DE4EB10...204C00</code>
+            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # BAC42B74...09D2A9</code>
             <button class="copy-btn" type="button" data-copy-target="shaBox">Copy</button>
           </div>
         </div>

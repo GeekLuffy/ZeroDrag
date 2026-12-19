@@ -1,20 +1,20 @@
 :root {
-  --bg: #101012;
-  --bg-alt: #141418;
-  --surface: #19191e;
-  --surface-2: #222228;
-  --border: rgba(255, 255, 255, 0.095);
-  --border-strong: rgba(255, 255, 255, 0.165);
-  --text: #f0f0f3;
-  --text-muted: #b6b6c0;
-  --text-dim: #90909c;
-  --peach: #ecc09b;
+  --bg: #101010;
+  --bg-alt: #141414;
+  --surface: #181818;
+  --surface-2: #212121;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.15);
+  --text: #ededed;
+  --text-muted: #a6a6a6;
+  --text-dim: #7c7c7c;
+  --peach: #e8b892;
   --peach-ink: #141210;
-  --mint: #96dec9;
-  --sky: #8bb9fe;
-  --lavender: #c4b5fd;
-  --radius: 18px;
-  --radius-sm: 12px;
+  --mint: #6ba8dc;
+  --sky: #6ba8dc;
+  --lavender: #6ba8dc;
+  --radius: 16px;
+  --radius-sm: 10px;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
@@ -344,12 +344,11 @@ h1 {
 }
 
 .accent-text {
-  background: linear-gradient(100deg, var(--peach), var(--mint), var(--sky), var(--peach));
-  background-size: 260% 100%;
+  color: var(--peach);
+  background: linear-gradient(95deg, var(--peach) 0%, #f4d3b8 52%, var(--sky) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: gradShift 8s ease-in-out infinite;
 }
 
 @keyframes gradShift {
@@ -569,16 +568,91 @@ h1 {
   font-weight: 600;
 }
 
-.app-win-dots {
+.app-win-controls {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-dim);
+  user-select: none;
 }
 
-.app-win-dots span {
-  width: 9px;
-  height: 9px;
+.mock-listen-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.mock-listen-btn .listen-dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--border-strong);
+  background: var(--text-dim);
+}
+
+.mock-listen-btn.listening {
+  border-color: color-mix(in srgb, var(--sky) 45%, transparent);
+  background: color-mix(in srgb, var(--sky) 14%, transparent);
+  color: var(--sky);
+}
+
+.mock-listen-btn.listening .listen-dot {
+  background: var(--sky);
+  animation: radar 1.8s ease-out infinite;
+}
+
+.mock-dock-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 12px;
+}
+
+.mock-dock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.28);
+}
+
+.dock-btn {
+  width: 30px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.dock-btn:hover {
+  color: var(--text);
+}
+
+.dock-btn.active {
+  background: color-mix(in srgb, var(--peach) 16%, transparent);
+  color: var(--peach);
+}
+
+.stream-row.blocked {
+  color: #f29a9a;
+  border-color: rgba(242, 154, 154, 0.34);
+  background: rgba(242, 154, 154, 0.06);
 }
 
 .app-body {
@@ -843,22 +917,22 @@ h2 {
 }
 
 .metrics-grid .metric-card:nth-child(1) .metric-icon { color: var(--peach); }
-.metrics-grid .metric-card:nth-child(2) .metric-icon { color: var(--mint); }
-.metrics-grid .metric-card:nth-child(3) .metric-icon { color: var(--sky); }
-.metrics-grid .metric-card:nth-child(4) .metric-icon { color: var(--lavender); }
+.metrics-grid .metric-card:nth-child(2) .metric-icon { color: var(--sky); }
+.metrics-grid .metric-card:nth-child(3) .metric-icon { color: var(--peach); }
+.metrics-grid .metric-card:nth-child(4) .metric-icon { color: var(--sky); }
 
-.metrics-grid .metric-card:nth-child(1):hover { border-color: color-mix(in srgb, var(--peach) 45%, transparent); }
-.metrics-grid .metric-card:nth-child(2):hover { border-color: color-mix(in srgb, var(--mint) 45%, transparent); }
-.metrics-grid .metric-card:nth-child(3):hover { border-color: color-mix(in srgb, var(--sky) 45%, transparent); }
-.metrics-grid .metric-card:nth-child(4):hover { border-color: color-mix(in srgb, var(--lavender) 45%, transparent); }
+.metrics-grid .metric-card:nth-child(1):hover,
+.metrics-grid .metric-card:nth-child(3):hover { border-color: color-mix(in srgb, var(--peach) 42%, transparent); }
+.metrics-grid .metric-card:nth-child(2):hover,
+.metrics-grid .metric-card:nth-child(4):hover { border-color: color-mix(in srgb, var(--sky) 42%, transparent); }
 
-.bento .card:nth-child(1) .card-tag { color: var(--peach); }
-.bento .card:nth-child(2) .card-tag { color: var(--mint); }
-.bento .card:nth-child(3) .card-tag { color: var(--sky); }
-.bento .card:nth-child(4) .card-tag { color: var(--lavender); }
-.bento .card:nth-child(5) .card-tag { color: var(--mint); }
-.bento .card:nth-child(6) .card-tag { color: var(--sky); }
+.bento .card:nth-child(1) .card-tag,
+.bento .card:nth-child(4) .card-tag,
 .bento .card:nth-child(7) .card-tag { color: var(--peach); }
+.bento .card:nth-child(2) .card-tag,
+.bento .card:nth-child(3) .card-tag,
+.bento .card:nth-child(5) .card-tag,
+.bento .card:nth-child(6) .card-tag { color: var(--sky); }
 
 .bento .card:nth-child(2) { --spot: var(--mint); }
 .bento .card:nth-child(3) { --spot: var(--sky); }
@@ -1109,9 +1183,7 @@ h2 {
 }
 
 .rm-peach { background: var(--peach); }
-.rm-mint { background: var(--mint); }
-.rm-sky { background: var(--sky); }
-.rm-lav { background: var(--lavender); }
+.rm-blue { background: var(--sky); }
 
 @media (max-width: 640px) {
   .roadmap-items {
