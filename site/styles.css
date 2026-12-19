@@ -21,20 +21,20 @@
 }
 
 html[data-theme="light"] {
-  --bg: #f6f6f8;
-  --bg-alt: #ededf1;
+  --bg: #faf9f7;
+  --bg-alt: #f3f1ed;
   --surface: #ffffff;
-  --surface-2: #f1f1f5;
-  --border: rgba(15, 15, 20, 0.09);
-  --border-strong: rgba(15, 15, 20, 0.15);
+  --surface-2: #efede8;
+  --border: rgba(20, 20, 24, 0.085);
+  --border-strong: rgba(20, 20, 24, 0.14);
   --text: #141418;
-  --text-muted: #46464f;
-  --text-dim: #666670;
-  --peach: #b56c35;
+  --text-muted: #4b4b54;
+  --text-dim: #6e6e78;
+  --peach: #c47135;
   --peach-ink: #ffffff;
-  --mint: #16735b;
+  --mint: #2563eb;
   --sky: #2563eb;
-  --lavender: #6d28d9;
+  --lavender: #2563eb;
 }
 
 * {
@@ -280,7 +280,65 @@ html[data-theme="light"] .icon-moon { display: none; }
 }
 
 html[data-theme="light"] .hero {
-  background: var(--bg);
+  background:
+    linear-gradient(to bottom, transparent 60%, var(--bg) 100%),
+    url("./assets/bg-silk-light.jpg") right bottom / cover no-repeat;
+}
+
+html[data-theme="light"] .accent-text {
+  background: linear-gradient(95deg, #c47135 0%, #d48850 48%, #2563eb 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+html[data-theme="light"] .app-window,
+html[data-theme="light"] .island-preview {
+  box-shadow: 0 22px 54px rgba(20, 20, 24, 0.09);
+}
+
+html[data-theme="light"] .card,
+html[data-theme="light"] .metric-card,
+html[data-theme="light"] .compare-wrap,
+html[data-theme="light"] .dl-card,
+html[data-theme="light"] .shortcuts-bar,
+html[data-theme="light"] .faq-item[open] {
+  box-shadow: 0 8px 24px rgba(20, 20, 24, 0.055);
+}
+
+html[data-theme="light"] .dl-card-primary {
+  box-shadow: 0 14px 38px rgba(196, 113, 53, 0.12);
+}
+
+html[data-theme="light"] .cta-band {
+  background:
+    linear-gradient(120deg, rgba(250, 249, 247, 0.86), rgba(250, 249, 247, 0.62)),
+    url("./assets/bg-silk-light.jpg") right bottom / cover no-repeat;
+  border: 1px solid rgba(20, 20, 24, 0.1);
+  color: var(--text);
+  box-shadow: 0 12px 32px rgba(20, 20, 24, 0.06);
+}
+
+html[data-theme="light"] .cta-band h3 {
+  color: var(--text);
+}
+
+html[data-theme="light"] .cta-band p {
+  color: var(--text-muted);
+}
+
+html[data-theme="light"] .btn-primary {
+  box-shadow: 0 8px 20px rgba(196, 113, 53, 0.22);
+}
+
+html[data-theme="light"] kbd {
+  box-shadow: 0 1px 0 rgba(20, 20, 24, 0.12);
+}
+
+html[data-theme="light"] .stream-row.blocked {
+  color: #b42318;
+  border-color: rgba(180, 35, 24, 0.28);
+  background: rgba(180, 35, 24, 0.06);
 }
 
 .hero-backdrop {
@@ -1615,10 +1673,9 @@ html[data-theme="light"] .model-logo {
 }
 
 html[data-theme="light"] .ui-tray {
-  background: linear-gradient(135deg,
-    color-mix(in srgb, #6ba8dc 22%, var(--surface)) 0%,
-    color-mix(in srgb, var(--surface) 92%, transparent) 48%,
-    color-mix(in srgb, #e8b892 24%, var(--surface)) 100%);
+  background:
+    linear-gradient(135deg, rgba(250, 249, 247, 0.45), rgba(250, 249, 247, 0.18)),
+    url("./assets/bg-silk-light.jpg") center / cover no-repeat;
   border: 1px solid var(--border);
 }
 
