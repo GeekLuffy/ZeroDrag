@@ -37,7 +37,7 @@
           }
         });
       },
-      { threshold: 0.12 }
+      { threshold: 0.02, rootMargin: "0px 0px -16px 0px" }
     );
     reveals.forEach((el) => io.observe(el));
   } else {
@@ -478,7 +478,7 @@
       s.tree.forEach((t, i) => {
         const div = document.createElement("div");
         div.className = `side-item${t.active ? " active" : ""}`;
-        div.style.animationDelay = `${i * 60}ms`;
+        div.style.animationDelay = `${i * 30}ms`;
         div.innerHTML = `<span class="el-id">${t.id}</span> ${t.label}`;
         treeEl.appendChild(div);
       });
