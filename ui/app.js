@@ -572,11 +572,22 @@
 
     checkUpdateBtn?.addEventListener("click", () => runUpdateCheck(true));
     openUpdateBtn?.addEventListener("click", async () => {
-      if (!invoke || !latestReleaseUrl) return;
+      if (!invoke) return;
+      openUpdateBtn.disabled = true;
+      updateStatusText.textContent = "Downloading & verifying SHA-256...";
       try {
-        await invoke("open_release_url", { url: latestReleaseUrl });
+        const msg = await invoke("install_update");
+        updateStatusText.textContent = msg;
+        appendLog("info", msg);
+        openUpdateBtn.classList.add("hidden");
       } catch (e) {
-        appendLog("error", `Failed to open release URL: ${e}`);
+        updateStatusText.textContent = `Auto-update failed — opening release page`;
+        appendLog("error", `Auto-update failed: ${e}`);
+        if (latestReleaseUrl) {
+          try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
+        }
+      } finally {
+        openUpdateBtn.disabled = false;
       }
     });
 
