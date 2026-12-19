@@ -26,7 +26,7 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.1.0</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.2.0</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
@@ -42,7 +42,7 @@
       </div>
 
       <div class="titlebar-controls">
-        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light">◐</button>
+        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light" aria-label="Toggle dark or light theme">◐</button>
         <button id="winMinBtn" class="win-ctrl-btn" title="Minimize" aria-label="Minimize">─</button>
         <button id="winMaxBtn" class="win-ctrl-btn" title="Maximize" aria-label="Maximize">□</button>
         <button id="winCloseBtn" class="win-ctrl-btn win-close" title="Close" aria-label="Close">✕</button>
@@ -72,7 +72,7 @@
               <div class="command-hero-left">
                 <span id="statusPill" class="pill pill-status">
                   <span class="status-dot"></span>
-                  <span id="statusText">Ready</span>
+                  <span id="statusText" aria-live="polite">Ready</span>
                 </span>
               </div>
               <div class="command-hero-right">
@@ -97,6 +97,7 @@
                   id="goalInput"
                   type="text"
                   placeholder="Ask ZeroDrag to do anything on Windows (e.g. open YouTube, focus Terminal)..."
+                  aria-label="Command input"
                   autocomplete="off"
                 />
                 <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run</button>
@@ -360,7 +361,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.1.0</div>
+                    <div id="updateStatusText" class="setting-desc">v1.2.0</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>

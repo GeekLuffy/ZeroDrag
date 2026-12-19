@@ -254,8 +254,52 @@ async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(),
         return Ok(());
     };
     let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
-    let injector = WinInputInjector::new(Arc::clone(&state.safety_state));
-    injector.execute(&cmd).await
+    let user_cfg = config::load_user_config();
+    let mode = state
+        .active_mode
+        .lock()
+        .map(|g| runtime::parse_agent_mode(&g))
+        .unwrap_or(zerodrag_core::AgentMode::Drive);
+    let background = mode == zerodrag_core::AgentMode::Background
+        || (mode == zerodrag_core::AgentMode::Drive && user_cfg.background_mode);
+    let injector = WinInputInjector::new(Arc::clone(&state.safety_state))
+        .with_smooth_cursor(user_cfg.show_cursor_movement)
+        .with_background_mode(background);
+
+    match cmd {
+        zerodrag_core::ActionCommand::ClickElement { id } => {
+            let uia = zerodrag_win::uia::WinUiaProvider::new()
+                .map_err(|e| format!("UIA init failed: {e}"))?;
+            let elements = uia.snapshot_foreground().await?;
+            let el = id
+                .checked_sub(1)
+                .and_then(|idx| elements.get(idx))
+                .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
+            let cx = el.bounds[0] + el.bounds[2] / 2;
+            let cy = el.bounds[1] + el.bounds[3] / 2;
+            injector
+                .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
+                .await
+        }
+        zerodrag_core::ActionCommand::TypeElement { id, text } => {
+            let uia = zerodrag_win::uia::WinUiaProvider::new()
+                .map_err(|e| format!("UIA init failed: {e}"))?;
+            let elements = uia.snapshot_foreground().await?;
+            let el = id
+                .checked_sub(1)
+                .and_then(|idx| elements.get(idx))
+                .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
+            let cx = el.bounds[0] + el.bounds[2] / 2;
+            let cy = el.bounds[1] + el.bounds[3] / 2;
+            injector
+                .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
+                .await?;
+            injector
+                .execute(&zerodrag_core::ActionCommand::Type { text })
+                .await
+        }
+        other => injector.execute(&other).await,
+    }
 }
 
 #[tauri::command]

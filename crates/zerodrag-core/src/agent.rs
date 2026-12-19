@@ -154,6 +154,12 @@ where
             let (fresh_res, windows_res) =
                 tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
             let fresh = fresh_res.unwrap_or_default();
+            let pw_rects: Vec<[i32; 4]> = fresh
+                .iter()
+                .filter(|el| el.is_password)
+                .map(|el| el.bounds)
+                .collect();
+            self.screen.set_password_rects(pw_rects);
             self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
             (fresh, windows_res.unwrap_or_default())
         } else if !self.cached_elements.is_empty() {

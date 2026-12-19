@@ -6307,7 +6307,7 @@ dependencies = [
 
 [[package]]
 name = "zerodrag-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6328,7 +6328,7 @@ dependencies = [
 
 [[package]]
 name = "zerodrag-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -6339,7 +6339,7 @@ dependencies = [
 
 [[package]]
 name = "zerodrag-llm"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6356,14 +6356,14 @@ dependencies = [
 
 [[package]]
 name = "zerodrag-test-fixture"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "zerodrag-ui"
-version = "0.1.0"
+version = "1.2.0"
 dependencies = [
  "gpui",
  "thiserror 2.0.21",
@@ -6373,7 +6373,7 @@ dependencies = [
 
 [[package]]
 name = "zerodrag-win"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-trait",
  "bytes",

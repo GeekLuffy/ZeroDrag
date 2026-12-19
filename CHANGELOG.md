@@ -2,6 +2,15 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.2.0] - 2026-12-19
+
+### Added
+- **Audio & Voice Hardening**: Fixed 20 ms `FrameSlicer`, raised `AutoGain` floor (`0.002 -> 0.004`), steady-noise escape with silence-dip reset, 300 ms `BargeIn` pre-roll buffer, asymmetric `EarlyPauseDetector` (`250 ms` quiet pause, frozen post-speech noise floor EMA), transcript-gated `BargeIn`, `550 ms` hands-free endpointing, `-55 dBFS` silence trimming, and removed the blind `pcm_rx` buffer drain.
+- **STT & Live WS Reliability**: `NO_SPEECH` sentinel, non-speech tag stripping, 2-word filler filtering, proper-name spelling guidance, `inputTranscription.finished` defaulting to `false`, `thought: true` filtering in Live `modelTurn`, malformed `toolCall` guards, SSE trailing-line error forwarding, and WS close-code logging.
+- **Agent Loop Verification & Fast-Paths**: Frame-hash change tracking (`last_frame_hash`), cross-turn `<feedback>`, recoverable error retries, frame-gated repeat detection, one-shot `done` sanity guard, exact `@cx,cy` UIA click centers, Gmail sender/org search deep-link, idempotent `MediaAction::Stop` (`VK_MEDIA_STOP`), bare-domain URL allowlist + numeric `localhost:<port>` validation, `validate_open_url()`, deictic-only `[Previous action]` gating with 15 s TTL, secret-free routine replay (`routines.rs`), per-app notes, and local follow-up commands.
+- **Privacy, Controls & Auto-Update**: Private Capture foreground-window masking, Background mode click routing via `PostMessageW`, visible smooth cursor glide (`18x12 ms`, live config reload), volume/media keys, `ms-settings:` allowlist, and SHA-256 verified in-place self-updates with atomic rollback.
+- **Desktop UI Redesign**: Simplified titlebar (`Guide | Dry-Run | Drive`), prominent Command Control Bar (`Start` voice button + `Stop Task`), dismissible 3-step onboarding strip, hover tooltips, Surface Transparency slider (`70%-100%`), UI Scale (`90%`/`100%`/`110%`), 5 Accent Color swatches, polished single-source Light theme, refined Compact HUD alignment, log `Copy` button, and updated model presets.
+
 ## [1.1.0] - 2026-12-19
 
 ### Added

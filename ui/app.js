@@ -387,7 +387,10 @@
       btn.addEventListener("click", async () => {
         state.mode = btn.dataset.mode;
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-        if (invoke) await invoke("set_mode", { mode: state.mode });
+        if (invoke) {
+          try { await invoke("set_mode", { mode: state.mode }); }
+          catch (e) { appendLog("error", `Mode change failed: ${e}`); }
+        }
       });
     });
 
@@ -404,9 +407,13 @@
       const next = !state.voiceEnabled;
       syncVoiceButton(next);
       if (invoke) {
-        await invoke("toggle_voice", { enabled: next });
-        if (!next) {
-          await invoke("abort_agent");
+        try {
+          await invoke("toggle_voice", { enabled: next });
+          if (!next) await invoke("abort_agent");
+        } catch (e) {
+          appendLog("error", `Voice toggle failed: ${e}`);
+          syncVoiceButton(!next);
+          return;
         }
       }
       document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
@@ -453,11 +460,17 @@
     document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       document.getElementById("approvalCard").classList.add("hidden");
-      if (invoke) await invoke("approve_pending_action");
+      if (invoke) {
+        try { await invoke("approve_pending_action"); }
+        catch (e) { appendLog("error", `Approve failed: ${e}`); }
+      }
     });
     document.getElementById("rejectActionBtn").addEventListener("click", async () => {
       document.getElementById("approvalCard").classList.add("hidden");
-      if (invoke) await invoke("reject_pending_action");
+      if (invoke) {
+        try { await invoke("reject_pending_action"); }
+        catch (e) { appendLog("error", `Reject failed: ${e}`); }
+      }
     });
 
     // Logs filters
@@ -759,20 +772,26 @@
 
     // Tauri backend bootstrap & event stream
     if (invoke) {
-      const boot = await invoke("get_bootstrap_state");
-      state.mode = boot.mode;
-      syncVoiceButton(boot.voice_enabled);
-      state.activeProvider = boot.active_provider;
-      state.activeModel = boot.active_model;
-      state.providers = boot.providers || [];
-      document.getElementById("diskLogPath").textContent = boot.log_path;
-      document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
-      selectProviderCard(boot.active_provider);
-      loadUserConfig();
-      refreshUia();
-      runUpdateCheck(false);
-      setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
+      try {
+        const boot = await invoke("get_bootstrap_state");
+        state.mode = boot.mode;
+        syncVoiceButton(boot.voice_enabled);
+        state.activeProvider = boot.active_provider;
+        state.activeModel = boot.active_model;
+        state.providers = boot.providers || [];
+        document.getElementById("diskLogPath").textContent = boot.log_path;
+        document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
+        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+        selectProviderCard(boot.active_provider);
+        loadUserConfig();
+        refreshUia();
+        runUpdateCheck(false);
+        setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
+      } catch (e) {
+        syncVoiceButton(false);
+        document.getElementById("statusText").textContent = "Backend error";
+        appendLog("error", `Bootstrap failed: ${e}`);
+      }
     }
 
     if (listen) {

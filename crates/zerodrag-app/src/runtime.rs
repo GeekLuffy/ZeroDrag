@@ -708,15 +708,22 @@ pub fn spawn_runtime_workers(
 
                     if let Some(plan) = local_plan {
                         let live_cfg = crate::config::load_user_config();
+                        let effective_mode = if mode == AgentMode::Drive && live_cfg.background_mode
+                        {
+                            AgentMode::Background
+                        } else {
+                            mode
+                        };
                         let injector = WinInputInjector::new(Arc::clone(&worker_safety))
-                            .with_smooth_cursor(live_cfg.show_cursor_movement);
+                            .with_smooth_cursor(live_cfg.show_cursor_movement)
+                            .with_background_mode(effective_mode == AgentMode::Background);
                         let gate = SafetyGate;
                         let (steps, done_summary) = plan.into_steps();
                         let total_steps = steps.len();
                         let mut completed = true;
                         let mut fallback_to_planner = false;
 
-                        worker_safety.set_driving(mode == AgentMode::Drive);
+                        worker_safety.set_driving(effective_mode == AgentMode::Drive);
 
                         for (idx, step) in steps.into_iter().enumerate() {
                             if worker_safety.is_aborted() {
@@ -872,15 +879,19 @@ pub fn spawn_runtime_workers(
                         }
                     };
 
-                    worker_safety.set_driving(mode == AgentMode::Drive);
+                    worker_safety.set_driving(agent.mode == AgentMode::Drive);
 
                     for _ in 0..max_agent_steps {
                         if worker_safety.is_aborted() {
+                            agent.abort_flag.store(true, Ordering::SeqCst);
                             let _ = ui_tx.send(UiEvent::Aborted {
                                 message: "Aborted by Esc×2 kill switch.".to_string(),
                             });
                             break;
                         }
+                        agent
+                            .abort_flag
+                            .store(worker_safety.is_aborted(), Ordering::SeqCst);
                         let step_res = agent.run_step(&planner_goal).await;
                         while let Ok(ev) = event_rx.try_recv() {
                             match ev {
@@ -908,7 +919,7 @@ pub fn spawn_runtime_workers(
                                         last_context =
                                             Some((line.clone(), std::time::Instant::now()));
                                     }
-                                    if mode == AgentMode::Drive {
+                                    if agent.mode == AgentMode::Drive {
                                         last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
                                     }
                                     append_log("EXEC", &line);

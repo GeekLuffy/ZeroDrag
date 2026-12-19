@@ -665,6 +665,10 @@ impl ScreenSource for DxgiScreenCapture {
             Err("DXGI screen capture is only supported on Windows".to_string())
         }
     }
+
+    fn set_password_rects(&self, rects: Vec<[i32; 4]>) {
+        DxgiScreenCapture::set_password_rects(self, rects);
+    }
 }
 
 #[cfg(test)]

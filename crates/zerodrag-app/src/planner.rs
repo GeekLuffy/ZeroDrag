@@ -473,11 +473,22 @@ impl PlannerBackend for MultiProviderPlanner {
                 {
                     client = client.with_base_url(url);
                 }
-                let full_prompt = format!("{SYSTEM_PROMPT}\n\n{user_prompt}");
-                client
-                    .complete_line(&full_prompt)
+                let fut = async {
+                    if let Some(f) = frame
+                        && !f.jpeg_bytes.is_empty()
+                    {
+                        client
+                            .complete_with_image(Some(SYSTEM_PROMPT), &user_prompt, &f.jpeg_bytes)
+                            .await
+                    } else {
+                        let full_prompt = format!("{SYSTEM_PROMPT}\n\n{user_prompt}");
+                        client.complete_line(&full_prompt).await
+                    }
+                };
+                tokio::time::timeout(PLANNER_TIMEOUT, fut)
                     .await
-                    .map_err(|e| e.to_string())?
+                    .map_err(|_| "Anthropic planner timed out".to_string())?
+                    .map_err(|e| friendly_api_error(&e.to_string()))?
             }
             other => {
                 let mut client = OpenAiCompatClient::new(other, cfg.api_key.clone(), &cfg.model)
@@ -488,10 +499,10 @@ impl PlannerBackend for MultiProviderPlanner {
                     client = client.with_base_url(url);
                 }
                 let full_prompt = format!("{SYSTEM_PROMPT}\n\n{user_prompt}");
-                client
-                    .complete_line(&full_prompt)
+                tokio::time::timeout(PLANNER_TIMEOUT, client.complete_line(&full_prompt))
                     .await
-                    .map_err(|e| e.to_string())?
+                    .map_err(|_| "Planner request timed out".to_string())?
+                    .map_err(|e| friendly_api_error(&e.to_string()))?
             }
         };
 
