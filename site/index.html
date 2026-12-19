@@ -70,9 +70,9 @@
     <!-- Hero (centered flagship layout + full-width live desktop stage) -->
     <section class="hero hero-flagship">
       <div class="container hero-center-copy reveal">
-        <a class="release-pill" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">
+        <a class="release-pill" id="heroReleasePill" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest" target="_blank" rel="noreferrer">
           <span class="dot"></span>
-          <span>Open Source · MIT · v1.1.0</span>
+          <span id="heroReleasePillText">Open Source · MIT · v1.2.0</span>
         </a>
 
         <h1>Talk. It drives <span class="accent-text">Windows.</span></h1>
@@ -82,12 +82,12 @@
         </p>
 
         <div class="hero-ctas hero-ctas-center">
-          <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
+          <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
             </svg>
             Download zerodrag.exe
-            <span class="btn-meta">v1.1.0</span>
+            <span class="btn-meta" id="heroDownloadVer">v1.2.0</span>
           </a>
           <a class="btn btn-ghost" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -202,7 +202,7 @@
             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
             <circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/>
           </svg>
-          <div class="metric-val" id="metricVersion">1.1.0</div>
+          <div class="metric-val" id="metricVersion">1.2.0</div>
           <div class="metric-label" id="metricDate">latest version</div>
         </a>
 
@@ -646,14 +646,14 @@
             </div>
             <h3>Windows</h3>
             <p class="dl-req">Windows 11, 64-bit · Portable</p>
-            <a class="dl-btn dl-btn-active" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
+            <a class="dl-btn dl-btn-active" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
               </svg>
               Download .exe
             </a>
             <div class="dl-sublinks">
-              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
+              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
               <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag#quick-start" target="_blank" rel="noreferrer">Build from source (Rust)</a>
             </div>
           </article>
@@ -679,12 +679,12 @@
             <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/README.md#quick-start" target="_blank" rel="noreferrer">Install guide</a>
           </p>
           <p class="dl-foot-links">
-            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">Release notes (v1.1.0)</a>
+            <a id="releaseNotesLink" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest" target="_blank" rel="noreferrer">Release notes (v1.2.0)</a>
             <span>·</span>
-            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
+            <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
           </p>
           <div class="verify-inline dl-verify">
-            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # BAC42B74...09D2A9</code>
+            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # c8293edf...5f8c1dd</code>
             <button class="copy-btn" type="button" data-copy-target="shaBox">Copy</button>
           </div>
         </div>
@@ -706,7 +706,7 @@
 
         <div class="footer-col">
           <h4>Product</h4>
-          <a href="#download">Download v1.1.0</a>
+          <a id="footerDownloadLink" href="#download">Download v1.2.0</a>
           <a href="#how-it-works">How it works</a>
           <a href="#features">Capabilities</a>
           <a href="#compare">Compare</a>
@@ -718,7 +718,7 @@
           <a href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">GitHub Repo</a>
           <a href="https://github.com/GeekLuffy/ZeroDrag/releases" target="_blank" rel="noreferrer">Releases</a>
           <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">Changelog</a>
-          <a href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
+          <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
         </div>
 
         <div class="footer-col">

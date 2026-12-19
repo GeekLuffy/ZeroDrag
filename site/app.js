@@ -970,9 +970,23 @@
 
       const latest = releases[0];
       if (latest && latest.tag_name) {
-        const cleanVer = latest.tag_name.replace(/^v/i, "");
+        const tag = latest.tag_name;
+        const cleanVer = tag.replace(/^v/i, "");
         const verEl = document.getElementById("metricVersion");
         if (verEl) verEl.textContent = cleanVer;
+        const pillText = document.getElementById("heroReleasePillText");
+        if (pillText) pillText.textContent = `Open Source · MIT · ${tag}`;
+        const pillLink = document.getElementById("heroReleasePill");
+        if (pillLink) pillLink.href = `https://github.com/GeekLuffy/ZeroDrag/releases/tag/${tag}`;
+        const heroDlVer = document.getElementById("heroDownloadVer");
+        if (heroDlVer) heroDlVer.textContent = tag;
+        const notesLink = document.getElementById("releaseNotesLink");
+        if (notesLink) {
+          notesLink.textContent = `Release notes (${tag})`;
+          notesLink.href = `https://github.com/GeekLuffy/ZeroDrag/releases/tag/${tag}`;
+        }
+        const footerDl = document.getElementById("footerDownloadLink");
+        if (footerDl) footerDl.textContent = `Download ${tag}`;
       }
       if (latest && latest.published_at) {
         const dateEl = document.getElementById("metricDate");
