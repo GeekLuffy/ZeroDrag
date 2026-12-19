@@ -10,9 +10,27 @@
   <div class="os-shell">
     <!-- Custom Frameless Windows 11 Titlebar -->
     <header class="titlebar" data-tauri-drag-region>
-      <div class="titlebar-left" data-tauri-drag-region>
-        <img class="brand-mark" src="logo.svg" alt="" width="24" height="24" aria-hidden="true" />
-        <span class="brand-name">ZeroDrag</span>
+      <div class="titlebar-left">
+        <button id="brandMenuBtn" class="brand-menu-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="brandMenu">
+          <img class="brand-mark" src="logo.svg" alt="" width="22" height="22" aria-hidden="true" />
+          <span class="brand-name">ZeroDrag</span>
+          <span class="brand-caret" aria-hidden="true">▾</span>
+        </button>
+        <div id="brandMenu" class="brand-menu" role="menu" hidden>
+          <button id="menuSettingsBtn" class="brand-menu-item" type="button" role="menuitem">
+            <span>Settings</span>
+            <span class="brand-menu-kbd">Ctrl+5</span>
+          </button>
+          <button id="menuHudBtn" class="brand-menu-item" type="button" role="menuitem">
+            <span>Compact HUD</span>
+            <span class="brand-menu-kbd">Ctrl+H</span>
+          </button>
+          <div class="brand-menu-sep" role="separator"></div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.1.0</div>
+          <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
+            <span>Check for Updates</span>
+          </button>
+        </div>
       </div>
 
       <div class="titlebar-center" data-tauri-drag-region>

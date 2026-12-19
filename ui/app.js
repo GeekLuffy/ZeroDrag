@@ -484,6 +484,49 @@
       }
     });
 
+    // Titlebar logo dropdown menu (Version + Check for Updates + quick actions)
+    const brandMenuBtn = document.getElementById("brandMenuBtn");
+    const brandMenu = document.getElementById("brandMenu");
+    const menuSettingsBtn = document.getElementById("menuSettingsBtn");
+    const menuHudBtn = document.getElementById("menuHudBtn");
+    const menuVersionText = document.getElementById("menuVersionText");
+    const menuCheckUpdatesBtn = document.getElementById("menuCheckUpdatesBtn");
+
+    function closeBrandMenu() {
+      if (!brandMenu || !brandMenuBtn) return;
+      brandMenu.hidden = true;
+      brandMenuBtn.setAttribute("aria-expanded", "false");
+    }
+
+    brandMenuBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!brandMenu) return;
+      const open = brandMenu.hidden;
+      brandMenu.hidden = !open;
+      brandMenuBtn.setAttribute("aria-expanded", String(open));
+    });
+    menuSettingsBtn?.addEventListener("click", () => {
+      closeBrandMenu();
+      switchPage("settings");
+    });
+    menuHudBtn?.addEventListener("click", () => {
+      closeBrandMenu();
+      setHudMode(!hudActive);
+    });
+    menuCheckUpdatesBtn?.addEventListener("click", () => {
+      closeBrandMenu();
+      switchPage("settings");
+      runUpdateCheck(true);
+    });
+    document.addEventListener("click", (e) => {
+      if (brandMenu && !brandMenu.hidden && !brandMenu.contains(e.target) && !brandMenuBtn?.contains(e.target)) {
+        closeBrandMenu();
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeBrandMenu();
+    });
+
     // GitHub Releases update checker
     let latestReleaseUrl = "";
     const updateStatusText = document.getElementById("updateStatusText");
@@ -496,6 +539,9 @@
       try {
         const res = await invoke("check_for_update");
         updateStatusText.textContent = res.message || `v${res.current_version}`;
+        if (menuVersionText && res.current_version) {
+          menuVersionText.textContent = `Version ${res.current_version}`;
+        }
         latestReleaseUrl = res.release_url || "";
         if (openUpdateBtn) {
           openUpdateBtn.classList.toggle("hidden", !res.update_available);
