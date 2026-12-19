@@ -104,6 +104,7 @@
     });
     if (page === "windows") refreshWindows();
     if (page === "command") refreshUia();
+    if (page === "settings") loadUserConfig();
   }
 
   function appendLog(kind, text) {
@@ -351,15 +352,15 @@
       e.target.textContent = next === "reduced" ? "Reduced" : "Full";
     });
 
-    // Dock & Ctrl+1..4 navigation
+    // Dock & Ctrl+1..5 navigation
     document.querySelectorAll(".dock-item").forEach((btn) => {
       if (!btn.dataset.page) return;
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
     document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
     window.addEventListener("keydown", (e) => {
-      if (e.ctrlKey && e.key >= "1" && e.key <= "4") {
-        const map = { "1": "command", "2": "logs", "3": "byok", "4": "windows" };
+      if (e.ctrlKey && e.key >= "1" && e.key <= "5") {
+        const map = { "1": "command", "2": "logs", "3": "byok", "4": "windows", "5": "settings" };
         switchPage(map[e.key]);
       }
     });
@@ -517,11 +518,7 @@
       }
     });
 
-    // Settings modal (preserves all non-exposed UserConfig fields on save)
-    const settingsModal = document.getElementById("settingsModal");
-    const btnOpenSettings = document.getElementById("btnOpenSettings");
-    const settingsCloseBtn = document.getElementById("settingsCloseBtn");
-    const settingsCancelBtn = document.getElementById("settingsCancelBtn");
+    // Dedicated Settings page (preserves all non-exposed UserConfig fields on save)
     const settingsSaveBtn = document.getElementById("settingsSaveBtn");
     const settingsStatus = document.getElementById("settingsStatus");
     const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
@@ -537,13 +534,7 @@
       settingsStatus.className = kind ? `feedback-msg ${kind}` : "feedback-msg";
     }
 
-    function closeSettingsModal() {
-      if (settingsModal) settingsModal.hidden = true;
-    }
-
-    async function openSettingsModal() {
-      if (!settingsModal) return;
-      settingsModal.hidden = false;
+    async function loadUserConfig() {
       setSettingsStatus("Loading...");
       try {
         if (!invoke) {
@@ -555,25 +546,13 @@
         cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
         cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
         cfgLiveModel.value = loadedUserConfig.live_model ?? "";
-        cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.015;
-        cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 15;
+        cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
+        cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
         setSettingsStatus("");
       } catch (err) {
         setSettingsStatus(`Error: ${err}`, "error");
       }
     }
-
-    btnOpenSettings?.addEventListener("click", openSettingsModal);
-    settingsCloseBtn?.addEventListener("click", closeSettingsModal);
-    settingsCancelBtn?.addEventListener("click", closeSettingsModal);
-    settingsModal?.addEventListener("click", (e) => {
-      if (e.target === settingsModal) closeSettingsModal();
-    });
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && settingsModal && !settingsModal.hidden) {
-        closeSettingsModal();
-      }
-    });
 
     settingsSaveBtn?.addEventListener("click", async () => {
       if (!invoke) return;

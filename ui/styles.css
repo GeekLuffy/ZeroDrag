@@ -484,6 +484,7 @@ input:focus {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -1126,108 +1127,7 @@ body.hud-mode .composer-row .btn {
   font-size: 12px;
 }
 
-/* Dock icon button (Settings) */
-.dock-icon {
-  position: relative;
-  width: 42px;
-  height: 42px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: 13px;
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  transition: color 0.16s ease, background 0.18s ease;
-}
-
-.dock-icon:hover {
-  color: var(--text-primary);
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.dock-icon::before {
-  content: attr(data-label);
-  position: absolute;
-  bottom: calc(100% + 9px);
-  left: 50%;
-  transform: translateX(-50%) translateY(3px);
-  padding: 4px 9px;
-  border-radius: 8px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-  color: var(--text-primary);
-  background: rgba(28, 28, 32, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.14s ease, transform 0.16s ease;
-}
-
-.dock-icon:hover::before {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-
-[data-theme="light"] .dock-icon {
-  color: #475569;
-}
-
-[data-theme="light"] .dock-icon:hover {
-  background: rgba(15, 23, 42, 0.06);
-  color: #0f172a;
-}
-
-[data-theme="light"] .dock-icon::before {
-  background: rgba(255, 255, 255, 0.96);
-  border-color: rgba(15, 23, 42, 0.12);
-  color: #0f172a;
-}
-
-/* Settings Modal */
-.modal-backdrop[hidden] {
-  display: none;
-}
-
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-}
-
-.modal-card {
-  width: 100%;
-  max-width: 420px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-os);
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.modal-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.modal-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
+/* Settings page controls */
 .toggle-row {
   display: flex;
   align-items: center;
@@ -1261,12 +1161,12 @@ input[type="number"] {
   transition: border-color 0.15s ease;
 }
 
-.modal-footer {
+.settings-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 12px;
   padding-top: 10px;
   border-top: 1px solid var(--border-hairline);
 }
@@ -1277,15 +1177,6 @@ input[type="number"] {
 
 #settingsStatus.ok {
   color: var(--accent-emerald);
-}
-
-[data-theme="light"] .modal-backdrop {
-  background: rgba(15, 23, 42, 0.28);
-}
-
-[data-theme="light"] .modal-card {
-  background: rgba(255, 255, 255, 0.94);
-  border-color: rgba(15, 23, 42, 0.16);
 }
 
 [data-theme="light"] input[type="number"] {
