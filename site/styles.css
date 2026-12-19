@@ -1321,23 +1321,45 @@ html[data-theme="light"] .br-omnibox {
 }
 .gm-row-rich {
   display: grid;
-  grid-template-columns: 14px 14px 86px 1fr auto;
-  gap: 8px;
+  grid-template-columns: 24px 88px minmax(0, 1fr) auto;
+  gap: 10px;
   align-items: center;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: 7px;
   border: 1px solid rgba(128, 128, 128, 0.14);
   font-size: 11px;
   background: rgba(128, 128, 128, 0.04);
   transition: border-color 0.2s ease, background 0.2s ease;
 }
+.gm-row-rich strong {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gm-row-rich .gm-subj {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  opacity: 0.78;
+}
+.gm-row-rich .gm-time {
+  white-space: nowrap;
+  font-size: 10px;
+  opacity: 0.62;
+  text-align: right;
+}
 .gm-row-rich.unread {
   background: rgba(128, 128, 128, 0.1);
 }
-.gm-row-rich.unread strong,
-.gm-row-rich.unread .gm-subj {
+.gm-row-rich.unread strong {
   font-weight: 700;
   opacity: 1;
+}
+.gm-row-rich.unread .gm-subj {
+  opacity: 0.96;
 }
 .gm-row-rich.active {
   border-color: #ea4335;
@@ -1378,7 +1400,7 @@ html[data-theme="light"] .br-omnibox {
 .w11-ico.apps { background: #8b5cf6; }
 
 @media (max-width: 640px) {
-  .gm-row-rich { grid-template-columns: 14px 72px 1fr; }
+  .gm-row-rich { grid-template-columns: 24px 72px minmax(0, 1fr); }
   .gm-row-rich .gm-star, .gm-row-rich .gm-time { display: none; }
   .sp-vol, .yt-topbar-icons { display: none; }
 }
