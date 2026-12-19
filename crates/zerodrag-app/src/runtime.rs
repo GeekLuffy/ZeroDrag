@@ -85,6 +85,39 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Explicit standalone 1-word voice commands allowed without a verb.
+const ALLOWED_SINGLE_WORD_COMMANDS: &[&str] = &[
+    "stop",
+    "cancel",
+    "abort",
+    "mute",
+    "unmute",
+    "pause",
+    "play",
+    "copy",
+    "paste",
+    "undo",
+    "redo",
+    "save",
+    "refresh",
+    "reload",
+    "again",
+    "louder",
+    "quieter",
+    "softer",
+    "screenshot",
+    "snip",
+    "go",
+    "ok",
+    "yes",
+    "no",
+    "up",
+    "down",
+    "back",
+    "next",
+    "prev",
+];
+
 fn is_noise_transcript(text: &str) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -103,10 +136,7 @@ fn is_noise_transcript(text: &str) -> bool {
             return true;
         }
         let lower = clean.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "uh" | "um" | "ah" | "er" | "eh" | "hm" | "mm" | "ha" | "oh"
-        ) {
+        if !ALLOWED_SINGLE_WORD_COMMANDS.contains(&lower.as_str()) {
             return true;
         }
     }
@@ -794,6 +824,10 @@ mod tests {
         assert!(!is_noise_transcript("ok"));
         assert!(!is_noise_transcript("up"));
         assert!(!is_noise_transcript("no"));
+        assert!(is_noise_transcript("msconfig"));
+        assert!(is_noise_transcript("notepad"));
+        assert!(is_noise_transcript("cmd"));
+        assert!(is_noise_transcript("gen"));
     }
 
     #[test]

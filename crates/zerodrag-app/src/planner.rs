@@ -191,7 +191,7 @@ pub async fn transcribe_pcm16_with_model(
             role: Some("user".to_string()),
             parts: vec![
                 Part::Text {
-                    text: "Transcribe ONLY a clear, direct spoken Windows desktop command in English (Latin alphabet only). Do NOT transcribe music, singing, song lyrics, background chatter, static, coughs, keyboard taps, mic bumps, or muffled/unclear audio. Never guess or invent words. If you are not sure the speaker gave an intentional command, return an empty string. Return only the spoken words with no wrapping quotes, markdown, or explanations.".to_string(),
+                    text: "Transcribe ONLY clear human speech in English (Latin alphabet). If the audio contains music, singing, song lyrics, background chatter, static, keyboard taps, or unclear/non-speech sound, reply with exactly: NO_SPEECH. Never guess, invent words, or output app names that were not clearly spoken. Return only the spoken words with no quotes, markdown, or explanations.".to_string(),
                 },
                 Part::InlineData {
                     inline_data: InlineData {
@@ -271,6 +271,9 @@ pub fn normalize_transcript(raw: &str) -> String {
         s = next;
     }
 
+    if s.eq_ignore_ascii_case("no_speech") || s.eq_ignore_ascii_case("[no_speech]") {
+        return String::new();
+    }
     s.to_string()
 }
 
