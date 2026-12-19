@@ -306,8 +306,96 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: "https://mail.google.com/mail/?view=cm&fs=1".into(),
             }));
         }
-        "mute" | "unmute" => {
+        "mute" | "unmute" | "mute volume" | "unmute volume" | "mute audio" | "unmute audio" => {
             return Some(FastPathPlan::Single(ActionCommand::ToggleMute));
+        }
+        "volume up" | "turn volume up" | "turn up volume" | "turn up the volume"
+        | "increase volume" | "raise volume" | "louder" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_up".into(),
+            }));
+        }
+        "volume down"
+        | "turn volume down"
+        | "turn down volume"
+        | "turn down the volume"
+        | "decrease volume"
+        | "lower volume"
+        | "quieter"
+        | "softer" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_down".into(),
+            }));
+        }
+        "show desktop" | "minimize all" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+d".into(),
+            }));
+        }
+        "lock screen" | "lock pc" | "lock computer" | "lock windows" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+l".into(),
+            }));
+        }
+        "open run" | "run dialog" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+r".into(),
+            }));
+        }
+        "open clipboard" | "clipboard history" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+v".into(),
+            }));
+        }
+        "take screenshot" | "screenshot" | "snip" | "open snipping tool" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into(),
+            }));
+        }
+        "open task manager" | "task manager" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "taskmgr.exe".into(),
+            }));
+        }
+        "open control panel" | "control panel" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "control.exe".into(),
+            }));
+        }
+        "open bluetooth settings" | "bluetooth settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:bluetooth".into(),
+            }));
+        }
+        "open wifi settings" | "wifi settings" | "network settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:network-wifi".into(),
+            }));
+        }
+        "open sound settings" | "sound settings" | "audio settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:sound".into(),
+            }));
+        }
+        "open display settings" | "display settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:display".into(),
+            }));
+        }
+        "open windows update" | "windows update" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:windowsupdate".into(),
+            }));
+        }
+        "open apps settings" | "installed apps" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:appsfeatures".into(),
+            }));
+        }
+        "open power settings" | "battery settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:batterysaver".into(),
+            }));
         }
         "play pause" | "play/pause" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
@@ -669,6 +757,42 @@ mod tests {
 
     #[test]
     fn resolves_clipboard_and_navigation_shortcuts() {
+        assert_eq!(
+            try_resolve_local("volume up"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_up".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("turn volume down"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "volume_down".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open bluetooth settings"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:bluetooth".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("task manager"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "taskmgr.exe".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("take screenshot"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("show desktop"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+d".into()
+            }))
+        );
         assert_eq!(
             try_resolve_local("copy"),
             Some(FastPathPlan::Single(ActionCommand::Press {
