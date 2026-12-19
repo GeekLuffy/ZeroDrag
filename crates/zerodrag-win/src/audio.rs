@@ -48,7 +48,15 @@ pub enum VadEvent {
     BargeIn,
 }
 
-/// Stateful RMS + adaptive noise-floor VAD with silence endpointing and barge-in gating.
+/// Steady background sound (fan, hum, music) at least ~10 dB below peak speech
+/// for this duration closes the utterance and raises the adaptive noise floor.
+const NOISE_ESCAPE_MS: u32 = 750;
+/// Amplitude ratio corresponding to -10 dB relative to peak utterance RMS.
+const NOISE_ESCAPE_PEAK_RATIO: f32 = 0.316;
+/// Max amplitude ratio (~6 dB) allowed within a steady noise run.
+const NOISE_STEADY_SPREAD_RATIO: f32 = 2.0;
+
+/// Stateful RMS + adaptive noise-floor VAD with silence endpointing, steady-noise escape, and barge-in gating.
 #[derive(Debug, Clone)]
 pub struct NoiseGateVad {
     config: AudioConfig,
@@ -57,6 +65,10 @@ pub struct NoiseGateVad {
     silence_accum_ms: u32,
     barge_in_accum_ms: u32,
     barge_in_triggered: bool,
+    peak_rms: f32,
+    steady_ms: u32,
+    steady_lo: f32,
+    steady_hi: f32,
 }
 
 impl NoiseGateVad {
@@ -70,6 +82,10 @@ impl NoiseGateVad {
             silence_accum_ms: 0,
             barge_in_accum_ms: 0,
             barge_in_triggered: false,
+            peak_rms: 0.0,
+            steady_ms: 0,
+            steady_lo: 0.0,
+            steady_hi: 0.0,
         }
     }
 
@@ -89,6 +105,45 @@ impl NoiseGateVad {
         self.silence_accum_ms = 0;
         self.barge_in_accum_ms = 0;
         self.barge_in_triggered = false;
+        self.peak_rms = 0.0;
+        self.steady_ms = 0;
+        self.steady_lo = 0.0;
+        self.steady_hi = 0.0;
+    }
+
+    fn update_steady_noise(&mut self, rms: f32, is_speech: bool, frame_ms: u32) -> bool {
+        if !is_speech {
+            return false;
+        }
+        self.peak_rms = self.peak_rms.max(rms);
+        if rms > self.peak_rms * NOISE_ESCAPE_PEAK_RATIO {
+            self.steady_ms = 0;
+            return false;
+        }
+        let lo = if self.steady_ms > 0 {
+            self.steady_lo.min(rms)
+        } else {
+            rms
+        };
+        let hi = if self.steady_ms > 0 {
+            self.steady_hi.max(rms)
+        } else {
+            rms
+        };
+        if self.steady_ms > 0 && lo > 0.0 && hi <= lo * NOISE_STEADY_SPREAD_RATIO {
+            self.steady_lo = lo;
+            self.steady_hi = hi;
+            self.steady_ms = self.steady_ms.saturating_add(frame_ms);
+        } else {
+            self.steady_lo = rms;
+            self.steady_hi = rms;
+            self.steady_ms = frame_ms;
+        }
+        if self.steady_ms >= NOISE_ESCAPE_MS {
+            self.noise_floor = self.noise_floor.max(self.steady_hi).clamp(0.0005, 0.25);
+            return true;
+        }
+        false
     }
 
     /// Processes a mono PCM-16 frame under the current [`VoiceState`].
@@ -121,10 +176,17 @@ impl NoiseGateVad {
                     {
                         self.barge_in_triggered = true;
                         self.in_speech = true;
+                        self.peak_rms = rms;
+                        self.steady_ms = 0;
                         events.push(VadEvent::BargeIn);
                         events.push(VadEvent::SpeechChunk(samples.to_vec()));
                     } else if self.in_speech {
-                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                        if self.update_steady_noise(rms, is_speech, frame_ms) {
+                            self.reset();
+                            events.push(VadEvent::SpeechEnd);
+                        } else {
+                            events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                        }
                     }
                 } else {
                     self.barge_in_accum_ms = 0;
@@ -149,14 +211,20 @@ impl NoiseGateVad {
                     self.silence_accum_ms = 0;
                     if !self.in_speech {
                         self.in_speech = true;
+                        self.peak_rms = rms;
+                        self.steady_ms = 0;
                         events.push(VadEvent::SpeechStart);
+                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                    } else if self.update_steady_noise(rms, is_speech, frame_ms) {
+                        self.reset();
+                        events.push(VadEvent::SpeechEnd);
+                    } else {
+                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
                     }
-                    events.push(VadEvent::SpeechChunk(samples.to_vec()));
                 } else if self.in_speech {
                     self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
                     if self.silence_accum_ms >= self.config.endpoint_silence_ms {
-                        self.in_speech = false;
-                        self.silence_accum_ms = 0;
+                        self.reset();
                         events.push(VadEvent::SpeechEnd);
                     } else {
                         events.push(VadEvent::SpeechChunk(samples.to_vec()));
@@ -970,6 +1038,37 @@ mod tests {
         assert!(
             end_events.contains(&VadEvent::SpeechEnd),
             "expected SpeechEnd after 900ms of silence"
+        );
+    }
+
+    #[test]
+    fn vad_steady_noise_escape_ends_utterance_and_raises_floor() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+        let initial_floor = vad.noise_floor();
+
+        // Loud speech frame sets peak_rms (~0.49).
+        let start = vad.process_frame(&make_frame(16_000, frame_samples), VoiceState::Listening);
+        assert!(start.contains(&VadEvent::SpeechStart));
+
+        // Steady background music/hum (~0.061 RMS: above 0.025 threshold, <= 0.316 * 0.49 peak).
+        let mut escaped = false;
+        for _ in 0..45 {
+            let evs = vad.process_frame(&make_frame(2_000, frame_samples), VoiceState::Listening);
+            if evs.contains(&VadEvent::SpeechEnd) {
+                escaped = true;
+                break;
+            }
+        }
+        assert!(
+            escaped,
+            "steady noise for >= 750ms must emit SpeechEnd via steady-noise escape"
+        );
+        assert!(
+            vad.noise_floor() > initial_floor,
+            "steady-noise escape must raise noise_floor above initial {initial_floor}, got {}",
+            vad.noise_floor()
         );
     }
 

@@ -226,7 +226,21 @@ struct StreamGenerateContentResponse {
 
 #[derive(Debug, Deserialize)]
 struct Candidate {
-    content: Option<Content>,
+    content: Option<ResponseContent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResponseContent {
+    #[serde(default)]
+    parts: Vec<ResponsePart>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResponsePart {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    thought: bool,
 }
 
 /// Google Gemini REST SSE client using `streamGenerateContent?alt=sse`
@@ -575,7 +589,9 @@ pub fn parse_gemini_sse_line(line: &str, api_key: &str) -> Result<Option<String>
     for candidate in parsed.candidates {
         if let Some(content) = candidate.content {
             for part in content.parts {
-                if let Part::Text { text } = part {
+                if !part.thought
+                    && let Some(text) = part.text
+                {
                     combined.push_str(&text);
                 }
             }
@@ -1487,4 +1503,20 @@ pub fn parse_models_list_json(body: &str, api_key: &str) -> Result<Vec<String>, 
         .into_iter()
         .map(|m| m.name.trim_start_matches("models/").to_string())
         .collect())
+}
+
+#[cfg(test)]
+mod thought_filter_tests {
+    use super::*;
+
+    #[test]
+    fn parse_gemini_sse_line_skips_thought_parts() {
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"internal reasoning","thought":true},{"text":"click #42"}]}}]}"#;
+        let out = parse_gemini_sse_line(line, "test-key").expect("valid sse");
+        assert_eq!(out.as_deref(), Some("click #42"));
+
+        let thought_only = r#"data: {"candidates":[{"content":{"parts":[{"text":"thinking only","thought":true}]}}]}"#;
+        let out_empty = parse_gemini_sse_line(thought_only, "test-key").expect("valid sse");
+        assert_eq!(out_empty, None);
+    }
 }
