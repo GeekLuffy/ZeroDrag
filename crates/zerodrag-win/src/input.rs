@@ -343,7 +343,7 @@ impl InputInjector for WinInputInjector {
 
                         let mut start = POINT::default();
                         if unsafe { GetCursorPos(&mut start) }.is_ok() {
-                            const STEPS: i32 = 8;
+                            const STEPS: i32 = 18;
                             for step in 1..STEPS {
                                 self.ensure_safe()?;
                                 let t = (step as f64) / (STEPS as f64);
@@ -355,7 +355,7 @@ impl InputInjector for WinInputInjector {
                                 unsafe {
                                     let _ = SendInput(&mv, std::mem::size_of::<INPUT>() as i32);
                                 }
-                                tokio::time::sleep(Duration::from_millis(8)).await;
+                                tokio::time::sleep(Duration::from_millis(12)).await;
                             }
                         }
                     }

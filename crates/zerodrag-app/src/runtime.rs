@@ -348,7 +348,6 @@ pub fn spawn_runtime_workers(
     let custom_aliases = user_cfg.custom_aliases;
     let live_voice_enabled = user_cfg.live_voice_enabled;
     let live_model = user_cfg.live_model;
-    let show_cursor_movement = user_cfg.show_cursor_movement;
 
     let (goal_tx, mut goal_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(64);
@@ -601,8 +600,9 @@ pub fn spawn_runtime_workers(
                     };
 
                     if let Some(plan) = local_plan {
+                        let live_cfg = crate::config::load_user_config();
                         let injector = WinInputInjector::new(Arc::clone(&worker_safety))
-                            .with_smooth_cursor(show_cursor_movement);
+                            .with_smooth_cursor(live_cfg.show_cursor_movement);
                         let gate = SafetyGate;
                         let (steps, done_summary) = plan.into_steps();
                         let total_steps = steps.len();
