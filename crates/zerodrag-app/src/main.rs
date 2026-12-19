@@ -211,6 +211,16 @@ fn set_mode(mode: String, state: tauri::State<'_, AppState>) -> Result<(), Strin
 }
 
 #[tauri::command]
+fn get_user_config() -> crate::config::UserConfig {
+    crate::config::load_user_config()
+}
+
+#[tauri::command]
+fn save_user_config(config: crate::config::UserConfig) -> Result<(), String> {
+    crate::config::save_user_config(&config)
+}
+
+#[tauri::command]
 fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.voice_enabled.store(enabled, Ordering::SeqCst);
     Ok(())
@@ -502,6 +512,8 @@ fn run_gui() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
+            get_user_config,
+            save_user_config,
             submit_goal,
             set_mode,
             toggle_voice,

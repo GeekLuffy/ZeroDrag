@@ -353,6 +353,7 @@
 
     // Dock & Ctrl+1..4 navigation
     document.querySelectorAll(".dock-item").forEach((btn) => {
+      if (!btn.dataset.page) return;
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
     document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
@@ -513,6 +514,86 @@
         await invoke("open_release_url", { url: latestReleaseUrl });
       } catch (e) {
         appendLog("error", `Failed to open release URL: ${e}`);
+      }
+    });
+
+    // Settings modal (preserves all non-exposed UserConfig fields on save)
+    const settingsModal = document.getElementById("settingsModal");
+    const btnOpenSettings = document.getElementById("btnOpenSettings");
+    const settingsCloseBtn = document.getElementById("settingsCloseBtn");
+    const settingsCancelBtn = document.getElementById("settingsCancelBtn");
+    const settingsSaveBtn = document.getElementById("settingsSaveBtn");
+    const settingsStatus = document.getElementById("settingsStatus");
+    const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
+    const cfgLiveVoiceEnabled = document.getElementById("cfgLiveVoiceEnabled");
+    const cfgLiveModel = document.getElementById("cfgLiveModel");
+    const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
+    const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
+    let loadedUserConfig = null;
+
+    function setSettingsStatus(text, kind = "") {
+      if (!settingsStatus) return;
+      settingsStatus.textContent = text;
+      settingsStatus.className = kind ? `feedback-msg ${kind}` : "feedback-msg";
+    }
+
+    function closeSettingsModal() {
+      if (settingsModal) settingsModal.hidden = true;
+    }
+
+    async function openSettingsModal() {
+      if (!settingsModal) return;
+      settingsModal.hidden = false;
+      setSettingsStatus("Loading...");
+      try {
+        if (!invoke) {
+          setSettingsStatus("Backend unavailable.", "error");
+          return;
+        }
+        const cfg = await invoke("get_user_config");
+        loadedUserConfig = cfg || {};
+        cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
+        cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
+        cfgLiveModel.value = loadedUserConfig.live_model ?? "";
+        cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.015;
+        cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 15;
+        setSettingsStatus("");
+      } catch (err) {
+        setSettingsStatus(`Error: ${err}`, "error");
+      }
+    }
+
+    btnOpenSettings?.addEventListener("click", openSettingsModal);
+    settingsCloseBtn?.addEventListener("click", closeSettingsModal);
+    settingsCancelBtn?.addEventListener("click", closeSettingsModal);
+    settingsModal?.addEventListener("click", (e) => {
+      if (e.target === settingsModal) closeSettingsModal();
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && settingsModal && !settingsModal.hidden) {
+        closeSettingsModal();
+      }
+    });
+
+    settingsSaveBtn?.addEventListener("click", async () => {
+      if (!invoke) return;
+      const base = loadedUserConfig ? { ...loadedUserConfig } : {};
+      const vad = Number.parseFloat(cfgVadRmsThreshold.value);
+      const steps = Number.parseInt(cfgMaxAgentSteps.value, 10);
+      const merged = {
+        ...base,
+        fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
+        live_voice_enabled: Boolean(cfgLiveVoiceEnabled.checked),
+        live_model: cfgLiveModel.value.trim(),
+        vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
+        max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
+      };
+      try {
+        await invoke("save_user_config", { config: merged });
+        loadedUserConfig = merged;
+        setSettingsStatus("Saved. Restart ZeroDrag to apply runtime changes.", "ok");
+      } catch (err) {
+        setSettingsStatus(`Error: ${err}`, "error");
       }
     });
 

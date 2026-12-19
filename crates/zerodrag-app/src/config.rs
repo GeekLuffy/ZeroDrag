@@ -60,6 +60,23 @@ pub fn load_user_config() -> UserConfig {
     }
 }
 
+/// Persists `UserConfig` as pretty-printed JSON to `path`, creating parent directories as needed.
+pub fn save_config_to(path: &Path, cfg: &UserConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
+    }
+    let json =
+        serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config failed: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("write config failed: {e}"))
+}
+
+/// Saves `UserConfig` to `default_config_path()`.
+pub fn save_user_config(cfg: &UserConfig) -> Result<(), String> {
+    let path = default_config_path()
+        .ok_or_else(|| "APPDATA is not set; cannot determine config path".to_string())?;
+    save_config_to(&path, cfg)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +154,29 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(load_config_from(&path), UserConfig::default());
+    }
+
+    #[test]
+    fn save_config_round_trips_all_fields() {
+        let path = unique_temp_path("save_round_trip");
+        let mut cfg = UserConfig {
+            fast_path_enabled: false,
+            vad_rms_threshold: 0.04,
+            barge_in_speech_ms: 600,
+            post_action_cooldown_ms: 800,
+            max_agent_steps: 12,
+            step_delay_ms: 250,
+            custom_aliases: BTreeMap::new(),
+            live_voice_enabled: true,
+            live_model: "gemini-live-duplex-1".to_string(),
+        };
+        cfg.custom_aliases
+            .insert("notes".to_string(), "open notepad".to_string());
+
+        save_config_to(&path, &cfg).expect("save config");
+        let loaded = load_config_from(&path);
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(loaded, cfg);
     }
 }
