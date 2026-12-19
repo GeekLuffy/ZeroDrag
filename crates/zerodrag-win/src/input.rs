@@ -45,6 +45,17 @@ pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
             "down" => 0x28,
             "left" => 0x25,
             "right" => 0x27,
+            "home" => 0x24,
+            "end" => 0x23,
+            "pageup" | "page_up" | "pgup" => 0x21,
+            "pagedown" | "page_down" | "pgdn" => 0x22,
+            "printscreen" | "prtsc" => 0x2C,
+            "volume_up" | "vol_up" | "volumeup" => 0xAF,
+            "volume_down" | "vol_down" | "volumedown" => 0xAE,
+            "volume_mute" | "vol_mute" | "volumemute" | "mute" => 0xAD,
+            "media_play_pause" | "play_pause" => 0xB3,
+            "media_next" | "next_track" => 0xB0,
+            "media_prev" | "prev_track" | "previous_track" => 0xB1,
             _ if token.len() == 1 => {
                 let b = token.as_bytes()[0];
                 if b.is_ascii_lowercase() {
@@ -735,6 +746,16 @@ mod tests {
     #[test]
     fn parse_key_combo_enter() {
         assert_eq!(parse_key_combo("enter").unwrap(), vec![0x0D]);
+    }
+
+    #[test]
+    fn parse_key_combo_volume_and_media_keys() {
+        assert_eq!(parse_key_combo("volume_up").unwrap(), vec![0xAF]);
+        assert_eq!(parse_key_combo("volume_down").unwrap(), vec![0xAE]);
+        assert_eq!(parse_key_combo("volume_mute").unwrap(), vec![0xAD]);
+        assert_eq!(parse_key_combo("play_pause").unwrap(), vec![0xB3]);
+        assert_eq!(parse_key_combo("next_track").unwrap(), vec![0xB0]);
+        assert_eq!(parse_key_combo("prev_track").unwrap(), vec![0xB1]);
     }
 
     #[test]

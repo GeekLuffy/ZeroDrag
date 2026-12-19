@@ -27,11 +27,11 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
   double_click x y
   right_click x y
   type \"text\"              (type into currently focused control; append {ENTER} to submit)
-  press \"ctrl+l\"           (key combo: enter, tab, esc, win+r, ctrl+c, alt+tab, etc.)
+  press \"ctrl+l\"           (key combo: enter, tab, esc, win+r, win+d, win+l, ctrl+c, alt+tab, volume_up, volume_down, volume_mute, etc.)
   scroll dx dy
   clipboard_read
   clipboard_write \"text\"
-  set_volume 40            (set system volume 0-100)
+  set_volume 40            (set system volume 0-100; use press \"volume_up\"/\"volume_down\" for relative steps — NEVER run_ps)
   mute                     (toggle system audio mute)
   media \"play_pause\"       (media key: \"play_pause\", \"next\", or \"prev\")
   window_snap \"left\"       (snap active window: \"left\", \"right\", \"max\", or \"min\")

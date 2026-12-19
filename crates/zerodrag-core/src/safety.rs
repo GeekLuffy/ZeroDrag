@@ -170,6 +170,12 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
                 "powerpnt",
                 "powerpoint",
             ];
+            if lower.starts_with("ms-settings:") && !lower.contains("..") && !lower.contains(' ') {
+                return (
+                    RiskTier::Tier1Low,
+                    format!("Open Windows Settings: {target}"),
+                );
+            }
             let base = lower.strip_suffix(".exe").unwrap_or(&lower).trim();
             if safe_apps.contains(&base) {
                 return (RiskTier::Tier1Low, format!("Launch app: {target}"));
@@ -232,6 +238,34 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ms_settings_uri_is_tier1_allowed() {
+        let gate = SafetyGate;
+        for target in ["ms-settings:", "ms-settings:sound", "ms-settings:bluetooth"] {
+            assert_eq!(
+                gate.evaluate(
+                    AgentMode::Drive,
+                    &ActionCommand::LaunchApp {
+                        target: target.into(),
+                    }
+                ),
+                SafetyDecision::Allow
+            );
+        }
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::LaunchApp {
+                    target: "ms-settings:foo bar".into(),
+                }
+            ),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier2High,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn guide_mode_blocks_input() {
