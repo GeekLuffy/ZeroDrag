@@ -227,7 +227,7 @@
 
             <div class="panel-subhead section-gap">
               <span>Updates</span>
-              <span id="updateStatusText" class="mono-muted">v1.0.2</span>
+              <span id="updateStatusText" class="mono-muted">v1.1.0</span>
             </div>
             <div class="safety-cards">
               <div class="info-row">
@@ -243,28 +243,43 @@
       </section>
     </main>
 
-    <!-- Davish-Inspired Floating OS Dock with Raised-Cosine Magnification -->
+    <!-- Floating Pill Icon Dock with Raised-Cosine Magnification -->
     <nav class="os-dock-wrap" aria-label="Workspace Dock">
       <div id="osDock" class="os-dock">
-        <button class="dock-item active" data-page="command" data-shortcut="Ctrl+1">
-          <span class="dock-icon">⌘</span>
-          <span class="dock-label">Command</span>
+        <button class="dock-item active" type="button" data-page="command" data-shortcut="Ctrl+1" data-label="Command (Ctrl+1)" aria-label="Command">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.6"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.6"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.6"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.6"/>
+          </svg>
         </button>
-        <button class="dock-item" data-page="logs" data-shortcut="Ctrl+2">
-          <span class="dock-icon">▤</span>
-          <span class="dock-label">Logs</span>
+        <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Logs">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 20V10"/>
+            <path d="M12 20V4"/>
+            <path d="M6 20v-6"/>
+          </svg>
         </button>
-        <button class="dock-item" data-page="byok" data-shortcut="Ctrl+3">
-          <span class="dock-icon">🔑</span>
-          <span class="dock-label">BYOK</span>
+        <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="BYOK">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="15" r="4"/>
+            <path d="M11 12l9-9"/>
+            <path d="M17 6l3 3"/>
+            <path d="M15 8l2 2"/>
+          </svg>
         </button>
-        <button class="dock-item" data-page="windows" data-shortcut="Ctrl+4">
-          <span class="dock-icon">❖</span>
-          <span class="dock-label">Windows</span>
+        <button class="dock-item" type="button" data-page="windows" data-shortcut="Ctrl+4" data-label="Windows (Ctrl+4)" aria-label="Windows">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
         </button>
-        <button id="hudToggleBtn" class="dock-item" type="button" title="Compact Always-on-Top HUD (Ctrl+H)">
-          <span class="dock-icon">◉</span>
-          <span class="dock-label">HUD</span>
+        <span class="dock-sep" aria-hidden="true"></span>
+        <button id="hudToggleBtn" class="dock-item dock-item-accent" type="button" data-label="Compact HUD (Ctrl+H)" aria-label="Toggle Compact HUD">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="4"/>
+            <circle cx="12" cy="12" r="2.2"/>
+          </svg>
         </button>
       </div>
     </nav>

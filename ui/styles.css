@@ -690,58 +690,112 @@ input:focus {
   color: var(--text-secondary);
 }
 
-/* Davish-Inspired Floating OS Dock */
+/* Floating Pill Icon Dock */
 .os-dock-wrap {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 12px;
+  bottom: 14px;
   display: flex;
   justify-content: center;
   pointer-events: none;
+  z-index: 30;
 }
 
 .os-dock {
   pointer-events: auto;
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 6px 12px;
-  border-radius: 18px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 999px;
+  background: rgba(24, 24, 28, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.10);
   backdrop-filter: blur(22px);
-  box-shadow: var(--shadow-os);
+  -webkit-backdrop-filter: blur(22px);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);
 }
 
 .dock-item {
-  border: 1px solid transparent;
-  background: var(--bg-elevated);
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border: none;
+  background: transparent;
   color: var(--text-secondary);
-  border-radius: 12px;
-  padding: 6px 14px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
   cursor: pointer;
   transform-origin: bottom center;
   will-change: transform;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  transition: color 0.16s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.dock-item:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .dock-item.active {
-  border-color: var(--accent-primary);
   color: var(--accent-primary);
-  background: rgba(255, 199, 153, 0.1);
+  background: rgba(232, 184, 146, 0.15);
 }
 
-.dock-icon {
-  font-size: 14px;
+.dock-item.active::after {
+  content: "";
+  position: absolute;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--accent-primary);
 }
 
-.dock-label {
-  font-size: 12px;
+.dock-item-accent {
+  background: var(--accent-primary);
+  color: #141210;
+}
+
+.dock-item-accent:hover {
+  background: var(--accent-primary);
+  color: #141210;
+  filter: brightness(1.06);
+}
+
+.dock-item-accent.active::after {
+  background: #141210;
+}
+
+.dock-sep {
+  width: 1px;
+  height: 22px;
+  background: rgba(255, 255, 255, 0.12);
+  margin: 0 3px;
+}
+
+.dock-item::before {
+  content: attr(data-label);
+  position: absolute;
+  bottom: calc(100% + 9px);
+  left: 50%;
+  transform: translateX(-50%) translateY(3px);
+  padding: 4px 9px;
+  border-radius: 8px;
+  font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-primary);
+  background: rgba(28, 28, 32, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.16s ease;
+}
+
+.dock-item:hover::before {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
 }
 
 @media (max-width: 980px) {
@@ -780,10 +834,11 @@ input:focus {
     bottom: 8px;
   }
   .os-dock {
-    padding: 5px 10px;
+    padding: 5px 8px;
   }
   .dock-item {
-    padding: 5px 11px;
+    width: 38px;
+    height: 38px;
   }
 }
 
@@ -826,15 +881,44 @@ input:focus {
   color: #0f172a;
 }
 
+[data-theme="light"] .os-dock {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.10);
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14);
+}
+
 [data-theme="light"] .dock-item {
-  background: rgba(241, 245, 249, 0.9);
-  color: #334155;
+  background: transparent;
+  color: #475569;
+}
+
+[data-theme="light"] .dock-item:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
 }
 
 [data-theme="light"] .dock-item.active {
-  background: rgba(37, 99, 235, 0.12);
-  border-color: #2563eb;
-  color: #1d4ed8;
+  background: rgba(181, 108, 53, 0.14);
+  color: #9a5724;
+}
+
+[data-theme="light"] .dock-item.active::after {
+  background: #9a5724;
+}
+
+[data-theme="light"] .dock-item-accent {
+  background: #b56c35;
+  color: #ffffff;
+}
+
+[data-theme="light"] .dock-sep {
+  background: rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] .dock-item::before {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.12);
+  color: #0f172a;
 }
 
 [data-theme="light"] .chip,
