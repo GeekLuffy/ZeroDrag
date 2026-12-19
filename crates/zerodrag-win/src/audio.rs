@@ -302,6 +302,116 @@ impl NoiseGateVad {
     }
 }
 
+/// Signals emitted by [`EarlyPauseDetector`] to start or discard speculative transcription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlySignal {
+    None,
+    StartEarly,
+    Invalidate,
+}
+
+/// Fixed 30 ms analysis window for [`EarlyPauseDetector`].
+const EARLY_WINDOW_MS: u32 = 30;
+/// Absolute minimum normalized RMS (~ -45 dBFS) required to count as voice.
+const EARLY_MIN_VOICE_RMS: f32 = 0.0056;
+/// Absolute minimum normalized RMS (~ -51 dBFS) above which audio is no longer quiet.
+const EARLY_MIN_QUIET_RMS: f32 = 0.0028;
+
+/// Asymmetric two-threshold pause detector for starting speech-to-text before endpointing completes.
+#[derive(Debug, Clone)]
+pub struct EarlyPauseDetector {
+    sample_rate_hz: u32,
+    pause_ms: u32,
+    initial_noise_floor: f32,
+    noise_floor: f32,
+    min_voice_rms: f32,
+    min_quiet_rms: f32,
+    heard: bool,
+    silent_samples: u64,
+    triggered: bool,
+    slicer: FrameSlicer,
+}
+
+impl EarlyPauseDetector {
+    /// Creates a new detector using 30 ms windows at `sample_rate_hz`.
+    pub fn new(sample_rate_hz: u32, pause_ms: u32, initial_noise_floor: f32) -> Self {
+        let rate = sample_rate_hz.max(1);
+        let floor = initial_noise_floor.clamp(0.0001, 0.25);
+        let window_samples =
+            ((u64::from(rate) * u64::from(EARLY_WINDOW_MS)) / 1000).max(1) as usize;
+        Self {
+            sample_rate_hz: rate,
+            pause_ms,
+            initial_noise_floor: floor,
+            noise_floor: floor,
+            min_voice_rms: EARLY_MIN_VOICE_RMS,
+            min_quiet_rms: EARLY_MIN_QUIET_RMS,
+            heard: false,
+            silent_samples: 0,
+            triggered: false,
+            slicer: FrameSlicer::new(window_samples),
+        }
+    }
+
+    /// Feeds PCM-16 mono samples (carrying partial 30 ms remainders across calls).
+    pub fn feed(&mut self, samples: &[i16]) -> EarlySignal {
+        let mut invalidated = false;
+
+        for window in self.slicer.push(samples) {
+            let rms = compute_rms_i16(&window);
+            let voice_thresh = self.min_voice_rms.max(self.noise_floor * 4.0);
+            let quiet_thresh = self.min_quiet_rms.max(self.noise_floor * 2.0);
+
+            let is_voice = rms > voice_thresh;
+            let is_sound = !is_voice && rms > quiet_thresh;
+
+            // Update the noise floor only before speech starts so soft trailing
+            // words over steady room noise never raise the floor over themselves.
+            if !self.heard && !is_voice {
+                self.noise_floor = (self.noise_floor * 0.95 + rms * 0.05).clamp(0.0001, 0.25);
+            }
+
+            if !is_voice && !(is_sound && self.heard) {
+                self.silent_samples = self.silent_samples.saturating_add(window.len() as u64);
+                continue;
+            }
+
+            if is_voice {
+                self.heard = true;
+            }
+            self.silent_samples = 0;
+            if self.triggered {
+                self.triggered = false;
+                invalidated = true;
+            }
+        }
+
+        if invalidated {
+            return EarlySignal::Invalidate;
+        }
+
+        if self.heard
+            && !self.triggered
+            && self.silent_samples.saturating_mul(1000)
+                >= u64::from(self.pause_ms).saturating_mul(u64::from(self.sample_rate_hz))
+        {
+            self.triggered = true;
+            return EarlySignal::StartEarly;
+        }
+
+        EarlySignal::None
+    }
+
+    /// Clears speech/pause state and partial window remainder for a new utterance.
+    pub fn reset(&mut self) {
+        self.noise_floor = self.initial_noise_floor;
+        self.heard = false;
+        self.silent_samples = 0;
+        self.triggered = false;
+        self.slicer.clear();
+    }
+}
+
 /// Computes normalized RMS [0.0, 1.0] for a slice of 16-bit PCM samples.
 fn compute_rms_i16(samples: &[i16]) -> f32 {
     if samples.is_empty() {
@@ -1288,6 +1398,55 @@ mod tests {
         assert_eq!(chunks.len(), BARGE_IN_PREROLL_FRAMES + 1);
         assert_eq!(chunks.first(), Some(&(6_000 + 7)));
         assert_eq!(chunks.last(), Some(&(6_000 + 22)));
+    }
+
+    #[test]
+    fn early_pause_triggers_after_quiet_pause() {
+        let mut detector = EarlyPauseDetector::new(16_000, 250, 0.001);
+        let win = 480; // 30 ms at 16 kHz
+
+        // Feed voice in split chunks to exercise remainder carry-over.
+        assert_eq!(detector.feed(&make_frame(6_000, 300)), EarlySignal::None);
+        assert_eq!(detector.feed(&make_frame(6_000, 660)), EarlySignal::None);
+
+        // 8 quiet windows = 240 ms (< 250 ms): must not trigger yet.
+        for i in 0..8 {
+            assert_eq!(
+                detector.feed(&make_frame(0, win)),
+                EarlySignal::None,
+                "StartEarly fired too early at quiet window {i}"
+            );
+        }
+
+        // 9th quiet window = 270 ms (>= 250 ms): emits StartEarly once.
+        assert_eq!(detector.feed(&make_frame(0, win)), EarlySignal::StartEarly);
+        assert_eq!(detector.feed(&make_frame(0, win)), EarlySignal::None);
+    }
+
+    #[test]
+    fn early_pause_invalidates_when_speech_resumes() {
+        let mut detector = EarlyPauseDetector::new(16_000, 250, 0.001);
+        let win = 480; // 30 ms at 16 kHz
+
+        assert_eq!(
+            detector.feed(&make_frame(6_000, win * 2)),
+            EarlySignal::None
+        );
+        assert_eq!(
+            detector.feed(&make_frame(0, win * 9)),
+            EarlySignal::StartEarly
+        );
+
+        // Soft trailing sound (~0.0046 RMS: above quiet_thresh 0.0028, below voice_thresh 0.0056)
+        // must invalidate the early run.
+        assert_eq!(
+            detector.feed(&make_frame(150, win)),
+            EarlySignal::Invalidate
+        );
+
+        // Reset restores initial idle state.
+        detector.reset();
+        assert_eq!(detector.feed(&make_frame(0, win * 10)), EarlySignal::None);
     }
 
     #[test]

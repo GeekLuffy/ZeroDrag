@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{RwLock, mpsc};
 use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, InputInjector, SafetyDecision, SafetyGate};
 use zerodrag_win::audio::{
-    AudioConfig, FrameSlicer, NoiseGateVad, VadEvent, VoiceState, WasapiCapture,
-    WasapiCaptureHandle,
+    AudioConfig, EarlyPauseDetector, EarlySignal, FrameSlicer, NoiseGateVad, VadEvent, VoiceState,
+    WasapiCapture, WasapiCaptureHandle,
 };
 use zerodrag_win::capture::DxgiScreenCapture;
 use zerodrag_win::hooks::SafetyHookState;
@@ -87,7 +87,32 @@ fn has_enough_speech_energy(samples: &[i16], threshold: f32) -> bool {
     false
 }
 
-const CONTEXT_TTL_SECS: u64 = 60;
+const CONTEXT_TTL_SECS: u64 = 15;
+
+fn is_followup_goal(goal: &str) -> bool {
+    let lower = goal.trim().to_ascii_lowercase();
+    const PREFIXES: &[&str] = &["open any", "play the", "click it", "close it", "do it"];
+    if PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    const DEICTIC_WORDS: &[&str] = &[
+        "it", "that", "this", "these", "those", "here", "there", "first", "second", "top", "last",
+        "next", "prev", "previous", "back", "again", "more", "same", "another",
+    ];
+    lower.split_whitespace().any(|w| {
+        let clean = w.trim_matches(|c: char| c.is_ascii_punctuation());
+        DEICTIC_WORDS.contains(&clean)
+    })
+}
+
+fn is_stateless_hardware_cmd(cmd: &zerodrag_core::ActionCommand) -> bool {
+    matches!(
+        cmd,
+        zerodrag_core::ActionCommand::MediaKey { .. }
+            | zerodrag_core::ActionCommand::SetVolume { .. }
+            | zerodrag_core::ActionCommand::ToggleMute
+    )
+}
 
 fn enrich_goal_with_context(
     goal: &str,
@@ -96,6 +121,7 @@ fn enrich_goal_with_context(
     if let Some((ctx, at)) = last_context
         && at.elapsed() <= std::time::Duration::from_secs(CONTEXT_TTL_SECS)
         && !ctx.trim().is_empty()
+        && is_followup_goal(goal)
     {
         format!("[Previous action: {ctx}]\n{goal}")
     } else {
@@ -171,14 +197,41 @@ fn is_noise_transcript(text: &str) -> bool {
         return true;
     }
     let mut words = trimmed.split_whitespace();
-    if let (Some(first), None) = (words.next(), words.next()) {
-        let clean = first.trim_matches(|c: char| c.is_ascii_punctuation());
-        if clean.chars().count() <= 1 {
-            return true;
-        }
-        let lower = clean.to_ascii_lowercase();
-        if !ALLOWED_SINGLE_WORD_COMMANDS.contains(&lower.as_str()) {
-            return true;
+    if let Some(first) = words.next() {
+        let second = words.next();
+        let third = words.next();
+        if second.is_none() {
+            let clean = first.trim_matches(|c: char| c.is_ascii_punctuation());
+            if clean.chars().count() <= 1 {
+                return true;
+            }
+            let lower = clean.to_ascii_lowercase();
+            if !ALLOWED_SINGLE_WORD_COMMANDS.contains(&lower.as_str()) {
+                return true;
+            }
+        } else if third.is_none() {
+            let w1 = first
+                .trim_matches(|c: char| c.is_ascii_punctuation())
+                .to_ascii_lowercase();
+            let w2 = second
+                .unwrap_or_default()
+                .trim_matches(|c: char| c.is_ascii_punctuation())
+                .to_ascii_lowercase();
+            if matches!(
+                (w1.as_str(), w2.as_str()),
+                ("then", "also")
+                    | ("and", "also")
+                    | ("and", "then")
+                    | ("so", "then")
+                    | ("so", "also")
+                    | ("also", "then")
+                    | ("uh", "okay")
+                    | ("um", "okay")
+                    | ("um", "yes")
+                    | ("uh", "yes")
+            ) {
+                return true;
+            }
         }
     }
     false
@@ -387,11 +440,14 @@ pub fn spawn_runtime_workers(
                 // Voice VAD / Push-to-Talk -> Gemini transcription -> goal_tx task.
                 let vad_audio_cfg = audio_cfg.clone();
                 tokio::spawn(async move {
+                    let mut early_detector =
+                        EarlyPauseDetector::new(vad_audio_cfg.sample_rate_hz, 250, 0.005);
                     let mut vad = NoiseGateVad::new(vad_audio_cfg);
                     let mut slicer = FrameSlicer::new(320);
                     let mut live_session = crate::live::PersistentLiveSession::new();
                     let mut speech_buf: Vec<i16> = Vec::new();
                     let mut in_speech = false;
+                    let mut pending_barge_in = false;
                     let mut ptt_buf: Vec<i16> = Vec::new();
                     let mut ptt_active = false;
 
@@ -403,7 +459,9 @@ pub fn spawn_runtime_workers(
                             if !ptt_active {
                                 ptt_active = true;
                                 in_speech = false;
+                                pending_barge_in = false;
                                 vad.reset();
+                                early_detector.reset();
                                 slicer.clear();
                                 speech_buf.clear();
                                 ptt_buf.clear();
@@ -433,9 +491,11 @@ pub fn spawn_runtime_workers(
                             }
                         } else if !voice_enabled.load(Ordering::SeqCst) {
                             vad.reset();
+                            early_detector.reset();
                             slicer.clear();
                             speech_buf.clear();
                             in_speech = false;
+                            pending_barge_in = false;
                             continue;
                         } else {
                             let vstate = if voice_safety.agent_driving.load(Ordering::SeqCst) {
@@ -454,7 +514,9 @@ pub fn spawn_runtime_workers(
                                         VadEvent::SpeechStart => {
                                             if in_post_action_cooldown() {
                                                 vad.reset();
+                                                early_detector.reset();
                                                 in_speech = false;
+                                                pending_barge_in = false;
                                                 speech_buf.clear();
                                                 continue;
                                             }
@@ -472,23 +534,27 @@ pub fn spawn_runtime_workers(
                                         VadEvent::BargeIn => {
                                             if in_post_action_cooldown() {
                                                 vad.reset();
+                                                early_detector.reset();
                                                 in_speech = false;
+                                                pending_barge_in = false;
                                                 speech_buf.clear();
                                                 continue;
                                             }
-                                            voice_safety.aborted.store(true, Ordering::SeqCst);
+                                            pending_barge_in = true;
                                             in_speech = true;
                                             speech_buf.clear();
                                             let _ = voice_ui_tx.send(UiEvent::Status {
-                                                message: "Barge-in: interrupted current action."
+                                                message: "Listening: possible barge-in..."
                                                     .to_string(),
                                             });
                                         }
                                         VadEvent::SpeechEnd => {
                                             in_speech = false;
+                                            early_detector.reset();
                                             let Some(trimmed) = trim_and_check_speech(&speech_buf)
                                             else {
                                                 speech_buf.clear();
+                                                pending_barge_in = false;
                                                 continue;
                                             };
                                             if !has_enough_speech_energy(
@@ -496,12 +562,32 @@ pub fn spawn_runtime_workers(
                                                 audio_cfg.vad_rms_threshold,
                                             ) {
                                                 speech_buf.clear();
+                                                pending_barge_in = false;
                                                 continue;
                                             }
                                             pending_utterance = Some(trimmed.to_vec());
                                             speech_buf.clear();
                                         }
                                     }
+                                }
+                                if early_detector.feed(&frame) == EarlySignal::StartEarly
+                                    && in_speech
+                                    && pending_utterance.is_none()
+                                    && let Some(trimmed) = trim_and_check_speech(&speech_buf)
+                                        .filter(|t| {
+                                            has_enough_speech_energy(t, audio_cfg.vad_rms_threshold)
+                                        })
+                                        .map(|t| t.to_vec())
+                                {
+                                    pending_utterance = Some(trimmed);
+                                    speech_buf.clear();
+                                    vad.reset();
+                                    in_speech = false;
+                                    early_detector.reset();
+                                    append_log(
+                                        "INFO",
+                                        "Early pause detected (250ms); dispatching utterance",
+                                    );
                                 }
                             }
                         }
@@ -510,6 +596,7 @@ pub fn spawn_runtime_workers(
                             continue;
                         };
                         let Ok(key) = vault::read_secret("gemini", "default") else {
+                            pending_barge_in = false;
                             let _ = voice_ui_tx.send(UiEvent::Status {
                                 message: "Heard speech — paste & verify a Gemini API key first."
                                     .to_string(),
@@ -549,11 +636,20 @@ pub fn spawn_runtime_workers(
                         };
                         match transcribe_res {
                             Ok(goal) if is_noise_transcript(&goal) => {
+                                pending_barge_in = false;
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: "Listening...".to_string(),
                                 });
                             }
                             Ok(goal) => {
+                                if pending_barge_in {
+                                    pending_barge_in = false;
+                                    voice_safety.aborted.store(true, Ordering::SeqCst);
+                                    let _ = voice_ui_tx.send(UiEvent::Status {
+                                        message: "Barge-in: interrupted current action."
+                                            .to_string(),
+                                    });
+                                }
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: format!("Heard: \"{goal}\""),
                                 });
@@ -564,6 +660,7 @@ pub fn spawn_runtime_workers(
                                 let _ = voice_goal_tx.send((goal, mode));
                             }
                             Err(err) => {
+                                pending_barge_in = false;
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: format!("Voice skipped: {err}"),
                                 });
@@ -574,7 +671,8 @@ pub fn spawn_runtime_workers(
 
                 // Goal execution loop with short-term cross-turn context memory.
                 let mut last_context: Option<(String, std::time::Instant)> = None;
-                let mut last_local_cmd: Option<zerodrag_core::ActionCommand> = None;
+                let mut last_local_cmd: Option<(zerodrag_core::ActionCommand, std::time::Instant)> =
+                    None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
                     let resolved = resolve_custom_alias(&raw_goal, &custom_aliases);
                     let (goal_slice, quit_after) = split_trailing_quit_self(&resolved);
@@ -596,8 +694,11 @@ pub fn spawn_runtime_workers(
                             "again" | "do it again" | "one more time" | "a little more"
                         ) {
                             last_local_cmd
-                                .clone()
-                                .map(zerodrag_core::FastPathPlan::Single)
+                                .as_ref()
+                                .filter(|(_, at)| {
+                                    at.elapsed() <= std::time::Duration::from_secs(CONTEXT_TTL_SECS)
+                                })
+                                .map(|(cmd, _)| zerodrag_core::FastPathPlan::Single(cmd.clone()))
                         } else {
                             zerodrag_core::fast_path::try_resolve_local(&goal)
                         }
@@ -628,13 +729,6 @@ pub fn spawn_runtime_workers(
 
                             let line =
                                 zerodrag_core::fast_path::format_action_command(&step.command);
-                            if !matches!(
-                                step.command,
-                                zerodrag_core::ActionCommand::Done { .. }
-                                    | zerodrag_core::ActionCommand::AskUser { .. }
-                            ) {
-                                last_local_cmd = Some(step.command.clone());
-                            }
                             if let zerodrag_core::ActionCommand::Done { ref summary } = step.command
                             {
                                 append_log("INFO", &format!("Done: {summary}"));
@@ -648,6 +742,18 @@ pub fn spawn_runtime_workers(
                                 SafetyDecision::Allow => {
                                     match injector.execute(&step.command).await {
                                         Ok(()) => {
+                                            if is_stateless_hardware_cmd(&step.command) {
+                                                last_local_cmd = None;
+                                            } else if !matches!(
+                                                step.command,
+                                                zerodrag_core::ActionCommand::Done { .. }
+                                                    | zerodrag_core::ActionCommand::AskUser { .. }
+                                            ) {
+                                                last_local_cmd = Some((
+                                                    step.command.clone(),
+                                                    std::time::Instant::now(),
+                                                ));
+                                            }
                                             if mode == AgentMode::Drive {
                                                 last_action_ms
                                                     .store(now_epoch_ms(), Ordering::SeqCst);
@@ -697,13 +803,28 @@ pub fn spawn_runtime_workers(
 
                         worker_safety.set_driving(false);
                         if completed {
-                            last_context = Some((done_summary.clone(), std::time::Instant::now()));
+                            let lower_summary = done_summary.to_ascii_lowercase();
+                            let stateless_local = lower_summary.contains("media")
+                                || lower_summary.contains("playback")
+                                || lower_summary.contains("volume")
+                                || lower_summary.contains("mute")
+                                || lower_summary.contains("stop")
+                                || lower_summary.contains("pause");
+                            if stateless_local {
+                                last_context = None;
+                            } else {
+                                last_context =
+                                    Some((done_summary.clone(), std::time::Instant::now()));
+                            }
                             if total_steps > 1 {
                                 append_log("INFO", &done_summary);
                                 let _ = ui_tx.send(UiEvent::Status {
                                     message: done_summary,
                                 });
                             }
+                        } else {
+                            last_context = None;
+                            last_local_cmd = None;
                         }
                         if !fallback_to_planner {
                             if quit_after && !worker_safety.is_aborted() {
@@ -774,7 +895,19 @@ pub fn spawn_runtime_workers(
                                     }
                                 }
                                 AgentEvent::ExecutedAction { line } => {
-                                    last_context = Some((line.clone(), std::time::Instant::now()));
+                                    let lower_line = line.to_ascii_lowercase();
+                                    let stateless = lower_line.starts_with("media ")
+                                        || lower_line.starts_with("set_volume ")
+                                        || lower_line == "mute"
+                                        || lower_line.contains("volume_up")
+                                        || lower_line.contains("volume_down")
+                                        || lower_line.contains("volume_mute");
+                                    if stateless {
+                                        last_context = None;
+                                    } else {
+                                        last_context =
+                                            Some((line.clone(), std::time::Instant::now()));
+                                    }
                                     if mode == AgentMode::Drive {
                                         last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
                                     }
@@ -904,6 +1037,10 @@ mod tests {
         assert_eq!(
             enrich_goal_with_context("open any post", None),
             "open any post"
+        );
+        assert_eq!(
+            enrich_goal_with_context("open spotify", Some(&fresh)),
+            "open spotify"
         );
     }
 

@@ -51,6 +51,73 @@ const VISUAL_OR_AMBIGUOUS_CUES: &[&str] = &[
     "play",
 ];
 
+const KNOWN_WEB_DOMAINS: &[&str] = &[
+    "youtube.com",
+    "gmail.com",
+    "google.com",
+    "github.com",
+    "reddit.com",
+    "x.com",
+    "twitter.com",
+    "linkedin.com",
+    "spotify.com",
+    "netflix.com",
+    "amazon.com",
+    "wikipedia.org",
+    "instagram.com",
+    "whatsapp.com",
+    "discord.com",
+    "notion.so",
+    "figma.com",
+    "stackoverflow.com",
+    "chatgpt.com",
+    "openai.com",
+    "claude.ai",
+    "mail.google.com",
+    "docs.google.com",
+    "sheets.google.com",
+    "drive.google.com",
+    "meet.google.com",
+    "gemini.google.com",
+    "outlook.com",
+    "office.com",
+    "slack.com",
+    "twitch.tv",
+    "zoom.us",
+    "facebook.com",
+    "docs.rs",
+];
+
+fn is_known_bare_domain(target_lower: &str) -> bool {
+    let authority = target_lower
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(target_lower);
+    let host = authority.split(':').next().unwrap_or(authority);
+    KNOWN_WEB_DOMAINS.iter().any(|&domain| {
+        host == domain
+            || host
+                .strip_suffix(domain)
+                .is_some_and(|prefix| prefix.ends_with('.'))
+    })
+}
+
+fn is_valid_localhost_url(target_lower: &str) -> bool {
+    let authority = target_lower
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(target_lower);
+    if authority == "localhost" {
+        return true;
+    }
+    let Some(port_str) = authority.strip_prefix("localhost:") else {
+        return false;
+    };
+    !port_str.is_empty()
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().is_ok_and(|p| p >= 1)
+}
+
 /// Attempts to resolve a user goal locally in <50ms without calling any LLM API.
 /// Returns `None` for visual, ambiguous, or multi-step reasoning tasks.
 pub fn try_resolve_local(goal: &str) -> Option<FastPathPlan> {
@@ -580,10 +647,18 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: target.to_string(),
             }));
         }
-        if target_lower.starts_with("localhost:") {
-            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
-                url: format!("http://{target}"),
-            }));
+        if target_lower == "localhost"
+            || target_lower.starts_with("localhost:")
+            || target_lower.starts_with("localhost/")
+            || target_lower.starts_with("localhost?")
+            || target_lower.starts_with("localhost#")
+        {
+            if is_valid_localhost_url(&target_lower) {
+                return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                    url: format!("http://{target}"),
+                }));
+            }
+            return None;
         }
         if target.contains('.') {
             if FILE_EXTENSIONS
@@ -592,9 +667,12 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
             {
                 return None;
             }
-            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
-                url: format!("https://{target}"),
-            }));
+            if target_lower.starts_with("www.") || is_known_bare_domain(&target_lower) {
+                return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                    url: format!("https://{target}"),
+                }));
+            }
+            return None;
         }
     }
 
@@ -1233,9 +1311,9 @@ mod tests {
             }))
         );
         assert_eq!(
-            try_resolve_local("open example.com."),
+            try_resolve_local("open github.com."),
             Some(FastPathPlan::Single(ActionCommand::OpenUrl {
-                url: "https://example.com".into()
+                url: "https://github.com".into()
             }))
         );
         assert_eq!(
@@ -1525,5 +1603,35 @@ mod tests {
                 action: MediaAction::Stop,
             }))
         );
+    }
+
+    #[test]
+    fn guards_unknown_bare_domains() {
+        assert_eq!(try_resolve_local("open melovchevs.com"), None);
+        assert_eq!(
+            try_resolve_local("open github.com"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://github.com".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open www.example.com"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://www.example.com".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open https://example.org"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://example.org".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open localhost:3000"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "http://localhost:3000".into(),
+            }))
+        );
+        assert_eq!(try_resolve_local("open localhost:abc"), None);
     }
 }

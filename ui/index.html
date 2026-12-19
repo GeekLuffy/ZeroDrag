@@ -34,21 +34,11 @@
       </div>
 
       <div class="titlebar-center" data-tauri-drag-region>
-        <span id="statusPill" class="pill pill-status">
-          <span class="status-dot"></span>
-          <span id="statusText">Ready</span>
-        </span>
-
         <div class="segmented" role="group" aria-label="Agent Mode">
           <button class="seg-btn" data-mode="Guide">Guide</button>
           <button class="seg-btn" data-mode="DryRun">Dry-Run</button>
           <button class="seg-btn active" data-mode="Drive">Drive</button>
         </div>
-
-        <button id="voiceToggleBtn" class="pill pill-voice" title="Start or Stop ZeroDrag voice listening">
-          <span class="voice-dot"></span>
-          <span id="voiceLabel">Start</span>
-        </button>
       </div>
 
       <div class="titlebar-controls">
@@ -65,6 +55,25 @@
       <section id="page-command" class="page active" aria-label="Command Workspace">
         <div class="command-grid">
           <div class="panel panel-main">
+            <!-- Command Control Bar -->
+            <div class="command-hero-bar">
+              <div class="command-hero-left">
+                <span id="statusPill" class="pill pill-status">
+                  <span class="status-dot"></span>
+                  <span id="statusText">Ready</span>
+                </span>
+              </div>
+              <div class="command-hero-right">
+                <span id="activeModelPill" class="pill pill-model" title="Click to choose your AI model">
+                  gemini · gemini-3.5-flash-lite
+                </span>
+                <button id="voiceToggleBtn" class="pill pill-voice" type="button" title="Start or Stop ZeroDrag voice listening">
+                  <span class="voice-dot"></span>
+                  <span id="voiceLabel">Start</span>
+                </button>
+              </div>
+            </div>
+
             <div class="composer-card">
               <form id="goalForm" class="composer-row">
                 <input
@@ -74,7 +83,7 @@
                   autocomplete="off"
                 />
                 <button id="runGoalBtn" type="submit" class="btn btn-primary">Run</button>
-                <button id="stopAgentBtn" type="button" class="btn btn-danger" title="Abort current run (Esc×2)">Stop</button>
+                <button id="stopAgentBtn" type="button" class="btn btn-danger" title="Abort current run (Esc×2)">Stop Task</button>
               </form>
               <div class="quick-row">
                 <span class="quick-label">Quick:</span>
@@ -105,9 +114,6 @@
             <div class="panel-subhead">
               <span>Activity</span>
               <div class="row-actions">
-                <span id="activeModelPill" class="pill pill-model" title="Click to choose your AI model">
-                  gemini · gemini-3.5-flash-lite
-                </span>
                 <button id="toggleInspectorBtn" class="btn btn-xs btn-ghost" aria-pressed="false" title="Show or hide clickable screen items">On Screen</button>
                 <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost hidden">Refresh</button>
               </div>
