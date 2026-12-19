@@ -16,6 +16,8 @@ pub struct UserConfig {
     pub custom_aliases: BTreeMap<String, String>,
     pub live_voice_enabled: bool,
     pub live_model: String,
+    pub auto_startup: bool,
+    pub show_cursor_movement: bool,
 }
 
 impl Default for UserConfig {
@@ -30,6 +32,8 @@ impl Default for UserConfig {
             custom_aliases: BTreeMap::new(),
             live_voice_enabled: false,
             live_model: "gemini-live-duplex-1".to_string(),
+            auto_startup: false,
+            show_cursor_movement: true,
         }
     }
 }
@@ -75,6 +79,45 @@ pub fn save_user_config(cfg: &UserConfig) -> Result<(), String> {
     let path = default_config_path()
         .ok_or_else(|| "APPDATA is not set; cannot determine config path".to_string())?;
     save_config_to(&path, cfg)
+}
+
+/// Syncs Windows auto-startup via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+pub fn set_auto_startup(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const VALUE_NAME: &str = "ZeroDrag";
+
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("resolve executable path failed: {e}"))?;
+            let quoted = format!("\"{}\"", exe.display());
+            let status = std::process::Command::new("reg")
+                .args([
+                    "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &quoted, "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("failed to run reg add: {e}"))?;
+            if !status.success() {
+                return Err("failed to enable Windows auto-startup".to_string());
+            }
+        } else {
+            // Treat missing value as success when disabling auto-startup.
+            let _ = std::process::Command::new("reg")
+                .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +212,8 @@ mod tests {
             custom_aliases: BTreeMap::new(),
             live_voice_enabled: true,
             live_model: "gemini-live-duplex-1".to_string(),
+            auto_startup: true,
+            show_cursor_movement: false,
         };
         cfg.custom_aliases
             .insert("notes".to_string(), "open notepad".to_string());

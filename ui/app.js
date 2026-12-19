@@ -523,6 +523,8 @@
     const settingsStatus = document.getElementById("settingsStatus");
     const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
     const cfgLiveVoiceEnabled = document.getElementById("cfgLiveVoiceEnabled");
+    const cfgShowCursorMovement = document.getElementById("cfgShowCursorMovement");
+    const cfgAutoStartup = document.getElementById("cfgAutoStartup");
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
     const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
@@ -545,6 +547,8 @@
         loadedUserConfig = cfg || {};
         cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
         cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
+        cfgShowCursorMovement.checked = loadedUserConfig.show_cursor_movement !== false;
+        cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
         cfgLiveModel.value = loadedUserConfig.live_model ?? "";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
@@ -563,6 +567,8 @@
         ...base,
         fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
         live_voice_enabled: Boolean(cfgLiveVoiceEnabled.checked),
+        show_cursor_movement: Boolean(cfgShowCursorMovement.checked),
+        auto_startup: Boolean(cfgAutoStartup.checked),
         live_model: cfgLiveModel.value.trim(),
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,

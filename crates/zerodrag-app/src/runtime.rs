@@ -220,7 +220,8 @@ pub fn build_live_agent(
     let planner = MultiProviderPlanner::new(planner_config);
     let screen = DxgiScreenCapture::new(0);
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
-    let injector = WinInputInjector::new(Arc::clone(&safety_state));
+    let injector = WinInputInjector::new(Arc::clone(&safety_state))
+        .with_smooth_cursor(crate::config::load_user_config().show_cursor_movement);
 
     Ok(AgentLoop {
         mode,
@@ -262,6 +263,7 @@ pub fn spawn_runtime_workers(
     let custom_aliases = user_cfg.custom_aliases;
     let live_voice_enabled = user_cfg.live_voice_enabled;
     let live_model = user_cfg.live_model;
+    let show_cursor_movement = user_cfg.show_cursor_movement;
 
     let (goal_tx, mut goal_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(64);
@@ -492,7 +494,8 @@ pub fn spawn_runtime_workers(
                         && mode != AgentMode::Guide
                         && let Some(plan) = zerodrag_core::fast_path::try_resolve_local(&goal)
                     {
-                        let injector = WinInputInjector::new(Arc::clone(&worker_safety));
+                        let injector = WinInputInjector::new(Arc::clone(&worker_safety))
+                            .with_smooth_cursor(show_cursor_movement);
                         let gate = SafetyGate;
                         let (steps, done_summary) = plan.into_steps();
                         let total_steps = steps.len();

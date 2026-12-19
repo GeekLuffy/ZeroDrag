@@ -217,6 +217,7 @@ fn get_user_config() -> crate::config::UserConfig {
 
 #[tauri::command]
 fn save_user_config(config: crate::config::UserConfig) -> Result<(), String> {
+    crate::config::set_auto_startup(config.auto_startup)?;
     crate::config::save_user_config(&config)
 }
 
