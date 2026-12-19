@@ -564,7 +564,7 @@
       }
     });
 
-    // Dedicated Settings page (preserves all non-exposed UserConfig fields on save)
+    // Dedicated Settings page with sidebar tabs + auto-save (preserves all unexposed UserConfig fields)
     const settingsSaveBtn = document.getElementById("settingsSaveBtn");
     const settingsStatus = document.getElementById("settingsStatus");
     const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
@@ -576,14 +576,26 @@
     const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
     let loadedUserConfig = null;
 
+    document.querySelectorAll(".settings-nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.settingsTab;
+        if (!tab) return;
+        document.querySelectorAll(".settings-nav-item").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        document.querySelectorAll(".settings-pane").forEach((pane) => {
+          pane.classList.toggle("active", pane.dataset.settingsPane === tab);
+        });
+      });
+    });
+
     function setSettingsStatus(text, kind = "") {
       if (!settingsStatus) return;
       settingsStatus.textContent = text;
-      settingsStatus.className = kind ? `feedback-msg ${kind}` : "feedback-msg";
+      settingsStatus.className = kind ? `settings-nav-status feedback-msg ${kind}` : "settings-nav-status feedback-msg";
     }
 
     async function loadUserConfig() {
-      setSettingsStatus("Loading...");
       try {
         if (!invoke) {
           setSettingsStatus("Backend unavailable.", "error");
@@ -595,7 +607,7 @@
         cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
         cfgShowCursorMovement.checked = loadedUserConfig.show_cursor_movement !== false;
         cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
-        cfgLiveModel.value = loadedUserConfig.live_model ?? "";
+        cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
         setSettingsStatus("");
@@ -604,28 +616,46 @@
       }
     }
 
-    settingsSaveBtn?.addEventListener("click", async () => {
+    async function saveUserConfigNow(label = "Saved") {
       if (!invoke) return;
       const base = loadedUserConfig ? { ...loadedUserConfig } : {};
       const vad = Number.parseFloat(cfgVadRmsThreshold.value);
       const steps = Number.parseInt(cfgMaxAgentSteps.value, 10);
+      const modelVal = cfgLiveModel.value.trim() || "gemini-live-duplex-1";
       const merged = {
         ...base,
         fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
         live_voice_enabled: Boolean(cfgLiveVoiceEnabled.checked),
         show_cursor_movement: Boolean(cfgShowCursorMovement.checked),
         auto_startup: Boolean(cfgAutoStartup.checked),
-        live_model: cfgLiveModel.value.trim(),
+        live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
       };
       try {
         await invoke("save_user_config", { config: merged });
         loadedUserConfig = merged;
-        setSettingsStatus("Saved. Restart ZeroDrag to apply runtime changes.", "ok");
+        cfgLiveModel.value = modelVal;
+        setSettingsStatus(label, "ok");
       } catch (err) {
         setSettingsStatus(`Error: ${err}`, "error");
       }
+    }
+
+    [
+      cfgFastPathEnabled,
+      cfgLiveVoiceEnabled,
+      cfgShowCursorMovement,
+      cfgAutoStartup,
+      cfgLiveModel,
+      cfgVadRmsThreshold,
+      cfgMaxAgentSteps,
+    ].forEach((el) => {
+      el?.addEventListener("change", () => saveUserConfigNow("Saved"));
+    });
+
+    settingsSaveBtn?.addEventListener("click", () => {
+      saveUserConfigNow("Saved · restart for runtime");
     });
 
     // Tauri backend bootstrap & event stream
@@ -640,6 +670,7 @@
       document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
       document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
       selectProviderCard(boot.active_provider);
+      loadUserConfig();
       refreshUia();
       runUpdateCheck(false);
       setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);

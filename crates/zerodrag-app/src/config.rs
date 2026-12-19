@@ -69,8 +69,12 @@ pub fn save_config_to(path: &Path, cfg: &UserConfig) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
     }
-    let json =
-        serde_json::to_string_pretty(cfg).map_err(|e| format!("serialize config failed: {e}"))?;
+    let mut normalized = cfg.clone();
+    if normalized.live_model.trim().is_empty() {
+        normalized.live_model = UserConfig::default().live_model;
+    }
+    let json = serde_json::to_string_pretty(&normalized)
+        .map_err(|e| format!("serialize config failed: {e}"))?;
     std::fs::write(path, json).map_err(|e| format!("write config failed: {e}"))
 }
 

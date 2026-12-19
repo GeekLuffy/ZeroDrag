@@ -233,86 +233,224 @@
       </section>
 
       <section id="page-settings" class="page" aria-label="Settings">
-        <div class="windows-grid">
-          <div class="panel">
-            <div class="panel-subhead">
-              <span>Runtime &amp; Voice</span>
-              <span class="mono-muted">Hold Right Ctrl to talk</span>
-            </div>
-            <div class="form-stack">
-              <label class="toggle-row">
-                <span>Fast path enabled</span>
-                <input id="cfgFastPathEnabled" type="checkbox" />
-              </label>
-
-              <label class="toggle-row">
-                <span>Live voice enabled</span>
-                <input id="cfgLiveVoiceEnabled" type="checkbox" />
-              </label>
-
-              <label class="toggle-row">
-                <span>Show cursor movement</span>
-                <input id="cfgShowCursorMovement" type="checkbox" />
-              </label>
-
-              <label class="toggle-row">
-                <span>Auto-startup on login</span>
-                <input id="cfgAutoStartup" type="checkbox" />
-              </label>
-
-              <label class="field-label">
-                <span>Live model</span>
-                <input id="cfgLiveModel" type="text" placeholder="gemini-live-duplex-1" autocomplete="off" />
-              </label>
-
-              <label class="field-label">
-                <span>VAD RMS threshold</span>
-                <input id="cfgVadRmsThreshold" type="number" min="0.001" max="0.5" step="0.001" />
-              </label>
-
-              <label class="field-label">
-                <span>Max agent steps</span>
-                <input id="cfgMaxAgentSteps" type="number" min="1" max="100" step="1" />
-              </label>
-            </div>
-
-            <div class="settings-footer">
-              <span id="settingsStatus" class="feedback-msg"></span>
-              <button id="settingsSaveBtn" type="button" class="btn btn-primary">Save</button>
-            </div>
-          </div>
-
-          <div class="panel">
-            <div class="panel-subhead">
+        <div class="settings-shell">
+          <aside class="settings-nav" aria-label="Settings Sections">
+            <div class="settings-nav-group">Preferences</div>
+            <button class="settings-nav-item active" type="button" data-settings-tab="general">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>General</span>
+            </button>
+            <button class="settings-nav-item" type="button" data-settings-tab="appearance">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 7a5 5 0 0 1 0 10"/></svg>
               <span>Appearance</span>
-            </div>
-            <div class="safety-cards">
-              <div class="info-row">
-                <span>High-Contrast Labels</span>
-                <button id="contrastToggleBtn" class="btn btn-xs btn-ghost">Normal</button>
-              </div>
-              <div class="info-row">
-                <span>Interface Density</span>
-                <button id="densityToggleBtn" class="btn btn-xs btn-ghost">Comfortable</button>
-              </div>
-              <div class="info-row">
-                <span>Reduced Motion</span>
-                <button id="motionToggleBtn" class="btn btn-xs btn-ghost">Full</button>
-              </div>
-            </div>
+            </button>
+            <button class="settings-nav-item" type="button" data-settings-tab="voice">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+              <span>Voice</span>
+            </button>
+            <button class="settings-nav-item" type="button" data-settings-tab="shortcuts">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/></svg>
+              <span>Shortcuts</span>
+            </button>
+            <div class="settings-nav-spacer"></div>
+            <div id="settingsStatus" class="settings-nav-status feedback-msg"></div>
+          </aside>
 
-            <div class="panel-subhead section-gap">
-              <span>Updates</span>
-              <span id="updateStatusText" class="mono-muted">v1.1.0</span>
-            </div>
-            <div class="safety-cards">
-              <div class="info-row">
-                <span>GitHub Releases</span>
-                <div class="row-actions">
-                  <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
-                  <button id="openUpdateBtn" class="btn btn-xs btn-primary hidden">Update</button>
+          <div class="settings-content">
+            <!-- General -->
+            <div class="settings-pane active" data-settings-pane="general">
+              <div class="settings-header">
+                <h2>General</h2>
+                <p>Configure runtime behavior, cursor motion, startup, and updates.</p>
+              </div>
+
+              <div class="setting-section-title">Application</div>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Fast path execution</div>
+                    <div class="setting-desc">Run common app launches and shortcuts locally without calling the LLM.</div>
+                  </div>
+                  <label class="switch">
+                    <input id="cfgFastPathEnabled" type="checkbox" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Show cursor movement</div>
+                    <div class="setting-desc">Smoothly glide the pointer to targets before clicking in Drive mode.</div>
+                  </div>
+                  <label class="switch">
+                    <input id="cfgShowCursorMovement" type="checkbox" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Auto-startup on login</div>
+                    <div class="setting-desc">Launch ZeroDrag automatically when you sign in to Windows.</div>
+                  </div>
+                  <label class="switch">
+                    <input id="cfgAutoStartup" type="checkbox" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Max agent steps</div>
+                    <div class="setting-desc">Upper limit on actions per single goal before stopping automatically.</div>
+                  </div>
+                  <input id="cfgMaxAgentSteps" class="setting-num" type="number" min="1" max="100" step="1" />
                 </div>
               </div>
+
+              <div class="setting-section-title">Version</div>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">GitHub Releases</div>
+                    <div id="updateStatusText" class="setting-desc">v1.1.0</div>
+                  </div>
+                  <div class="row-actions">
+                    <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
+                    <button id="openUpdateBtn" class="btn btn-xs btn-primary hidden">Update</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Appearance -->
+            <div class="settings-pane" data-settings-pane="appearance">
+              <div class="settings-header">
+                <h2>Appearance</h2>
+                <p>Customize ZeroDrag's visual theme, contrast, density, and motion.</p>
+              </div>
+
+              <div class="setting-section-title">Display</div>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">High-Contrast Labels</div>
+                    <div class="setting-desc">Sharpen border lines and secondary text readability.</div>
+                  </div>
+                  <button id="contrastToggleBtn" class="btn btn-xs btn-ghost">Normal</button>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Interface Density</div>
+                    <div class="setting-desc">Adjust panel padding between comfortable and compact spacing.</div>
+                  </div>
+                  <button id="densityToggleBtn" class="btn btn-xs btn-ghost">Comfortable</button>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Reduced Motion</div>
+                    <div class="setting-desc">Disable dock magnification and UI transitions.</div>
+                  </div>
+                  <button id="motionToggleBtn" class="btn btn-xs btn-ghost">Full</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Voice -->
+            <div class="settings-pane" data-settings-pane="voice">
+              <div class="settings-header">
+                <h2>Voice</h2>
+                <p>Configure live duplex transcription, push-to-talk, and noise gating.</p>
+              </div>
+
+              <div class="setting-section-title">Voice mode</div>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Live voice (WebSocket)</div>
+                    <div class="setting-desc">Keep a persistent Gemini Live session open across utterances.</div>
+                  </div>
+                  <label class="switch">
+                    <input id="cfgLiveVoiceEnabled" type="checkbox" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Live model</div>
+                    <div class="setting-desc">Model ID used for persistent WebSocket transcription.</div>
+                  </div>
+                  <input id="cfgLiveModel" class="setting-input" type="text" placeholder="gemini-live-duplex-1" autocomplete="off" />
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">VAD RMS threshold</div>
+                    <div class="setting-desc">Higher values ignore quieter background noise in continuous mode.</div>
+                  </div>
+                  <input id="cfgVadRmsThreshold" class="setting-num" type="number" min="0.001" max="0.5" step="0.001" />
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Push-to-Talk hotkey</div>
+                    <div class="setting-desc">Hold to record directly even while continuous listening is paused.</div>
+                  </div>
+                  <kbd class="kbd-chip">Right Ctrl</kbd>
+                </div>
+              </div>
+            </div>
+
+            <!-- Shortcuts -->
+            <div class="settings-pane" data-settings-pane="shortcuts">
+              <div class="settings-header">
+                <h2>Shortcuts</h2>
+                <p>Keyboard shortcuts for quick navigation and emergency control.</p>
+              </div>
+
+              <div class="setting-section-title">Navigation &amp; Control</div>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">Command Workspace</div></div>
+                  <kbd class="kbd-chip">Ctrl + 1</kbd>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">Execution Logs</div></div>
+                  <kbd class="kbd-chip">Ctrl + 2</kbd>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">BYOK &amp; Models</div></div>
+                  <kbd class="kbd-chip">Ctrl + 3</kbd>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">Windows &amp; Safety</div></div>
+                  <kbd class="kbd-chip">Ctrl + 4</kbd>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">Settings</div></div>
+                  <kbd class="kbd-chip">Ctrl + 5</kbd>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">Toggle Compact HUD</div></div>
+                  <kbd class="kbd-chip">Ctrl + H</kbd>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">Push-to-Talk</div></div>
+                  <kbd class="kbd-chip">Right Ctrl</kbd>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta"><div class="setting-title">Emergency Kill Switch</div></div>
+                  <kbd class="kbd-chip">Esc × 2</kbd>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-footer-bar">
+              <span class="mono-muted">Changes auto-save to config.json · Restart applies runtime defaults</span>
+              <button id="settingsSaveBtn" type="button" class="btn btn-xs btn-primary">Save</button>
             </div>
           </div>
         </div>
