@@ -338,6 +338,7 @@ pub fn spawn_runtime_workers(
     let user_cfg = crate::config::load_user_config();
     let audio_cfg = AudioConfig {
         vad_rms_threshold: user_cfg.vad_rms_threshold,
+        endpoint_silence_ms: 550,
         barge_in_speech_ms: user_cfg.barge_in_speech_ms,
         ..AudioConfig::default()
     };
@@ -485,15 +486,20 @@ pub fn spawn_runtime_workers(
                                         }
                                         VadEvent::SpeechEnd => {
                                             in_speech = false;
+                                            let Some(trimmed) = trim_and_check_speech(&speech_buf)
+                                            else {
+                                                speech_buf.clear();
+                                                continue;
+                                            };
                                             if !has_enough_speech_energy(
-                                                &speech_buf,
+                                                trimmed,
                                                 audio_cfg.vad_rms_threshold,
                                             ) {
                                                 speech_buf.clear();
                                                 continue;
                                             }
-                                            pending_utterance =
-                                                Some(std::mem::take(&mut speech_buf));
+                                            pending_utterance = Some(trimmed.to_vec());
+                                            speech_buf.clear();
                                         }
                                     }
                                 }

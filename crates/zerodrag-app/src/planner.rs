@@ -193,7 +193,7 @@ pub async fn transcribe_pcm16_with_model(
             role: Some("user".to_string()),
             parts: vec![
                 Part::Text {
-                    text: "Transcribe ONLY clear human speech in English (Latin alphabet). If the audio contains music, singing, song lyrics, background chatter, static, keyboard taps, or unclear/non-speech sound, reply with exactly: NO_SPEECH. Never guess, invent words, or output app names that were not clearly spoken. Return only the spoken words with no quotes, markdown, or explanations.".to_string(),
+                    text: "Transcribe ONLY clear human speech in English (Latin alphabet). Use standard English spelling for proper names, artists, songs, organizations, websites, and Windows apps when clearly spoken (avoid phonetic misspellings). If the audio contains music, singing, song lyrics, background chatter, static, keyboard taps, or unclear/non-speech sound, reply with exactly: NO_SPEECH. Never guess, invent words, or output app names that were not clearly spoken. Return only the spoken words with no quotes, markdown, or explanations.".to_string(),
                 },
                 Part::InlineData {
                     inline_data: InlineData {
