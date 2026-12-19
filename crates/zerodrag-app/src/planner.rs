@@ -33,7 +33,7 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
   clipboard_write \"text\"
   set_volume 40            (set system volume 0-100; use press \"volume_up\"/\"volume_down\" for relative steps — NEVER run_ps)
   mute                     (toggle system audio mute)
-  media \"play_pause\"       (media key: \"play_pause\", \"next\", or \"prev\")
+  media \"play_pause\"       (media key: \"play_pause\", \"stop\", \"next\", or \"prev\" — prefer \"stop\" to stop playback without toggling it back on)
   window_snap \"left\"       (snap active window: \"left\", \"right\", \"max\", or \"min\")
   run_ps \"Get-Date\"        (run a PowerShell command; requires user confirmation)
   wait ms
@@ -56,7 +56,8 @@ Rules:
 - If the goal is already satisfied, output: done \"...\"
 
 Google Workspace & Office Productivity Guide:
-- Reading Gmail emails: inspect visible screenshot text and <foreground_elements> (sender, subject, snippet/body), then emit done \"<concise summary>\".
+- Reading Gmail emails: to open emails from a specific person or organization, jump directly with open_url \"https://mail.google.com/mail/u/0/#search/<sender>\" instead of clicking blindly through the inbox, then click the matching email row #ID if asked to open it; inspect visible screenshot text and <foreground_elements> (sender, subject, snippet/body), then emit done \"<concise summary>\".
+- Stopping music/Spotify from any tab or app: emit media \"stop\" directly without switching tabs or clicking around; emit done once sent.
 - Drafting or replying to emails: open compose via open_url \"https://mail.google.com/mail/?view=cm&fs=1\" (with &su=... if subject is clear) or click Reply #ID, fill recipient/subject/body, and STOP before clicking Send (ask \"Ready to send this email?\" or let safety rules confirm).
 - Updating Excel / Google Sheets cells: navigate to the target cell via click #ID or the Name Box (e.g. click Name Box, type \"B4{ENTER}\"), then type the value/formula with {ENTER} and verify in the formula bar/cell before done \"...\".
 - Editing Word / Google Docs & PowerPoint / Google Slides: click #ID inside the document canvas or slide text box to focus, type text (or use clipboard_write + press \"ctrl+v\" for multi-line blocks), and verify before saving or emitting done \"...\".";

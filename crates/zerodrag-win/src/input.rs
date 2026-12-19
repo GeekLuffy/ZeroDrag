@@ -54,6 +54,7 @@ pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
             "volume_down" | "vol_down" | "volumedown" => 0xAE,
             "volume_mute" | "vol_mute" | "volumemute" | "mute" => 0xAD,
             "media_play_pause" | "play_pause" => 0xB3,
+            "media_stop" | "stop_media" => 0xB2,
             "media_next" | "next_track" => 0xB0,
             "media_prev" | "prev_track" | "previous_track" => 0xB1,
             _ if token.len() == 1 => {
@@ -492,6 +493,7 @@ impl InputInjector for WinInputInjector {
             ActionCommand::MediaKey { action } => {
                 let vk = match action {
                     MediaAction::PlayPause => 0xB3, // VK_MEDIA_PLAY_PAUSE
+                    MediaAction::Stop => 0xB2,      // VK_MEDIA_STOP
                     MediaAction::Next => 0xB0,      // VK_MEDIA_NEXT_TRACK
                     MediaAction::Prev => 0xB1,      // VK_MEDIA_PREV_TRACK
                 };

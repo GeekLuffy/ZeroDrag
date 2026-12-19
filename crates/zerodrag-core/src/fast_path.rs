@@ -406,6 +406,12 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 action: MediaAction::PlayPause,
             }));
         }
+        "stop music" | "stop the music" | "stop spotify" | "pause spotify" | "stop song"
+        | "stop the song" | "stop playing" | "stop playback" | "stop audio" | "stop track" => {
+            return Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }));
+        }
         "next track" | "skip song" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::Next,
@@ -460,6 +466,41 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         {
             return Some(FastPathPlan::Single(ActionCommand::SetVolume { percent }));
         }
+    }
+
+    // Gmail sender/organization search deep-link: runs before visual-cue guard
+    // so phrases like "open mail from Anthropic" or "find email from Google"
+    // jump straight to search results instead of clicking around the inbox.
+    if let Some(query) = strip_prefix_ci(trimmed, &lower, "open emails from ")
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open emails of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open email of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mails of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "open mail of "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show emails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show mails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "show mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "check emails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "check email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "check mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "find emails from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "find email from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "find mail from "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search gmail for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search emails for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search email for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search mail for "))
+        && !query.is_empty()
+    {
+        return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+            url: format!(
+                "https://mail.google.com/mail/u/0/#search/{}",
+                url_encode_query(query)
+            ),
+        }));
     }
 
     // Guardrail: defer to the vision/reasoning planner if visual or ambiguous cues appear.
@@ -677,6 +718,7 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
         ActionCommand::MediaKey { action } => {
             let label = match action {
                 MediaAction::PlayPause => "play_pause",
+                MediaAction::Stop => "stop",
                 MediaAction::Next => "next",
                 MediaAction::Prev => "prev",
             };
@@ -1443,5 +1485,45 @@ mod tests {
         assert_eq!(try_resolve_local("open song.mp3"), None);
         assert_eq!(try_resolve_local("open logo.svg"), None);
         assert_eq!(try_resolve_local("open notes.doc"), None);
+    }
+
+    #[test]
+    fn resolves_gmail_sender_search_and_idempotent_media_stop() {
+        assert_eq!(
+            try_resolve_local("open mail from Google"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/Google".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("find email from John Doe"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/John+Doe".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open emails of OpenAI"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/OpenAI".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("stop spotify"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("stop the music"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("pause spotify"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Stop,
+            }))
+        );
     }
 }

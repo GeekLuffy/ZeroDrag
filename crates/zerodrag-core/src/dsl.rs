@@ -5,6 +5,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaAction {
     PlayPause,
+    Stop,
     Next,
     Prev,
 }
@@ -202,6 +203,7 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         "media" => {
             let action = match unquote(rest).to_ascii_lowercase().as_str() {
                 "play_pause" | "playpause" | "play" | "pause" => MediaAction::PlayPause,
+                "stop" => MediaAction::Stop,
                 "next" | "next_track" => MediaAction::Next,
                 "prev" | "previous" | "prev_track" => MediaAction::Prev,
                 _ => return Err(DslError::InvalidArgs("media".into(), rest.to_string())),
