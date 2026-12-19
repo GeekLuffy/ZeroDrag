@@ -49,6 +49,7 @@ Rules:
 - Never emit wait 5000; keep wait delays short (wait 800 to wait 1200 max).
 - For Spotify: use launch \"Spotify\", press \"ctrl+l\" to focus Search, type the song name + {ENTER}, then click #ID on the top matching song/Play button in <foreground_elements> (never click random header coordinates like 512 28).
 - For multi-stage chaining (e.g. \"close calculator, open spotify and play shape of you\"): execute each stage in order (e.g. close \"Calculator\", launch \"Spotify\", press \"ctrl+l\", type \"Shape of You{ENTER}\", click #ID on the play/result element, then done \"...\").
+- Treat short follow-up commands (e.g. \"open any post\", \"play the first one\", \"go back\", \"close it\") as referring to the CURRENT foreground screen and [Previous action] context. Never emit launch for a web item, post, article, or video — click its [Link] #ID directly.
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
 - Prefer numbered #ID elements from <foreground_elements> over raw coordinates.
 - If the goal is already satisfied, output: done \"...\"

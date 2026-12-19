@@ -16,6 +16,22 @@ use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
 const MIN_VOICE_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
 
+const CONTEXT_TTL_SECS: u64 = 60;
+
+fn enrich_goal_with_context(
+    goal: &str,
+    last_context: Option<&(String, std::time::Instant)>,
+) -> String {
+    if let Some((ctx, at)) = last_context
+        && at.elapsed() <= std::time::Duration::from_secs(CONTEXT_TTL_SECS)
+        && !ctx.trim().is_empty()
+    {
+        format!("[Previous action: {ctx}]\n{goal}")
+    } else {
+        goal.to_string()
+    }
+}
+
 fn resolve_custom_alias(
     goal: &str,
     aliases: &std::collections::BTreeMap<String, String>,
@@ -306,7 +322,8 @@ pub fn spawn_runtime_workers(
                     }
                 });
 
-                // Goal execution loop.
+                // Goal execution loop with short-term cross-turn context memory.
+                let mut last_context: Option<(String, std::time::Instant)> = None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
                     let goal = resolve_custom_alias(&raw_goal, &custom_aliases);
                     worker_safety.reset();
@@ -388,17 +405,21 @@ pub fn spawn_runtime_workers(
                         }
 
                         worker_safety.set_driving(false);
-                        if completed && total_steps > 1 {
-                            append_log("INFO", &done_summary);
-                            let _ = ui_tx.send(UiEvent::Status {
-                                message: done_summary,
-                            });
+                        if completed {
+                            last_context = Some((done_summary.clone(), std::time::Instant::now()));
+                            if total_steps > 1 {
+                                append_log("INFO", &done_summary);
+                                let _ = ui_tx.send(UiEvent::Status {
+                                    message: done_summary,
+                                });
+                            }
                         }
                         if !fallback_to_planner {
                             continue;
                         }
                     }
 
+                    let planner_goal = enrich_goal_with_context(&goal, last_context.as_ref());
                     let _ = ui_tx.send(UiEvent::Status {
                         message: format!("Planning ({mode_label}): {goal}..."),
                     });
@@ -428,7 +449,7 @@ pub fn spawn_runtime_workers(
                             });
                             break;
                         }
-                        let step_res = agent.run_step(&goal).await;
+                        let step_res = agent.run_step(&planner_goal).await;
                         while let Ok(ev) = event_rx.try_recv() {
                             match ev {
                                 AgentEvent::PlannedAction { line, decision } => {
@@ -442,6 +463,7 @@ pub fn spawn_runtime_workers(
                                     }
                                 }
                                 AgentEvent::ExecutedAction { line } => {
+                                    last_context = Some((line.clone(), std::time::Instant::now()));
                                     if mode == AgentMode::Drive {
                                         last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
                                     }
@@ -544,5 +566,20 @@ mod tests {
         assert!(!is_noise_transcript("ok"));
         assert!(!is_noise_transcript("up"));
         assert!(!is_noise_transcript("no"));
+    }
+
+    #[test]
+    fn enrich_goal_prepends_recent_context_only() {
+        let fresh = (
+            "open_url \"https://daily.dev\"".to_string(),
+            std::time::Instant::now(),
+        );
+        let enriched = enrich_goal_with_context("open any post", Some(&fresh));
+        assert!(enriched.contains("[Previous action: open_url \"https://daily.dev\"]"));
+        assert!(enriched.ends_with("open any post"));
+        assert_eq!(
+            enrich_goal_with_context("open any post", None),
+            "open any post"
+        );
     }
 }
