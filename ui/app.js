@@ -439,6 +439,20 @@
         renderStreams();
       });
     });
+    document.getElementById("copyLogsBtn").addEventListener("click", async () => {
+      const btn = document.getElementById("copyLogsBtn");
+      const text = document.getElementById("logStream").innerText.trim();
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        const prev = btn.textContent;
+        btn.textContent = "Copied ✓";
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      } catch {
+        btn.textContent = "Failed";
+        setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+      }
+    });
     document.getElementById("clearLogsBtn").addEventListener("click", async () => {
       state.logs = [];
       renderStreams();

@@ -202,6 +202,7 @@ pub enum UiEvent {
 pub fn parse_agent_mode(label: &str) -> AgentMode {
     match label {
         "Dry-Run" | "DryRun" => AgentMode::DryRun,
+        "Background" => AgentMode::Background,
         "Drive" => AgentMode::Drive,
         _ => AgentMode::Guide,
     }
@@ -734,6 +735,7 @@ mod tests {
         assert_eq!(parse_agent_mode("Guide"), AgentMode::Guide);
         assert_eq!(parse_agent_mode("Dry-Run"), AgentMode::DryRun);
         assert_eq!(parse_agent_mode("DryRun"), AgentMode::DryRun);
+        assert_eq!(parse_agent_mode("Background"), AgentMode::Background);
         assert_eq!(parse_agent_mode("Drive"), AgentMode::Drive);
         assert_eq!(parse_agent_mode("unknown"), AgentMode::Guide);
     }
