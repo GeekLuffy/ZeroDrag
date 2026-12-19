@@ -385,83 +385,122 @@
           </div>
           <div class="sp-3col">
             <div class="sp-side">
-              <div class="sp-nav sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>Home</div>
-              <div class="sp-nav on sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>Search</div>
-              <div class="sp-nav sp-nav-ico"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M9 19V5M14 19l5-13"/></svg>Library</div>
-              <div class="sp-nav sp-nav-ico"><span class="sp-liked-dot"></span>Liked Songs</div>
+              <div class="sp-nav sp-nav-ico"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l9 8h-3v9h-5v-6h-2v6H6v-9H3l9-8z"/></svg>Home</div>
+              <div class="sp-nav on sp-nav-ico"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>Search</div>
+              <div class="sp-nav sp-nav-ico"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19V5M9 19V5M14 19l5-13"/></svg>Library</div>
+              <div class="sp-side-sep"></div>
+              <div class="sp-pl"><span class="sp-pl-dot liked"></span><span>Liked Songs</span></div>
+              <div class="sp-pl"><span class="sp-pl-dot code"></span><span>Late Night Code</span></div>
+              <div class="sp-pl"><span class="sp-pl-dot focus"></span><span>Focus Beats</span></div>
             </div>
             <div class="sp-main">
-              <div class="sp-search" id="spSearch">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-                <span class="sim-search-ph" id="spText">What do you want to play?</span>
+              <div class="sp-topbar">
+                <div class="sp-search" id="spSearch">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                  <span class="sim-search-ph" id="spText">What do you want to play?</span>
+                </div>
+                <span class="sp-user-dot" aria-hidden="true">D</span>
+              </div>
+              <div class="sp-chips" aria-hidden="true">
+                <span class="sp-chip on">All</span>
+                <span class="sp-chip">Songs</span>
+                <span class="sp-chip">Artists</span>
+                <span class="sp-chip">Albums</span>
+                <span class="sp-chip">Playlists</span>
               </div>
               <div class="sp-label">Top result</div>
               <div class="sp-row" id="spRes">
-                <div class="sp-cover">S</div>
+                <div class="sp-cover sp-art-img" aria-hidden="true">
+                  <img src="./assets/covers/neon-night.jpg" alt="" />
+                </div>
                 <div class="sp-info">
                   <strong>Starboy</strong>
-                  <span id="spSub">The Weeknd, Daft Punk &middot; Song</span>
+                  <span id="spSub">The Weeknd, Daft Punk &middot; Explicit</span>
                 </div>
+                <span class="sp-eq" id="spEq" aria-hidden="true"><i></i><i></i><i></i></span>
                 <span class="sp-dur">3:50</span>
                 <div class="sp-playbtn" id="spPlay" aria-label="Play">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                 </div>
               </div>
               <div class="sp-list" id="spMore">
                 <div class="sp-mini-row">
-                  <div class="sp-m-art a1"></div>
+                  <div class="sp-m-art sp-art-img" aria-hidden="true"><img src="./assets/covers/twilight-ocean.jpg" alt="" /></div>
                   <div class="sp-m-meta"><strong>Blinding Lights</strong><span>The Weeknd &middot; After Hours</span></div>
+                  <span class="sp-heart"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7-4.5-9.5-8.5A5.5 5.5 0 0 1 12 6a5.5 5.5 0 0 1 9.5 6.5C19 16.5 12 21 12 21z"/></svg></span>
                   <span class="sp-dur">3:20</span>
                 </div>
                 <div class="sp-mini-row">
-                  <div class="sp-m-art a2"></div>
+                  <div class="sp-m-art sp-art-img" aria-hidden="true"><img src="./assets/covers/neon-night.jpg" alt="" /></div>
                   <div class="sp-m-meta"><strong>Save Your Tears</strong><span>The Weeknd &middot; After Hours</span></div>
+                  <span class="sp-heart off"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-4.5-9.5-8.5A5.5 5.5 0 0 1 12 6a5.5 5.5 0 0 1 9.5 6.5C19 16.5 12 21 12 21z"/></svg></span>
                   <span class="sp-dur">3:35</span>
                 </div>
               </div>
             </div>
             <div class="sp-np">
-              <div class="sp-np-art">S</div>
-              <div>
-                <strong>Starboy</strong>
-                <span>The Weeknd</span>
+              <div class="sp-np-head">Now playing</div>
+              <div class="sp-np-art sp-art-img" aria-hidden="true">
+                <img src="./assets/covers/neon-night.jpg" alt="" />
               </div>
-              <span id="spNpState">Ready to play</span>
+              <div class="sp-np-meta">
+                <strong>Starboy</strong>
+                <span>The Weeknd, Daft Punk</span>
+              </div>
+              <span class="sp-np-state" id="spNpState">Ready to play</span>
+              <div class="sp-np-about">
+                <span>About the artist</span>
+                <p>107.4M monthly listeners</p>
+              </div>
             </div>
           </div>
           <div class="sp-now">
-            <span id="spNowLbl">Idle</span>
-            <div class="sp-ctrl" aria-hidden="true">
-              <span>&#9198;</span>
-              <span class="sp-pp" id="spFootPlay">&#9654;</span>
-              <span>&#9197;</span>
+            <span class="sp-now-txt" id="spNowLbl">Idle</span>
+            <div class="sp-ctrl-wrap">
+              <div class="sp-ctrl" aria-hidden="true">
+                <svg class="sp-svg-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+                <svg class="sp-svg-ico" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"/><rect x="5" y="4" width="2" height="16"/></svg>
+                <span class="sp-pp" id="spFootPlay"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg></span>
+                <svg class="sp-svg-ico" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"/><rect x="17" y="4" width="2" height="16"/></svg>
+                <svg class="sp-svg-ico" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              </div>
+              <div class="sp-prog-row">
+                <span class="sp-time" id="spTimeCur">0:00</span>
+                <div class="sp-bar" id="spBar"><i></i></div>
+                <span class="sp-time">3:50</span>
+              </div>
             </div>
-            <div class="sp-bar" id="spBar"><i></i></div>
-            <div class="sp-vol" aria-hidden="true"><span>&#128266;</span><div class="sp-vol-bar"><i></i></div></div>
+            <div class="sp-vol" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+              <div class="sp-vol-bar"><i></i></div>
+            </div>
           </div>
         </div>
       `,
       run: () => {
         setStatus("Play Starboy");
-        moveCursor("44%", "30%", 420, () => {
+        moveCursor("44%", "26%", 420, () => {
           document.getElementById("spSearch")?.classList.add("focus");
           markStep(0);
           typeInto("spText", "Starboy", 85, () => {
             markStep(1);
             document.getElementById("spRes")?.classList.add("show");
             document.getElementById("spMore")?.classList.add("show");
-            moveCursor("71%", "56%", 560, () => {
+            moveCursor("69%", "56%", 560, () => {
               document.getElementById("spRes")?.classList.add("playing");
               document.getElementById("spPlay")?.classList.add("active");
+              document.getElementById("spEq")?.classList.add("on");
               document.getElementById("spBar")?.classList.add("run");
               const fp = document.getElementById("spFootPlay");
               if (fp) fp.innerHTML = "&#10074;&#10074;";
+              const tc = document.getElementById("spTimeCur");
+              if (tc) tc.textContent = "0:42";
               const sub = document.getElementById("spSub");
               if (sub) sub.textContent = "Now playing · Verified artist";
               const nl = document.getElementById("spNowLbl");
-              if (nl) nl.textContent = "Playing · Starboy";
+              if (nl) nl.textContent = "Starboy · The Weeknd";
               const nps = document.getElementById("spNpState");
-              if (nps) nps.textContent = "Now playing";
+              if (nps) { nps.textContent = "Now playing"; nps.classList.add("live"); }
               markStep(2);
             });
           });
@@ -479,23 +518,26 @@
         <div class="real-win rw-yt">
           <div class="br-tabs">
             <span class="br-tab on"><img src="./assets/apps/youtube.svg" alt="" />YouTube<span class="br-tab-x">&times;</span></span>
-            <span class="br-tab"><img src="./assets/apps/gmail.svg" alt="" />Inbox &mdash; Gmail</span>
+            <span class="br-tab"><img src="./assets/apps/gmail.svg" alt="" />Inbox (14) &mdash; Gmail</span>
             <span class="br-newtab">+</span>
             <span class="br-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
           <div class="br-omnibox">
             <span class="br-navbtns">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
-            <span class="br-url"><span class="lock">&#128274;</span><span id="ytUrlTxt">https://www.youtube.com/</span></span>
+            <span class="br-url"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span id="ytUrlTxt">https://www.youtube.com/</span></span>
           </div>
           <div class="yt-body">
             <div class="yt-nav">
+              <span class="yt-burger" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></span>
               <span class="yt-wordmark"><img src="./assets/apps/youtube.svg" alt="YouTube" />YouTube</span>
               <div class="yt-search" id="ytSearch">
                 <span class="sim-search-ph" id="ytText">Search</span>
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                <span class="yt-search-btn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></span>
               </div>
+              <span class="yt-mic" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/></svg></span>
               <div class="yt-topbar-icons" aria-hidden="true">
-                <span class="yt-user-av">Z</span>
+                <span class="yt-bell"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><i>3</i></span>
+                <span class="yt-user-av">D</span>
               </div>
             </div>
             <div class="yt-layout">
@@ -503,36 +545,46 @@
                 <div class="yt-sitem on">Home</div>
                 <div class="yt-sitem">Shorts</div>
                 <div class="yt-sitem">Subs</div>
+                <div class="yt-sitem">You</div>
                 <div class="yt-sitem">History</div>
-                <div class="yt-sitem">Playlists</div>
               </div>
               <div class="yt-main-col">
                 <div class="yt-chips" aria-hidden="true">
                   <span class="yt-chip on">All</span>
                   <span class="yt-chip">Live</span>
-                  <span class="yt-chip">Music</span>
                   <span class="yt-chip">Lo-fi</span>
-                  <span class="yt-chip">Playlists</span>
+                  <span class="yt-chip">Music</span>
+                  <span class="yt-chip">Study</span>
+                  <span class="yt-chip">Mixes</span>
                 </div>
                 <div class="yt-card" id="ytRes">
-                  <div class="yt-thumb-box">
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                  <div class="yt-thumb-box yt-thumb-lofi">
+                    <img class="yt-thumb-art" src="./assets/thumbs/lofi-desk.jpg" alt="" />
+                    <svg class="yt-play-ico" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                     <span class="yt-live">LIVE</span>
+                    <span class="yt-scrub" id="ytScrub"><i></i></span>
                   </div>
                   <div class="yt-meta">
                     <strong>lofi hip hop radio &mdash; beats to relax/study to</strong>
-                    <span class="yt-ch"><i class="yt-av"></i>Lofi Girl &middot; 28K watching</span>
+                    <span class="yt-ch"><i class="yt-av">LG</i>Lofi Girl &middot; 28K watching</span>
+                    <span class="yt-desc">Thank you for listening, hope you have a calm study session...</span>
                     <span class="yt-watch" id="ytPlay">Watch now</span>
                   </div>
                 </div>
                 <div class="yt-more-grid" id="ytMore">
                   <div class="yt-mini-card">
-                    <div class="yt-mini-thumb t1"><span class="yt-mini-dur">1:42:10</span></div>
-                    <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span class="yt-ch"><i class="yt-av b"></i>Study Beats &middot; 412K</span></div>
+                    <div class="yt-mini-thumb yt-mini-photo">
+                      <img src="./assets/thumbs/dev-workspace.jpg" alt="" />
+                      <span class="yt-mini-dur">1:42:10</span>
+                    </div>
+                    <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span class="yt-ch"><i class="yt-av b">SB</i>Study Beats &middot; 412K views</span></div>
                   </div>
                   <div class="yt-mini-card">
-                    <div class="yt-mini-thumb t2"><span class="yt-mini-dur">2:18:04</span></div>
-                    <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span class="yt-ch"><i class="yt-av c"></i>Cafe Music &middot; 1.2M</span></div>
+                    <div class="yt-mini-thumb yt-mini-photo">
+                      <img src="./assets/thumbs/tokyo-alley.jpg" alt="" />
+                      <span class="yt-mini-dur">2:18:04</span>
+                    </div>
+                    <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span class="yt-ch"><i class="yt-av c">CM</i>Cafe Music &middot; 1.2M views</span></div>
                   </div>
                 </div>
               </div>
@@ -542,7 +594,7 @@
       `,
       run: () => {
         setStatus("Search YouTube");
-        moveCursor("50%", "34%", 420, () => {
+        moveCursor("48%", "31%", 420, () => {
           document.getElementById("ytSearch")?.classList.add("focus");
           markStep(0);
           typeInto("ytText", "lofi beats", 75, () => {
@@ -551,10 +603,11 @@
             if (u) u.textContent = "https://www.youtube.com/results?search_query=lofi+beats";
             document.getElementById("ytRes")?.classList.add("show");
             document.getElementById("ytMore")?.classList.add("show");
-            moveCursor("56%", "58%", 560, () => {
+            moveCursor("56%", "56%", 560, () => {
               const u2 = document.getElementById("ytUrlTxt");
               if (u2) u2.textContent = "https://www.youtube.com/watch?v=jfKfPfyJRdk";
               document.getElementById("ytRes")?.classList.add("playing");
+              document.getElementById("ytScrub")?.classList.add("run");
               const p = document.getElementById("ytPlay");
               if (p) { p.textContent = "Playing"; p.classList.add("active"); }
               markStep(2);
@@ -644,73 +697,126 @@
       },
     },
     {
-      island: '"Open Gmail and compose a draft"',
+      island: '"Open mail from Maya and draft a reply"',
       steps: [
-        { text: "Opened mail.google.com", time: "0.3 s" },
-        { text: "Opened Compose draft", time: "0.5 s" },
-        { text: "Stopped before sending", time: "Safe" },
+        { text: "Opened Maya's email", time: "0.3 s" },
+        { text: "Typed reply draft", time: "0.7 s" },
+        { text: "Paused before Send", time: "Safe" },
       ],
       html: `
         <div class="real-win rw-gmail">
           <div class="br-tabs">
-            <span class="br-tab on"><img src="./assets/apps/gmail.svg" alt="" />Inbox (12) &mdash; Gmail<span class="br-tab-x">&times;</span></span>
+            <span class="br-tab on"><img src="./assets/apps/gmail.svg" alt="" />Inbox (14) &mdash; Gmail<span class="br-tab-x">&times;</span></span>
             <span class="br-tab"><img src="./assets/apps/youtube.svg" alt="" />YouTube</span>
             <span class="br-newtab">+</span>
             <span class="br-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
           <div class="br-omnibox">
             <span class="br-navbtns">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
-            <span class="br-url"><span class="lock">&#128274;</span><span id="gmUrl">https://mail.google.com/mail/u/0/#inbox</span></span>
+            <span class="br-url"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span id="gmUrl">https://mail.google.com/mail/u/0/#inbox</span></span>
           </div>
-          <div class="gm-shell">
+          <div class="gm-topbar">
+            <span class="gm-brand"><img src="./assets/apps/gmail.svg" alt="" width="15" height="15" />Gmail</span>
+            <div class="gm-search">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+              <span>Search mail</span>
+            </div>
+            <span class="gm-top-av" aria-hidden="true">D</span>
+          </div>
+          <div class="gm-shell" id="gmShell" data-view="inbox">
             <div class="gm-side">
-              <div class="gm-compose" id="gmCompBtn">Compose</div>
-              <div class="gm-nav on">Inbox<span class="gm-badge">12</span></div>
+              <div class="gm-compose" id="gmCompBtn">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                Compose
+              </div>
+              <div class="gm-nav on">Inbox<span class="gm-badge">14</span></div>
               <div class="gm-nav">Starred</div>
+              <div class="gm-nav">Snoozed</div>
               <div class="gm-nav">Sent</div>
               <div class="gm-nav">Drafts<span class="gm-badge">2</span></div>
             </div>
-            <div class="gm-main">
-              <div class="gm-search">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-                Search mail
+            <div class="gm-main gm-view-list">
+              <div class="gm-cat-tabs" aria-hidden="true">
+                <span class="gm-cat on">Primary</span>
+                <span class="gm-cat">Promotions</span>
+                <span class="gm-cat">Social</span>
+                <span class="gm-pager">1&ndash;5 of 14</span>
               </div>
               <div class="gm-row-rich unread" id="gmRow1">
-                <span class="gm-chk"></span>
-                <span class="gm-star on">&#9733;</span>
-                <strong>GitHub</strong>
-                <span class="gm-subj">[ZeroDrag] Release v1.1.0 published</span>
+                <img class="gm-av-photo" src="./assets/people/maya.jpg" alt="" />
+                <strong>Maya Patel</strong>
+                <span class="gm-subj"><b>Design review tomorrow?</b> &mdash; Does 10:00 AM work?</span>
                 <span class="gm-time">9:32 AM</span>
               </div>
+              <div class="gm-row-rich unread">
+                <span class="gm-av-ltr gh">G</span>
+                <strong>GitHub</strong>
+                <span class="gm-subj"><b>[ZeroDrag] Release v1.1.0 published</b> &mdash; binaries ready</span>
+                <span class="gm-time">8:45 AM</span>
+              </div>
               <div class="gm-row-rich">
-                <span class="gm-chk"></span>
-                <span class="gm-star">&#9734;</span>
+                <span class="gm-av-ltr ln">L</span>
                 <strong>Linear</strong>
-                <span class="gm-subj">Weekly sprint summary &middot; 4 issues closed</span>
+                <span class="gm-subj">Weekly sprint summary &mdash; 4 issues closed</span>
                 <span class="gm-time">8:14 AM</span>
               </div>
               <div class="gm-row-rich">
-                <span class="gm-chk"></span>
-                <span class="gm-star">&#9734;</span>
-                <strong>Team Notes</strong>
-                <span class="gm-subj">Project demo checklist ready for review</span>
+                <span class="gm-av-ltr st">S</span>
+                <strong>Stripe</strong>
+                <span class="gm-subj">Receipt for your recent developer payout</span>
                 <span class="gm-time">Yesterday</span>
+              </div>
+              <div class="gm-row-rich">
+                <span class="gm-av-ltr nt">N</span>
+                <strong>Notion</strong>
+                <span class="gm-subj">Launch checklist updated by team</span>
+                <span class="gm-time">Dec 17</span>
+              </div>
+            </div>
+            <div class="gm-read-view">
+              <div class="gm-r-tools" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/></svg>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/></svg>
+                <span class="gm-r-chip">Inbox</span>
+              </div>
+              <div class="gm-r-subj">Design review tomorrow?</div>
+              <div class="gm-r-from">
+                <img class="gm-av-photo lg" src="./assets/people/maya.jpg" alt="" />
+                <div><strong>Maya Patel</strong> <small>&lt;maya@northwind.example&gt;</small><span>to me</span></div>
+                <time>9:32 AM</time>
+              </div>
+              <p class="gm-r-body">Hi! Are we still on for the design review tomorrow? Tuesday at 10:00 AM or Thursday at 3:30 PM both work on my end.</p>
+              <div class="gm-r-reply" id="gmInlineReply">
+                <div class="gm-rr-to">Reply to <b>Maya Patel</b></div>
+                <div class="gm-rr-txt" id="gmReplyTxt"></div>
+                <div class="gm-rr-foot">
+                  <span class="gm-send-btn" id="gmSendBtn">Send</span>
+                  <span class="gm-safe-tag">Paused for your approval</span>
+                </div>
               </div>
             </div>
           </div>
         </div>
       `,
       run: () => {
-        setStatus("Open Gmail");
-        markStep(0);
-        moveCursor("16%", "40%", 450, () => {
+        setStatus("Reply to Maya");
+        moveCursor("50%", "42%", 380, () => {
+          document.getElementById("gmRow1")?.classList.add("active");
+          document.getElementById("gmShell")?.setAttribute("data-view", "read");
           const u = document.getElementById("gmUrl");
-          if (u) u.textContent = "https://mail.google.com/mail/?view=cm&fs=1";
-          markStep(1);
-          moveCursor("54%", "54%", 620, () => {
-            document.getElementById("gmRow1")?.classList.add("active");
-            markStep(2);
-          });
+          if (u) u.textContent = "https://mail.google.com/mail/u/0/#inbox/FMfcgzQ";
+          markStep(0);
+          later(() => {
+            document.getElementById("gmInlineReply")?.classList.add("open");
+            typeInto("gmReplyTxt", "Tuesday at 10:00 AM works great!", 38, () => {
+              markStep(1);
+              moveCursor("34%", "82%", 450, () => {
+                document.getElementById("gmSendBtn")?.classList.add("paused");
+                markStep(2);
+              });
+            });
+          }, 420);
         });
       },
     },
