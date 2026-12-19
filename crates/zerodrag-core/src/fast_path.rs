@@ -245,7 +245,8 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: "https://www.youtube.com".into(),
             }));
         }
-        "open gmail" | "open mail" | "check mail" | "check email" => {
+        "open gmail" | "open mail" | "open mail app" | "open gmail app" | "check mail"
+        | "check email" => {
             return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
                 url: "https://mail.google.com".into(),
             }));
@@ -446,14 +447,35 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         && !lower.contains(" and ")
     {
         let app_lower = app.to_ascii_lowercase();
-        const BAD_PREFIXES: &[&str] = &["a ", "an ", "the ", "my "];
+        const BAD_PREFIXES: &[&str] = &[
+            "a ", "an ", "the ", "my ", "any ", "some ", "first ", "next ", "last ", "this ",
+            "that ", "all ",
+        ];
         const BAD_PREPOSITIONS: &[&str] = &[
             " in ", " to ", " from ", " with ", " for ", " into ", " about ", " on ", " at ",
         ];
-        const NON_APPS: &[&str] = &["recording", "timer", "new tab", "search"];
+        const NON_APPS: &[&str] = &[
+            "recording",
+            "timer",
+            "new tab",
+            "search",
+            "post",
+            "article",
+            "video",
+            "link",
+            "page",
+            "file",
+            "email",
+            "message",
+            "mail app",
+        ];
+        const NON_APP_SUFFIXES: &[&str] = &[
+            " post", " article", " video", " link", " page", " email", " message",
+        ];
         if BAD_PREFIXES.iter().any(|p| app_lower.starts_with(p))
             || BAD_PREPOSITIONS.iter().any(|p| app_lower.contains(p))
             || NON_APPS.contains(&app_lower.as_str())
+            || NON_APP_SUFFIXES.iter().any(|s| app_lower.ends_with(s))
         {
             return None;
         }
@@ -1050,6 +1072,14 @@ mod tests {
                 target: "winword.exe".into()
             }))
         );
+        assert_eq!(
+            try_resolve_local("open mail app."),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com".into()
+            }))
+        );
+        assert_eq!(try_resolve_local("open any post."), None);
+        assert_eq!(try_resolve_local("open video"), None);
         assert_eq!(
             try_resolve_local("open powerpoint"),
             Some(FastPathPlan::Single(ActionCommand::LaunchApp {

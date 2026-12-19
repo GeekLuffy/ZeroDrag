@@ -24,8 +24,8 @@ impl Default for AudioConfig {
             sample_rate_hz: 16_000,
             frame_ms: 20,
             vad_rms_threshold: 0.025,
-            endpoint_silence_ms: 400,
-            barge_in_speech_ms: 380,
+            endpoint_silence_ms: 900,
+            barge_in_speech_ms: 450,
         }
     }
 }
@@ -647,23 +647,26 @@ mod tests {
         let mut vad = NoiseGateVad::new(cfg);
 
         let mut saw_barge_in = false;
-        // 19 frames * 20ms = 380ms of continuous speech during Acting.
-        for i in 0..19 {
+        // 22 frames * 20ms = 440ms (< 450ms); 23rd frame hits 460ms continuous speech.
+        for i in 0..23 {
             let events = vad.process_frame(&make_frame(6_000, frame_samples), VoiceState::Acting);
-            if i < 18 {
+            if i < 22 {
                 assert!(
                     !events.contains(&VadEvent::BargeIn),
-                    "BargeIn should not fire before 380ms (frame {i})"
+                    "BargeIn should not fire before 450ms (frame {i})"
                 );
             } else {
                 saw_barge_in = events.contains(&VadEvent::BargeIn);
             }
         }
-        assert!(saw_barge_in, "expected BargeIn at 380ms continuous speech");
+        assert!(
+            saw_barge_in,
+            "expected BargeIn at >= 450ms continuous speech"
+        );
     }
 
     #[test]
-    fn vad_emits_speech_end_after_400ms_silence() {
+    fn vad_emits_speech_end_after_900ms_silence() {
         let cfg = AudioConfig::default();
         let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
         let mut vad = NoiseGateVad::new(cfg);
@@ -673,8 +676,8 @@ mod tests {
             vad.process_frame(&make_frame(6_000, frame_samples), VoiceState::Listening);
         assert!(start_events.contains(&VadEvent::SpeechStart));
 
-        // 19 frames * 20ms = 380ms of silence (< 400ms): must not end yet.
-        for i in 0..19 {
+        // 44 frames * 20ms = 880ms of silence (< 900ms): must not end yet.
+        for i in 0..44 {
             let events = vad.process_frame(&make_frame(0, frame_samples), VoiceState::Listening);
             assert!(
                 !events.contains(&VadEvent::SpeechEnd),
@@ -682,11 +685,11 @@ mod tests {
             );
         }
 
-        // 20th frame reaches 400ms silence: must emit SpeechEnd.
+        // 45th frame reaches 900ms silence: must emit SpeechEnd.
         let end_events = vad.process_frame(&make_frame(0, frame_samples), VoiceState::Listening);
         assert!(
             end_events.contains(&VadEvent::SpeechEnd),
-            "expected SpeechEnd after 400ms of silence"
+            "expected SpeechEnd after 900ms of silence"
         );
     }
 

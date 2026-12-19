@@ -21,7 +21,7 @@ impl Default for UserConfig {
         Self {
             fast_path_enabled: true,
             vad_rms_threshold: 0.025,
-            barge_in_speech_ms: 380,
+            barge_in_speech_ms: 450,
             post_action_cooldown_ms: 650,
             max_agent_steps: 20,
             step_delay_ms: 180,
@@ -77,7 +77,7 @@ mod tests {
         let cfg = UserConfig::default();
         assert!(cfg.fast_path_enabled);
         assert!((cfg.vad_rms_threshold - 0.025).abs() < f32::EPSILON);
-        assert_eq!(cfg.barge_in_speech_ms, 380);
+        assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.max_agent_steps, 20);
         assert_eq!(cfg.step_delay_ms, 180);
@@ -107,7 +107,7 @@ mod tests {
         );
         // Unspecified fields retain defaults.
         assert!((cfg.vad_rms_threshold - 0.025).abs() < f32::EPSILON);
-        assert_eq!(cfg.barge_in_speech_ms, 380);
+        assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.step_delay_ms, 180);
     }

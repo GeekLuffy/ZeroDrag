@@ -23,7 +23,7 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
   click #ID                  (click numbered UI element #ID from <foreground_elements>)
   type #ID \"text\"          (click #ID and type text; append {ENTER} to submit)
   invoke \"Element Name\"    (invoke a UIA button/control by name)
-  click x y                  (fallback: screen pixel coordinates)
+  click x y                  (fallback: ALWAYS two integers, e.g. click 510 240; never a single number)
   double_click x y
   right_click x y
   type \"text\"              (type into currently focused control; append {ENTER} to submit)
@@ -140,13 +140,27 @@ fn cached_gemini_client(
 
 fn is_transient_transcription_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    lower.contains("429")
-        || lower.contains("500")
+    // Never retry HTTP 429 immediately — retrying burns rate-limit quota faster.
+    if lower.contains("429") || lower.contains("too many requests") || lower.contains("quota") {
+        return false;
+    }
+    lower.contains("500")
         || lower.contains("502")
         || lower.contains("503")
         || lower.contains("504")
         || lower.contains("timeout")
         || lower.contains("timed out")
+}
+
+pub fn friendly_api_error(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("429") || lower.contains("too many requests") || lower.contains("quota") {
+        return "Gemini rate limit (429 Free Tier 15 RPM) — wait ~15s and try again.".to_string();
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return "Request timed out — check network and try again.".to_string();
+    }
+    raw.to_string()
 }
 
 /// Transcribes mono 16kHz PCM16 audio into a user command using Gemini's default model.
@@ -222,7 +236,7 @@ pub async fn transcribe_pcm16_with_model(
             {
                 tokio::time::sleep(TRANSCRIBE_RETRY_BACKOFF).await;
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(friendly_api_error(&err)),
         }
     }
 
@@ -402,7 +416,9 @@ impl PlannerBackend for MultiProviderPlanner {
                     client
                         .create_interaction(&interaction_req)
                         .await
-                        .map_err(|e| format!("{stream_err} (interactions: {e})"))?
+                        .map_err(|e| {
+                            friendly_api_error(&format!("{stream_err} (interactions: {e})"))
+                        })?
                 }
             }
             ProviderKind::Anthropic => {
@@ -451,7 +467,6 @@ mod tests {
     #[test]
     fn is_transient_transcription_error_matches_retryable_conditions() {
         for msg in [
-            "Gemini HTTP 429 Too Many Requests",
             "Gemini HTTP 500 Internal Server Error",
             "Gemini HTTP 502 Bad Gateway",
             "Gemini HTTP 503 Service Unavailable",
@@ -464,6 +479,10 @@ mod tests {
                 "expected transient error for: {msg}"
             );
         }
+        assert!(
+            !is_transient_transcription_error("Gemini HTTP 429 Too Many Requests"),
+            "must not immediately retry HTTP 429 rate limits"
+        );
     }
 
     #[test]
