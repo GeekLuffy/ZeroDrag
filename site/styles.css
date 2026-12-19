@@ -876,6 +876,247 @@ html[data-theme="light"] .dw-box {
   .dw-box { padding: 12px; gap: 10px; }
 }
 
+/* Live multi-step desktop app windows inside Hero demo */
+.hd-desktop {
+  min-height: 224px;
+  padding: 16px 16px 38px;
+  align-items: stretch;
+}
+
+.hd-live-status {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  padding: 3px 11px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--peach);
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+}
+
+.sim-win {
+  width: 100%;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
+  animation: rowIn 0.28s var(--ease) both;
+}
+
+.sim-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.sim-bar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sim-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.sim-dot.green { background: #1db954; }
+.sim-dot.red { background: #ef4444; }
+.sim-dot.blue { background: #3b82f6; }
+.sim-dot.peach { background: #e8b892; }
+
+.sim-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sim-search {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 999px;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text);
+  min-height: 32px;
+  transition: border-color 0.2s ease;
+}
+
+.sim-search.focus {
+  border-color: var(--peach);
+}
+
+.sim-search-ph {
+  color: var(--text-dim);
+}
+
+.sim-search-btn {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-muted);
+}
+
+/* Result row (Spotify / YouTube) */
+.sim-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.3s var(--ease), transform 0.3s var(--ease), border-color 0.2s ease;
+}
+
+.sim-result.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.sim-result.playing {
+  border-color: rgba(66, 194, 144, 0.45);
+}
+
+.sim-thumb {
+  width: 54px;
+  height: 36px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #273244, #b56c35);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  flex-shrink: 0;
+}
+
+.sim-thumb.yt {
+  background: linear-gradient(135deg, #991b1b, #2563eb);
+}
+
+.sim-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+
+.sim-info strong {
+  font-size: 12.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sim-info span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sim-play {
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background 0.2s ease, color 0.2s ease;
+  flex-shrink: 0;
+}
+
+.sim-play.active {
+  background: #1db954;
+  border-color: #1db954;
+  color: #0b140d;
+}
+
+.sim-play.yt-active {
+  background: #ef4444;
+  border-color: #ef4444;
+  color: #fff;
+}
+
+/* Mini calculator grid */
+.sim-calc-disp {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 700;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.sim-calc-keys {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.sim-ckey {
+  padding: 8px 0;
+  text-align: center;
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+  transition: transform 0.12s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.sim-ckey.op {
+  color: var(--peach);
+}
+
+.sim-ckey.hit {
+  transform: scale(0.92);
+  background: var(--peach);
+  color: var(--peach-ink);
+  border-color: transparent;
+}
+
+.hd-step.pending i {
+  background: var(--surface-2);
+  color: var(--text-dim);
+}
+
+.hd-step.done i {
+  background: rgba(66, 194, 144, 0.2);
+  color: #42c290;
+}
+
 .hero-aura {
   position: absolute;
   inset: -14% -8%;

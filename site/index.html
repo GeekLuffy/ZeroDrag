@@ -104,11 +104,11 @@
           </div>
         </div>
 
-        <!-- Interactive Hero Desktop Demo -->
-        <div class="hero-stage reveal delay-1" aria-label="Interactive ZeroDrag demo">
+        <!-- Interactive Hero Live Desktop Demo -->
+        <div class="hero-stage reveal delay-1" aria-label="Interactive ZeroDrag live desktop demo">
           <div class="hero-voice-pill" id="islandPreview">
             <span class="island-wave" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span id="islandText">&ldquo;Play Starboy on Spotify&rdquo;</span>
+            <span id="islandText">&ldquo;Open Spotify and play Starboy&rdquo;</span>
             <button type="button" class="mock-listen-btn" id="mockListenBtn" aria-pressed="false" title="Toggle listening preview">
               <span class="listen-dot"></span>
               <span id="mockListenLabel">Start</span>
@@ -122,16 +122,16 @@
                   <img src="./logo.svg" alt="" width="15" height="15" />
                   <span>ZeroDrag</span>
                 </div>
-                <div class="hd-tabs" role="tablist" aria-label="Try demo actions">
+                <div class="hd-tabs" role="tablist" aria-label="Watch live demos">
                   <button type="button" class="hd-tab active" role="tab" aria-selected="true" data-scenario="0">Spotify</button>
-                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="1">Volume</button>
+                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="1">YouTube</button>
                   <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="2">Settings</button>
-                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="3">Safety</button>
+                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="3">Calculator</button>
                 </div>
               </div>
 
-              <!-- Animated mini interactive canvas -->
-              <div class="hd-canvas" id="hdCanvas">
+              <!-- Animated mini desktop screen -->
+              <div class="hd-canvas hd-desktop" id="hdCanvas">
                 <div class="hd-scene" id="hdScene"></div>
                 <div class="hd-cursor" id="hdCursor" aria-hidden="true">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
@@ -139,6 +139,7 @@
                   </svg>
                   <span class="hd-ripple"></span>
                 </div>
+                <div class="hd-live-status" id="hdLiveStatus">Ready</div>
               </div>
 
               <!-- Compact step timeline -->
