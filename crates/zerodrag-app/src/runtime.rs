@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{RwLock, mpsc};
 use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, InputInjector, SafetyDecision, SafetyGate};
 use zerodrag_win::audio::{
-    AudioConfig, NoiseGateVad, VadEvent, VoiceState, WasapiCapture, WasapiCaptureHandle,
+    AudioConfig, FrameSlicer, NoiseGateVad, VadEvent, VoiceState, WasapiCapture,
+    WasapiCaptureHandle,
 };
 use zerodrag_win::capture::DxgiScreenCapture;
 use zerodrag_win::hooks::SafetyHookState;
@@ -15,6 +16,46 @@ use zerodrag_win::vault;
 use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
 const MIN_VOICE_SAMPLES: usize = 4_800; // 300 ms at 16 kHz (filters brief clicks/taps before API call)
+const PTT_FRAME_LEN: usize = 320; // 20 ms at 16 kHz
+const MIN_PTT_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
+const SILENCE_RMS_THRESHOLD: f32 = 0.00178; // ~ -55 dBFS
+
+fn frame_rms(frame: &[i16]) -> f32 {
+    if frame.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = frame
+        .iter()
+        .map(|&s| {
+            let n = f64::from(s) / 32768.0;
+            n * n
+        })
+        .sum();
+    (sum_sq / frame.len() as f64).sqrt() as f32
+}
+
+/// Trims leading and trailing 20ms (320-sample) silent frames below -55 dBFS
+/// (RMS ~0.00178) and returns `None` if all frames are silent or shorter than
+/// 1,600 samples.
+fn trim_and_check_speech(samples: &[i16]) -> Option<&[i16]> {
+    if samples.len() < MIN_PTT_SAMPLES {
+        return None;
+    }
+    let (frames, _) = samples.as_chunks::<PTT_FRAME_LEN>();
+    let first = frames
+        .iter()
+        .position(|f| frame_rms(f) >= SILENCE_RMS_THRESHOLD)?;
+    let last = frames
+        .iter()
+        .rposition(|f| frame_rms(f) >= SILENCE_RMS_THRESHOLD)?;
+    let start = first * PTT_FRAME_LEN;
+    let end = (last + 1) * PTT_FRAME_LEN;
+    let trimmed = &samples[start..end];
+    if trimmed.len() < MIN_PTT_SAMPLES {
+        return None;
+    }
+    Some(trimmed)
+}
 
 /// Returns `true` only if an utterance has sustained energy above `threshold`
 /// across enough 20ms frames to represent real speech (filtering clicks, coughs,
@@ -273,6 +314,12 @@ pub fn build_live_agent(
         step_history: Vec::new(),
         cached_elements: Vec::new(),
         last_frame_hash: None,
+        prev_frame_hash: None,
+        feedback: Vec::new(),
+        repeat_streak: 0,
+        consecutive_errors: 0,
+        last_mutating_no_change: false,
+        done_rejected_once: false,
     })
 }
 
@@ -341,6 +388,7 @@ pub fn spawn_runtime_workers(
                 let vad_audio_cfg = audio_cfg.clone();
                 tokio::spawn(async move {
                     let mut vad = NoiseGateVad::new(vad_audio_cfg);
+                    let mut slicer = FrameSlicer::new(320);
                     let mut live_session = crate::live::PersistentLiveSession::new();
                     let mut speech_buf: Vec<i16> = Vec::new();
                     let mut in_speech = false;
@@ -356,6 +404,7 @@ pub fn spawn_runtime_workers(
                                 ptt_active = true;
                                 in_speech = false;
                                 vad.reset();
+                                slicer.clear();
                                 speech_buf.clear();
                                 ptt_buf.clear();
                                 if voice_safety.agent_driving.load(Ordering::SeqCst) {
@@ -370,16 +419,21 @@ pub fn spawn_runtime_workers(
                         } else if ptt_active {
                             ptt_active = false;
                             let utterance = std::mem::take(&mut ptt_buf);
-                            if utterance.len() >= 1_600 {
-                                pending_utterance = Some(utterance);
-                            } else {
+                            if utterance.len() < MIN_PTT_SAMPLES {
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: "PTT: tap too short — hold Right Ctrl to speak."
                                         .to_string(),
                                 });
+                            } else if let Some(trimmed) = trim_and_check_speech(&utterance) {
+                                pending_utterance = Some(trimmed.to_vec());
+                            } else {
+                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                    message: "Listening...".to_string(),
+                                });
                             }
                         } else if !voice_enabled.load(Ordering::SeqCst) {
                             vad.reset();
+                            slicer.clear();
                             speech_buf.clear();
                             in_speech = false;
                             continue;
@@ -394,51 +448,54 @@ pub fn spawn_runtime_workers(
                                 last != 0
                                     && now_epoch_ms().saturating_sub(last) < post_action_cooldown_ms
                             };
-                            for ev in vad.process_frame(&samples, vstate) {
-                                match ev {
-                                    VadEvent::SpeechStart => {
-                                        if in_post_action_cooldown() {
-                                            vad.reset();
+                            for frame in slicer.push(&samples) {
+                                for ev in vad.process_frame(&frame, vstate) {
+                                    match ev {
+                                        VadEvent::SpeechStart => {
+                                            if in_post_action_cooldown() {
+                                                vad.reset();
+                                                in_speech = false;
+                                                speech_buf.clear();
+                                                continue;
+                                            }
+                                            in_speech = true;
+                                            speech_buf.clear();
+                                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                                message: "Listening: hearing speech...".to_string(),
+                                            });
+                                        }
+                                        VadEvent::SpeechChunk(chunk) => {
+                                            if in_speech {
+                                                speech_buf.extend_from_slice(&chunk);
+                                            }
+                                        }
+                                        VadEvent::BargeIn => {
+                                            if in_post_action_cooldown() {
+                                                vad.reset();
+                                                in_speech = false;
+                                                speech_buf.clear();
+                                                continue;
+                                            }
+                                            voice_safety.aborted.store(true, Ordering::SeqCst);
+                                            in_speech = true;
+                                            speech_buf.clear();
+                                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                                message: "Barge-in: interrupted current action."
+                                                    .to_string(),
+                                            });
+                                        }
+                                        VadEvent::SpeechEnd => {
                                             in_speech = false;
-                                            speech_buf.clear();
-                                            continue;
+                                            if !has_enough_speech_energy(
+                                                &speech_buf,
+                                                audio_cfg.vad_rms_threshold,
+                                            ) {
+                                                speech_buf.clear();
+                                                continue;
+                                            }
+                                            pending_utterance =
+                                                Some(std::mem::take(&mut speech_buf));
                                         }
-                                        in_speech = true;
-                                        speech_buf.clear();
-                                        let _ = voice_ui_tx.send(UiEvent::Status {
-                                            message: "Listening: hearing speech...".to_string(),
-                                        });
-                                    }
-                                    VadEvent::SpeechChunk(chunk) => {
-                                        if in_speech {
-                                            speech_buf.extend_from_slice(&chunk);
-                                        }
-                                    }
-                                    VadEvent::BargeIn => {
-                                        if in_post_action_cooldown() {
-                                            vad.reset();
-                                            in_speech = false;
-                                            speech_buf.clear();
-                                            continue;
-                                        }
-                                        voice_safety.aborted.store(true, Ordering::SeqCst);
-                                        in_speech = true;
-                                        speech_buf.clear();
-                                        let _ = voice_ui_tx.send(UiEvent::Status {
-                                            message: "Barge-in: interrupted current action."
-                                                .to_string(),
-                                        });
-                                    }
-                                    VadEvent::SpeechEnd => {
-                                        in_speech = false;
-                                        if !has_enough_speech_energy(
-                                            &speech_buf,
-                                            audio_cfg.vad_rms_threshold,
-                                        ) {
-                                            speech_buf.clear();
-                                            continue;
-                                        }
-                                        pending_utterance = Some(std::mem::take(&mut speech_buf));
                                     }
                                 }
                             }
@@ -507,7 +564,6 @@ pub fn spawn_runtime_workers(
                                 });
                             }
                         }
-                        while pcm_rx.try_recv().is_ok() {}
                     }
                 });
 
@@ -900,5 +956,27 @@ mod tests {
             *s = 4_000;
         }
         assert!(has_enough_speech_energy(&speech, 0.025));
+    }
+
+    #[test]
+    fn trim_and_check_speech_trims_silence_and_rejects_short_or_quiet() {
+        // Pure silence is rejected.
+        assert_eq!(trim_and_check_speech(&vec![0i16; 3_200]), None);
+        // Near-silence below -55 dBFS (~58 amplitude) is rejected.
+        assert_eq!(trim_and_check_speech(&vec![20i16; 3_200]), None);
+        // Too short (< 1600 samples) is rejected even if loud.
+        assert_eq!(trim_and_check_speech(&vec![4_000i16; 1_280]), None);
+        // Speech surrounded by leading and trailing silent frames is trimmed.
+        let mut buf = vec![0i16; 320 * 2]; // 2 leading silent frames
+        buf.extend(std::iter::repeat_n(3_000i16, 320 * 6)); // 6 active frames (1920 samples)
+        buf.extend(std::iter::repeat_n(0i16, 320 * 3)); // 3 trailing silent frames
+        let trimmed = trim_and_check_speech(&buf).expect("expected speech slice");
+        assert_eq!(trimmed.len(), 320 * 6);
+        assert!(trimmed.iter().all(|&s| s == 3_000));
+        // Active region shorter than 1600 samples after trimming is rejected.
+        let mut brief = vec![0i16; 320 * 4];
+        brief.extend(std::iter::repeat_n(3_000i16, 320 * 2));
+        brief.extend(std::iter::repeat_n(0i16, 320 * 4));
+        assert_eq!(trim_and_check_speech(&brief), None);
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -12,9 +13,9 @@ pub struct AudioConfig {
     pub frame_ms: u32,
     /// Minimum normalized RMS threshold [0.0, 1.0] for speech detection.
     pub vad_rms_threshold: f32,
-    /// Continuous silence duration (ms) required to emit `VadEvent::SpeechEnd` (default: 400).
+    /// Continuous silence duration (ms) required to emit `VadEvent::SpeechEnd` (default: 900).
     pub endpoint_silence_ms: u32,
-    /// Continuous speech duration (ms) required during Thinking/Acting to emit `VadEvent::BargeIn` (default: 380).
+    /// Continuous speech duration (ms) required during Thinking/Acting to emit `VadEvent::BargeIn` (default: 450).
     pub barge_in_speech_ms: u32,
 }
 
@@ -56,6 +57,50 @@ const NOISE_ESCAPE_PEAK_RATIO: f32 = 0.316;
 /// Max amplitude ratio (~6 dB) allowed within a steady noise run.
 const NOISE_STEADY_SPREAD_RATIO: f32 = 2.0;
 
+/// Max number of 20ms frames retained in the barge-in pre-roll buffer (~300ms).
+const BARGE_IN_PREROLL_FRAMES: usize = 15;
+
+/// Fixed-size PCM-16 frame re-chunker that carries partial remainders across pushes.
+#[derive(Debug, Clone)]
+pub struct FrameSlicer {
+    frame_samples: usize,
+    remainder: Vec<i16>,
+}
+
+impl FrameSlicer {
+    /// Creates a new slicer emitting frames of exactly `frame_samples` samples.
+    pub fn new(frame_samples: usize) -> Self {
+        Self {
+            frame_samples: frame_samples.max(1),
+            remainder: Vec::new(),
+        }
+    }
+
+    /// Appends `samples` and returns all complete fixed-size frames ready to process.
+    pub fn push(&mut self, samples: &[i16]) -> Vec<Vec<i16>> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        self.remainder.extend_from_slice(samples);
+        let full_frames = self.remainder.len() / self.frame_samples;
+        if full_frames == 0 {
+            return Vec::new();
+        }
+        let consume = full_frames * self.frame_samples;
+        let mut out = Vec::with_capacity(full_frames);
+        for chunk in self.remainder[..consume].chunks_exact(self.frame_samples) {
+            out.push(chunk.to_vec());
+        }
+        self.remainder.drain(..consume);
+        out
+    }
+
+    /// Discards any buffered partial remainder samples.
+    pub fn clear(&mut self) {
+        self.remainder.clear();
+    }
+}
+
 /// Stateful RMS + adaptive noise-floor VAD with silence endpointing, steady-noise escape, and barge-in gating.
 #[derive(Debug, Clone)]
 pub struct NoiseGateVad {
@@ -69,6 +114,7 @@ pub struct NoiseGateVad {
     steady_ms: u32,
     steady_lo: f32,
     steady_hi: f32,
+    preroll: VecDeque<Vec<i16>>,
 }
 
 impl NoiseGateVad {
@@ -86,6 +132,7 @@ impl NoiseGateVad {
             steady_ms: 0,
             steady_lo: 0.0,
             steady_hi: 0.0,
+            preroll: VecDeque::with_capacity(BARGE_IN_PREROLL_FRAMES),
         }
     }
 
@@ -109,10 +156,12 @@ impl NoiseGateVad {
         self.steady_ms = 0;
         self.steady_lo = 0.0;
         self.steady_hi = 0.0;
+        self.preroll.clear();
     }
 
     fn update_steady_noise(&mut self, rms: f32, is_speech: bool, frame_ms: u32) -> bool {
         if !is_speech {
+            self.steady_ms = 0;
             return false;
         }
         self.peak_rms = self.peak_rms.max(rms);
@@ -179,6 +228,9 @@ impl NoiseGateVad {
                         self.peak_rms = rms;
                         self.steady_ms = 0;
                         events.push(VadEvent::BargeIn);
+                        for buffered in self.preroll.drain(..) {
+                            events.push(VadEvent::SpeechChunk(buffered));
+                        }
                         events.push(VadEvent::SpeechChunk(samples.to_vec()));
                     } else if self.in_speech {
                         if self.update_steady_noise(rms, is_speech, frame_ms) {
@@ -187,25 +239,35 @@ impl NoiseGateVad {
                         } else {
                             events.push(VadEvent::SpeechChunk(samples.to_vec()));
                         }
+                    } else {
+                        if self.preroll.len() >= BARGE_IN_PREROLL_FRAMES {
+                            self.preroll.pop_front();
+                        }
+                        self.preroll.push_back(samples.to_vec());
                     }
                 } else {
                     self.barge_in_accum_ms = 0;
+                    self.steady_ms = 0;
                     if self.in_speech {
                         self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
                         if self.silence_accum_ms >= self.config.endpoint_silence_ms {
                             self.in_speech = false;
                             self.barge_in_triggered = false;
                             self.silence_accum_ms = 0;
+                            self.preroll.clear();
                             events.push(VadEvent::SpeechEnd);
                         } else {
                             events.push(VadEvent::SpeechChunk(samples.to_vec()));
                         }
+                    } else {
+                        self.preroll.clear();
                     }
                 }
             }
             VoiceState::Idle | VoiceState::Listening => {
                 self.barge_in_accum_ms = 0;
                 self.barge_in_triggered = false;
+                self.preroll.clear();
 
                 if is_speech {
                     self.silence_accum_ms = 0;
@@ -221,13 +283,16 @@ impl NoiseGateVad {
                     } else {
                         events.push(VadEvent::SpeechChunk(samples.to_vec()));
                     }
-                } else if self.in_speech {
-                    self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
-                    if self.silence_accum_ms >= self.config.endpoint_silence_ms {
-                        self.reset();
-                        events.push(VadEvent::SpeechEnd);
-                    } else {
-                        events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                } else {
+                    self.steady_ms = 0;
+                    if self.in_speech {
+                        self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
+                        if self.silence_accum_ms >= self.config.endpoint_silence_ms {
+                            self.reset();
+                            events.push(VadEvent::SpeechEnd);
+                        } else {
+                            events.push(VadEvent::SpeechChunk(samples.to_vec()));
+                        }
                     }
                 }
             }
@@ -333,7 +398,7 @@ impl Default for AutoGain {
     fn default() -> Self {
         Self {
             target_rms: 0.08,
-            min_active_rms: 0.002,
+            min_active_rms: 0.004,
             max_gain: 16.0,
             current_gain: 1.0,
         }
@@ -1140,6 +1205,89 @@ mod tests {
             "gain must remain bounded, got {}",
             agc.current_gain()
         );
+    }
+
+    #[test]
+    fn frame_slicer_carries_remainder_across_pushes() {
+        let mut slicer = FrameSlicer::new(320);
+
+        let first = slicer.push(&[1i16; 200]);
+        assert!(first.is_empty());
+
+        let second = slicer.push(&[2i16; 500]);
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].len(), 320);
+        assert_eq!(second[0][0], 1);
+        assert_eq!(second[0][200], 2);
+        assert_eq!(second[1].len(), 320);
+        assert!(second[1].iter().all(|&s| s == 2));
+
+        // 60 samples remain in the buffer; clearing discards them.
+        slicer.clear();
+        let third = slicer.push(&[3i16; 320]);
+        assert_eq!(third.len(), 1);
+        assert!(third[0].iter().all(|&s| s == 3));
+    }
+
+    #[test]
+    fn vad_steady_noise_resets_on_silence_dip() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+
+        // Establish high peak_rms (~0.49).
+        let start = vad.process_frame(&make_frame(16_000, frame_samples), VoiceState::Listening);
+        assert!(start.contains(&VadEvent::SpeechStart));
+
+        // 25 frames * 20ms = 500ms of steady noise (< 750ms).
+        for _ in 0..25 {
+            let evs = vad.process_frame(&make_frame(2_000, frame_samples), VoiceState::Listening);
+            assert!(!evs.contains(&VadEvent::SpeechEnd));
+        }
+
+        // Brief silence dip resets steady_ms.
+        let dip = vad.process_frame(&make_frame(0, frame_samples), VoiceState::Listening);
+        assert!(!dip.contains(&VadEvent::SpeechEnd));
+
+        // Another 25 frames (500ms) must not combine with the previous run to hit 750ms.
+        for _ in 0..25 {
+            let evs = vad.process_frame(&make_frame(2_000, frame_samples), VoiceState::Listening);
+            assert!(
+                !evs.contains(&VadEvent::SpeechEnd),
+                "separate noise bursts must not accumulate across silence"
+            );
+        }
+    }
+
+    #[test]
+    fn vad_barge_in_emits_preroll_chunks() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+
+        let mut trigger_events = Vec::new();
+        for i in 0..23 {
+            let amp = 6_000 + i as i16;
+            let events = vad.process_frame(&make_frame(amp, frame_samples), VoiceState::Acting);
+            if i < 22 {
+                assert!(!events.contains(&VadEvent::BargeIn));
+            } else {
+                trigger_events = events;
+            }
+        }
+
+        assert_eq!(trigger_events.first(), Some(&VadEvent::BargeIn));
+        let chunks: Vec<i16> = trigger_events
+            .iter()
+            .filter_map(|e| match e {
+                VadEvent::SpeechChunk(c) => Some(c[0]),
+                _ => None,
+            })
+            .collect();
+        // 15 pre-roll frames (indices 7..22) plus the triggering frame (index 22).
+        assert_eq!(chunks.len(), BARGE_IN_PREROLL_FRAMES + 1);
+        assert_eq!(chunks.first(), Some(&(6_000 + 7)));
+        assert_eq!(chunks.last(), Some(&(6_000 + 22)));
     }
 
     #[test]

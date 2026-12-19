@@ -53,6 +53,12 @@ where
     pub step_history: Vec<String>,
     pub cached_elements: Vec<UiElement>,
     pub last_frame_hash: Option<u64>,
+    pub prev_frame_hash: Option<u64>,
+    pub feedback: Vec<String>,
+    pub repeat_streak: usize,
+    pub consecutive_errors: usize,
+    pub last_mutating_no_change: bool,
+    pub done_rejected_once: bool,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -87,6 +93,39 @@ where
             return None;
         }
         rest.split_once("] ").map(|(proc_name, _)| proc_name)
+    }
+
+    fn is_mutating_command(cmd: &crate::ActionCommand) -> bool {
+        matches!(
+            cmd,
+            crate::ActionCommand::Click { .. }
+                | crate::ActionCommand::ClickElement { .. }
+                | crate::ActionCommand::Type { .. }
+                | crate::ActionCommand::TypeElement { .. }
+                | crate::ActionCommand::InvokeElement { .. }
+                | crate::ActionCommand::Press { .. }
+                | crate::ActionCommand::DoubleClick { .. }
+                | crate::ActionCommand::RightClick { .. }
+                | crate::ActionCommand::Scroll { .. }
+                | crate::ActionCommand::LaunchApp { .. }
+                | crate::ActionCommand::FocusWindow { .. }
+                | crate::ActionCommand::CloseWindow { .. }
+                | crate::ActionCommand::OpenUrl { .. }
+                | crate::ActionCommand::WindowSnap { .. }
+        )
+    }
+
+    fn is_fatal_exec_error(err: &str) -> bool {
+        let lower = err.to_ascii_lowercase();
+        lower.contains("cancel") || lower.contains("abort") || lower.contains("kill")
+    }
+
+    fn push_feedback(&mut self, msg: impl Into<String>) {
+        self.feedback.push(msg.into());
+        if self.feedback.len() > 3 {
+            let excess = self.feedback.len() - 3;
+            self.feedback.drain(0..excess);
+        }
     }
 
     pub async fn run_step(&mut self, goal: &str) -> Result<bool, String> {
@@ -128,6 +167,20 @@ where
             let fresh = fresh_res.unwrap_or_default();
             (fresh, windows_res.unwrap_or_default())
         };
+        let frame_changed = self
+            .prev_frame_hash
+            .zip(self.last_frame_hash)
+            .map(|(a, b)| a != b)
+            .unwrap_or(true);
+        if self.prev_frame_hash.is_some() {
+            self.last_mutating_no_change = !frame_changed;
+            if frame_changed {
+                self.done_rejected_once = false;
+            }
+        } else {
+            self.last_mutating_no_change = false;
+        }
+
         let fg_proc = windows
             .iter()
             .find(|w| w.is_foreground)
@@ -220,6 +273,12 @@ where
         if let Some(section) = ui_section {
             sections.push(section);
         }
+        if !self.feedback.is_empty() {
+            sections.push(format!(
+                "<feedback>\n{}\n</feedback>",
+                self.feedback.join("\n")
+            ));
+        }
         let ui_summary = sections.join("\n\n");
 
         let mut line = self
@@ -255,7 +314,7 @@ where
         } else {
             false
         };
-        if is_exact_repeat || is_oscillation {
+        if is_oscillation {
             let _ = self
                 .events
                 .send(AgentEvent::Status(format!(
@@ -263,6 +322,37 @@ where
                 )))
                 .await;
             return Ok(false);
+        }
+
+        if is_exact_repeat {
+            if !frame_changed {
+                self.repeat_streak += 1;
+                if self.repeat_streak >= 3 {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!(
+                            "Stopped: stuck repeating `{line}` with no screen change"
+                        )))
+                        .await;
+                    return Ok(false);
+                }
+                self.push_feedback(format!(
+                    "Command `{line}` repeated with no visible screen change ({}/3). Try a different action.",
+                    self.repeat_streak
+                ));
+                let _ = self
+                    .events
+                    .send(AgentEvent::Status(format!(
+                        "Warning: `{line}` produced no screen change ({}/3)",
+                        self.repeat_streak
+                    )))
+                    .await;
+                return Ok(true);
+            } else {
+                self.repeat_streak = 0;
+            }
+        } else {
+            self.repeat_streak = 0;
         }
 
         let decision = self.gate.evaluate(self.mode, &cmd);
@@ -278,6 +368,19 @@ where
         match decision {
             SafetyDecision::Allow => {
                 if let crate::ActionCommand::Done { summary } = &cmd {
+                    if self.last_mutating_no_change && !self.done_rejected_once {
+                        self.done_rejected_once = true;
+                        self.push_feedback(
+                            "Last action produced no visible change. Verify the screen before finishing.",
+                        );
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Status(
+                                "Deferred done: last action produced no visible change".into(),
+                            ))
+                            .await;
+                        return Ok(true);
+                    }
                     let _ = self
                         .events
                         .send(AgentEvent::Status(format!("Done: {summary}")))
@@ -291,7 +394,22 @@ where
                         .await;
                     return Ok(false);
                 }
-                self.execute_command(&cmd, &elements).await?;
+                let mutating = Self::is_mutating_command(&cmd);
+                let hash_before_exec = self.last_frame_hash;
+                if let Err(e) = self.execute_command(&cmd, &elements).await {
+                    if Self::is_fatal_exec_error(&e) || self.abort_flag.load(Ordering::SeqCst) {
+                        return Err(e);
+                    }
+                    self.consecutive_errors += 1;
+                    if self.consecutive_errors >= 3 {
+                        return Err(e);
+                    }
+                    self.push_feedback(format!("Previous command failed: {e}"));
+                    let _ = self.events.send(AgentEvent::Error(e)).await;
+                    return Ok(true);
+                }
+                self.consecutive_errors = 0;
+                self.prev_frame_hash = if mutating { hash_before_exec } else { None };
                 let step_num = self.step_history.len() + 1;
                 self.step_history
                     .push(format!("{step_num}. [{fg_proc}] {line}"));
@@ -449,6 +567,12 @@ mod tests {
             step_history: Vec::new(),
             cached_elements: Vec::new(),
             last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
         };
 
         let cont = agent.run_step("test").await.unwrap();
@@ -544,6 +668,12 @@ mod tests {
             step_history: Vec::new(),
             cached_elements: Vec::new(),
             last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
         };
 
         assert!(agent.run_step("save file").await.unwrap());
@@ -608,6 +738,12 @@ mod tests {
             step_history: Vec::new(),
             cached_elements: Vec::new(),
             last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
         };
 
         assert!(agent.run_step("oscillate").await.unwrap());
@@ -677,6 +813,12 @@ mod tests {
             step_history: Vec::new(),
             cached_elements: Vec::new(),
             last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
         };
 
         assert!(agent.run_step("click target").await.unwrap());
@@ -690,5 +832,207 @@ mod tests {
         assert_eq!(summaries.len(), 2);
         assert!(summaries[1].contains("Syntax error in previous output `click 320`"));
         assert!(summaries[1].contains("Emit ONE valid command line."));
+    }
+
+    #[tokio::test]
+    async fn allows_productive_repeat_when_frame_changes() {
+        use std::collections::VecDeque;
+
+        struct SequenceScreen {
+            frames: VecDeque<Option<CapturedFrame>>,
+        }
+        #[async_trait::async_trait]
+        impl ScreenSource for SequenceScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(self.frames.pop_front().unwrap_or(None))
+            }
+        }
+
+        let (tx, _rx) = mpsc::channel(16);
+        let mut agent = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: SequenceScreen {
+                frames: VecDeque::from([
+                    Some(CapturedFrame {
+                        width: 100,
+                        height: 100,
+                        jpeg_bytes: bytes::Bytes::from_static(b"frame-1"),
+                        secure_desktop_active: false,
+                    }),
+                    Some(CapturedFrame {
+                        width: 100,
+                        height: 100,
+                        jpeg_bytes: bytes::Bytes::from_static(b"frame-2"),
+                        secure_desktop_active: false,
+                    }),
+                ]),
+            },
+            uia: MockUia,
+            planner: MockPlanner("scroll 0 -360"),
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
+        };
+
+        assert!(agent.run_step("scroll down").await.unwrap());
+        assert!(agent.run_step("scroll down").await.unwrap());
+        assert_eq!(agent.repeat_streak, 0);
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 2);
+        assert!(agent.feedback.is_empty());
+    }
+
+    #[tokio::test]
+    async fn warns_then_stops_on_no_change_repeat() {
+        struct ConstantScreen;
+        #[async_trait::async_trait]
+        impl ScreenSource for ConstantScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(Some(CapturedFrame {
+                    width: 100,
+                    height: 100,
+                    jpeg_bytes: bytes::Bytes::from_static(b"same-frame"),
+                    secure_desktop_active: false,
+                }))
+            }
+        }
+
+        let (tx, _rx) = mpsc::channel(16);
+        let mut agent = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: ConstantScreen,
+            uia: MockUia,
+            planner: MockPlanner("click 10 10"),
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
+        };
+
+        assert!(agent.run_step("click button").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+        assert_eq!(agent.repeat_streak, 0);
+
+        // 1st no-change repeat warns and skips execution.
+        assert!(agent.run_step("click button").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+        assert_eq!(agent.repeat_streak, 1);
+        assert_eq!(agent.feedback.len(), 1);
+
+        // 2nd no-change repeat warns and skips execution.
+        assert!(agent.run_step("click button").await.unwrap());
+        assert_eq!(agent.repeat_streak, 2);
+
+        // 3rd consecutive identical no-change attempt stops as stuck.
+        assert!(!agent.run_step("click button").await.unwrap());
+        assert_eq!(agent.repeat_streak, 3);
+    }
+
+    #[tokio::test]
+    async fn rejects_done_once_after_no_change_mutating_action() {
+        use std::collections::VecDeque;
+
+        struct ConstantScreen;
+        #[async_trait::async_trait]
+        impl ScreenSource for ConstantScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(Some(CapturedFrame {
+                    width: 100,
+                    height: 100,
+                    jpeg_bytes: bytes::Bytes::from_static(b"same-frame"),
+                    secure_desktop_active: false,
+                }))
+            }
+        }
+
+        struct RecordingPlanner {
+            lines: Mutex<VecDeque<&'static str>>,
+            summaries: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl PlannerBackend for RecordingPlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                ui_summary: &str,
+            ) -> Result<String, String> {
+                self.summaries.lock().unwrap().push(ui_summary.to_string());
+                Ok(self
+                    .lines
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or("done")
+                    .to_string())
+            }
+        }
+
+        let (tx, _rx) = mpsc::channel(16);
+        let mut agent = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: ConstantScreen,
+            uia: MockUia,
+            planner: RecordingPlanner {
+                lines: Mutex::new(VecDeque::from([
+                    "click 10 10",
+                    "done \"finished\"",
+                    "done \"finished\"",
+                ])),
+                summaries: Mutex::new(Vec::new()),
+            },
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
+        };
+
+        assert!(agent.run_step("submit form").await.unwrap());
+        // First done after no-change mutating action is rejected once with feedback.
+        assert!(agent.run_step("submit form").await.unwrap());
+        assert!(agent.done_rejected_once);
+        // Second done is accepted.
+        assert!(!agent.run_step("submit form").await.unwrap());
+
+        let summaries = agent.planner.summaries.lock().unwrap();
+        assert_eq!(summaries.len(), 3);
+        assert!(summaries[2].contains("<feedback>"));
+        assert!(summaries[2].contains("Last action produced no visible change."));
     }
 }

@@ -150,11 +150,10 @@ fn split_compound_clauses(input: &str) -> Option<Vec<&str>> {
 
 fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
     let raw_trimmed = goal.trim();
-    let trimmed = if raw_trimmed.contains("://") {
-        raw_trimmed.trim_end_matches(['.', '!']).trim()
-    } else {
-        raw_trimmed.trim_end_matches(['.', '!', '?']).trim()
-    };
+    if !raw_trimmed.contains("://") && raw_trimmed.ends_with('?') {
+        return None;
+    }
+    let trimmed = strip_polite_wrappers(raw_trimmed.trim_end_matches(['.', '!']).trim());
     if trimmed.is_empty() {
         return None;
     }
@@ -171,6 +170,11 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         "copy" | "copy that" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "ctrl+c".into(),
+            }));
+        }
+        "cut" | "cut that" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+x".into(),
             }));
         }
         "paste" | "paste it" => {
@@ -347,7 +351,7 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 combo: "win+v".into(),
             }));
         }
-        "take screenshot" | "screenshot" | "snip" | "open snipping tool" => {
+        "take screenshot" | "take a screenshot" | "screenshot" | "snip" | "open snipping tool" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "win+shift+s".into(),
             }));
@@ -397,12 +401,12 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 target: "ms-settings:batterysaver".into(),
             }));
         }
-        "play pause" | "play/pause" => {
+        "play pause" | "play/pause" | "pause" | "pause music" | "resume" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::PlayPause,
             }));
         }
-        "next track" => {
+        "next track" | "skip song" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::Next,
             }));
@@ -435,14 +439,27 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         _ => {}
     }
 
-    // Volume control: "volume <n>" / "set volume to <n>%"
+    // Volume control: "volume <n>" / "set volume to <n>%" / "set volume to <n> percent"
     if let Some(raw_pct) = strip_prefix_ci(trimmed, &lower, "set volume to ")
         .or_else(|| strip_prefix_ci(trimmed, &lower, "set volume "))
         .or_else(|| strip_prefix_ci(trimmed, &lower, "volume "))
-        && let Ok(percent) = raw_pct.trim().trim_end_matches('%').trim().parse::<u8>()
-        && percent <= 100
     {
-        return Some(FastPathPlan::Single(ActionCommand::SetVolume { percent }));
+        let pct_str = raw_pct.trim();
+        let pct_lower = pct_str.to_ascii_lowercase();
+        let stripped = if let Some(s) = pct_str.strip_suffix('%') {
+            s
+        } else if pct_lower.ends_with("percent") {
+            &pct_str[..pct_str.len() - "percent".len()]
+        } else if pct_lower.ends_with("per cent") {
+            &pct_str[..pct_str.len() - "per cent".len()]
+        } else {
+            pct_str
+        };
+        if let Ok(percent) = stripped.trim().parse::<u8>()
+            && percent <= 100
+        {
+            return Some(FastPathPlan::Single(ActionCommand::SetVolume { percent }));
+        }
     }
 
     // Guardrail: defer to the vision/reasoning planner if visual or ambiguous cues appear.
@@ -510,8 +527,11 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         && !target.contains(char::is_whitespace)
     {
         const FILE_EXTENSIONS: &[&str] = &[
-            ".txt", ".rs", ".md", ".json", ".toml", ".yaml", ".yml", ".pdf", ".docx", ".xlsx",
-            ".csv", ".png", ".jpg", ".jpeg", ".exe", ".zip", ".py", ".js", ".ts", ".html", ".css",
+            ".txt", ".rs", ".md", ".json", ".toml", ".yaml", ".yml", ".pdf", ".doc", ".docx",
+            ".xls", ".xlsx", ".ppt", ".pptx", ".csv", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+            ".svg", ".mp3", ".mp4", ".wav", ".mov", ".mkv", ".exe", ".zip", ".7z", ".rar", ".tar",
+            ".gz", ".py", ".js", ".ts", ".html", ".css", ".ps1", ".bat", ".sh", ".ini", ".log",
+            ".xml", ".sql",
         ];
         let target_lower = target.to_ascii_lowercase();
         if target_lower.starts_with("http://") || target_lower.starts_with("https://") {
@@ -678,6 +698,25 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
     }
 }
 
+fn strip_polite_wrappers(input: &str) -> &str {
+    let mut s = input.trim();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        if let Some(rest) = strip_prefix_ci(s, &lower, "please ") {
+            s = rest;
+        } else if let Some(rest) = strip_prefix_ci(s, &lower, "can you ") {
+            s = rest;
+        } else if let Some(rest) = strip_prefix_ci(s, &lower, "could you ") {
+            s = rest;
+        } else if lower.ends_with(" please") {
+            s = s[..s.len() - " please".len()].trim();
+        } else {
+            break;
+        }
+    }
+    s
+}
+
 fn strip_prefix_ci<'a>(original: &'a str, lower: &str, prefix: &str) -> Option<&'a str> {
     if lower.starts_with(prefix) {
         Some(original[prefix.len()..].trim())
@@ -723,16 +762,44 @@ fn url_encode_query(query: &str) -> String {
     out
 }
 
+fn replace_multiply_x(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if c == 'x' {
+            let prev = i.checked_sub(1).and_then(|idx| chars.get(idx)).copied();
+            let next = chars.get(i + 1).copied();
+            let is_hex_prefix = prev == Some('0')
+                && next.is_some_and(|n| n.is_ascii_hexdigit())
+                && !i
+                    .checked_sub(2)
+                    .and_then(|idx| chars.get(idx))
+                    .is_some_and(|p| p.is_ascii_digit());
+            let is_standalone =
+                prev.is_none_or(|p| p.is_whitespace()) && next.is_none_or(|n| n.is_whitespace());
+            let is_digit_adjacent = !is_hex_prefix
+                && (prev.is_some_and(|p| p.is_ascii_digit() || p == ')')
+                    || next.is_some_and(|n| n.is_ascii_digit() || n == '('));
+            if is_standalone || is_digit_adjacent {
+                out.push('*');
+                continue;
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn normalize_calc_expr(raw: &str) -> Option<String> {
     let mut s = raw.trim().to_ascii_lowercase();
     s = s.replace("divided by", "/");
     s = s.replace("times", "*");
     s = s.replace("plus", "+");
     s = s.replace("minus", "-");
-    s = s.replace('x', "*");
+    s = replace_multiply_x(&s);
     let normalized = s.trim().to_string();
 
-    if normalized.is_empty() {
+    if normalized.is_empty() || normalized.ends_with(['+', '-', '*', '/', '^']) {
         return None;
     }
 
@@ -1270,5 +1337,111 @@ mod tests {
                 "unexpected resolution for {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_non_url_questions_and_strips_polite_wrappers() {
+        assert_eq!(try_resolve_local("mute?"), None);
+        assert_eq!(try_resolve_local("lock screen?"), None);
+        assert_eq!(try_resolve_local("close calculator?"), None);
+        assert_eq!(
+            try_resolve_local("open https://example.com/search?q=1"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://example.com/search?q=1".into()
+            }))
+        );
+
+        assert_eq!(
+            try_resolve_local("please mute"),
+            Some(FastPathPlan::Single(ActionCommand::ToggleMute))
+        );
+        assert_eq!(
+            try_resolve_local("can you open notepad"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "notepad".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("could you lock screen please"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+l".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("Please take a screenshot please."),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into()
+            }))
+        );
+    }
+
+    #[test]
+    fn resolves_new_voice_phrasings_and_guards_calc_and_extensions() {
+        assert_eq!(
+            try_resolve_local("set volume to 50 percent"),
+            Some(FastPathPlan::Single(ActionCommand::SetVolume {
+                percent: 50
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("set volume to 25 per cent"),
+            Some(FastPathPlan::Single(ActionCommand::SetVolume {
+                percent: 25
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("pause"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("pause music"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("resume"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::PlayPause
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("skip song"),
+            Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                action: MediaAction::Next
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("take a screenshot"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+shift+s".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("cut"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+x".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("cut that"),
+            Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+x".into()
+            }))
+        );
+
+        assert_eq!(try_resolve_local("calculate 0x10 + 5"), None);
+        assert_eq!(try_resolve_local("calculate 5 +"), None);
+        assert_eq!(try_resolve_local("calculate 10 /"), None);
+        assert_eq!(try_resolve_local("calculate 2 ^"), None);
+        assert!(try_resolve_local("calculate 9x8").is_some());
+
+        assert_eq!(try_resolve_local("open script.ps1"), None);
+        assert_eq!(try_resolve_local("open archive.tar.gz"), None);
+        assert_eq!(try_resolve_local("open song.mp3"), None);
+        assert_eq!(try_resolve_local("open logo.svg"), None);
+        assert_eq!(try_resolve_local("open notes.doc"), None);
     }
 }
