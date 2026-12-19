@@ -14,7 +14,37 @@ use zerodrag_win::vault;
 
 use crate::planner::{MultiProviderPlanner, PlannerConfig};
 
-const MIN_VOICE_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
+const MIN_VOICE_SAMPLES: usize = 4_800; // 300 ms at 16 kHz (filters brief clicks/taps before API call)
+
+/// Returns `true` only if an utterance has sustained energy above `threshold`
+/// across enough 20ms frames to represent real speech (filtering clicks, coughs,
+/// and brief background noises before calling the transcription API).
+fn has_enough_speech_energy(samples: &[i16], threshold: f32) -> bool {
+    const FRAME_LEN: usize = 320; // 20 ms at 16 kHz
+    const MIN_ACTIVE_FRAMES: usize = 6; // >= 120 ms of active energy
+    if samples.len() < MIN_VOICE_SAMPLES {
+        return false;
+    }
+    let min_rms = threshold.max(0.015);
+    let mut active_frames = 0usize;
+    for chunk in samples.as_chunks::<FRAME_LEN>().0 {
+        let sum_sq: f64 = chunk
+            .iter()
+            .map(|&s| {
+                let n = f64::from(s) / 32768.0;
+                n * n
+            })
+            .sum();
+        let rms = (sum_sq / chunk.len() as f64).sqrt() as f32;
+        if rms >= min_rms {
+            active_frames += 1;
+            if active_frames >= MIN_ACTIVE_FRAMES {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 const CONTEXT_TTL_SECS: u64 = 60;
 
@@ -83,6 +113,33 @@ fn is_noise_transcript(text: &str) -> bool {
     false
 }
 
+/// Returns `true` when the user explicitly asks to exit ZeroDrag itself
+/// (completely closing the window, tray icon, and background process).
+pub fn is_quit_self_command(goal: &str) -> bool {
+    let lower = goal
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "stop zero drag"
+            | "stop zerodrag"
+            | "close zero drag"
+            | "close zerodrag"
+            | "quit zero drag"
+            | "quit zerodrag"
+            | "exit zero drag"
+            | "exit zerodrag"
+            | "shut down zero drag"
+            | "shut down zerodrag"
+            | "shutdown zero drag"
+            | "shutdown zerodrag"
+            | "kill zero drag"
+            | "kill zerodrag"
+    )
+}
+
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -104,6 +161,7 @@ pub enum UiEvent {
         reason: String,
         tier: String,
     },
+    Quit,
 }
 
 /// Maps UI mode labels to [`AgentMode`].
@@ -266,7 +324,10 @@ pub fn spawn_runtime_workers(
                                 }
                                 VadEvent::SpeechEnd => {
                                     in_speech = false;
-                                    if speech_buf.len() < MIN_VOICE_SAMPLES {
+                                    if !has_enough_speech_energy(
+                                        &speech_buf,
+                                        audio_cfg.vad_rms_threshold,
+                                    ) {
                                         speech_buf.clear();
                                         continue;
                                     }
@@ -353,6 +414,14 @@ pub fn spawn_runtime_workers(
                 let mut last_context: Option<(String, std::time::Instant)> = None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
                     let goal = resolve_custom_alias(&raw_goal, &custom_aliases);
+                    if is_quit_self_command(&goal) {
+                        append_log("INFO", "Quit requested by user command");
+                        let _ = ui_tx.send(UiEvent::Status {
+                            message: "Shutting down ZeroDrag...".to_string(),
+                        });
+                        let _ = ui_tx.send(UiEvent::Quit);
+                        break;
+                    }
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
 
@@ -608,5 +677,39 @@ mod tests {
             enrich_goal_with_context("open any post", None),
             "open any post"
         );
+    }
+
+    #[test]
+    fn detects_quit_self_commands() {
+        assert!(is_quit_self_command("Stop zero drag"));
+        assert!(is_quit_self_command("stop zerodrag."));
+        assert!(is_quit_self_command("Close Zero Drag!"));
+        assert!(is_quit_self_command("quit zerodrag"));
+        assert!(is_quit_self_command("exit zero drag"));
+        assert!(is_quit_self_command("shut down zerodrag"));
+        assert!(!is_quit_self_command("stop"));
+        assert!(!is_quit_self_command("cancel"));
+        assert!(!is_quit_self_command("close spotify"));
+        assert!(!is_quit_self_command("open task manager"));
+    }
+
+    #[test]
+    fn filters_short_or_low_energy_noise_before_transcription() {
+        // Too short (< 300ms).
+        assert!(!has_enough_speech_energy(&vec![6000; 2_000], 0.025));
+        // Long enough, but silent / quiet hum.
+        assert!(!has_enough_speech_energy(&vec![200; 8_000], 0.025));
+        // Single transient spike followed by silence (e.g., desk tap / mic bump).
+        let mut spike = vec![0i16; 8_000];
+        for s in &mut spike[..640] {
+            *s = 10_000;
+        }
+        assert!(!has_enough_speech_energy(&spike, 0.025));
+        // Sustained speech-like energy (>= 120ms active across >= 300ms).
+        let mut speech = vec![0i16; 8_000];
+        for s in &mut speech[..3_200] {
+            *s = 4_000;
+        }
+        assert!(has_enough_speech_energy(&speech, 0.025));
     }
 }

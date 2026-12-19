@@ -146,7 +146,9 @@ html, body {
 }
 
 .pill-status {
-  max-width: 280px;
+  max-width: 220px;
+  min-width: 0;
+  flex-shrink: 1;
   overflow: hidden;
 }
 
