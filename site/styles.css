@@ -274,6 +274,13 @@ html[data-theme="light"] .icon-moon { display: none; }
   position: relative;
   padding: 76px 0 72px;
   overflow: hidden;
+  background:
+    linear-gradient(to bottom, transparent 62%, var(--bg) 100%),
+    url("./assets/bg-silk-hero.jpg") right bottom / cover no-repeat;
+}
+
+html[data-theme="light"] .hero {
+  background: var(--bg);
 }
 
 .hero-backdrop {
@@ -1597,10 +1604,17 @@ html[data-theme="light"] .model-logo {
   .track-target { animation: none; }
 }
 
-/* Calm elevated nested-UI stage tray (soft blue→peach wash, crisp inner card) */
+/* Calm elevated nested-UI stage tray (aurora mesh backdrop, crisp inner card) */
 .ui-tray {
   border-radius: 18px;
-  padding: 16px;
+  padding: 18px;
+  background:
+    linear-gradient(135deg, rgba(16, 16, 16, 0.28), rgba(16, 16, 16, 0.14)),
+    url("./assets/bg-aurora-mesh.jpg") center / cover no-repeat;
+  border: 1px solid var(--border-strong);
+}
+
+html[data-theme="light"] .ui-tray {
   background: linear-gradient(135deg,
     color-mix(in srgb, #6ba8dc 22%, var(--surface)) 0%,
     color-mix(in srgb, var(--surface) 92%, transparent) 48%,
@@ -2483,15 +2497,28 @@ html[data-theme="light"] .ui-diff-row {
 }
 
 .cta-band {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
   flex-wrap: wrap;
-  padding: 26px 28px;
-  border-radius: var(--radius);
-  border: 1px solid color-mix(in srgb, var(--peach) 35%, var(--border));
-  background: linear-gradient(135deg, color-mix(in srgb, var(--peach) 9%, var(--surface)), var(--surface));
+  padding: 34px 32px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background:
+    linear-gradient(120deg, rgba(16, 16, 16, 0.72), rgba(16, 16, 16, 0.56)),
+    url("./assets/bg-aurora-mesh.jpg") center / cover no-repeat;
+  color: #f2f2f4;
+}
+
+.cta-band h3 {
+  color: #ffffff;
+}
+
+.cta-band p {
+  color: rgba(242, 242, 244, 0.8);
 }
 
 .cta-band h3 {
