@@ -6,9 +6,9 @@
   --bg-hover: #252525;
   --border-hairline: #232323;
   --border-strong: #343434;
-  --text-primary: #d4d4d4;
-  --text-secondary: #8f8f8f;
-  --text-muted: #5f5f5f;
+  --text-primary: #ededed;
+  --text-secondary: #929295;
+  --text-muted: #66666a;
   --accent-primary: #e8b892;
   --accent-primary-ink: #101010;
   --accent-emerald: #6ba8dc;
@@ -309,11 +309,10 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
 }
 
 /* Composer */
@@ -368,10 +367,20 @@ input:focus {
   color: var(--accent-primary-ink, #101010);
 }
 
+.btn-primary:hover {
+  filter: brightness(1.06);
+}
+
 .btn-emerald {
-  background: var(--accent-emerald);
-  border-color: transparent;
-  color: #101010;
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.btn-emerald:hover {
+  border-color: rgba(107, 168, 220, 0.55);
+  background: rgba(107, 168, 220, 0.14);
+  color: #b7d7f4;
 }
 
 .btn-danger {
@@ -563,15 +572,15 @@ input:focus {
 }
 
 .stream-item.action {
-  border-color: rgba(143, 211, 191, 0.28);
+  border-color: rgba(107, 168, 220, 0.25);
   border-left-color: var(--accent-emerald);
-  color: #a8d8ca;
+  color: #a9ccf0;
   font-family: var(--font-mono);
 }
 
 #stepStream .stream-item.action.latest {
   border-left-color: var(--accent-emerald);
-  background: rgba(143, 211, 191, 0.08);
+  background: rgba(107, 168, 220, 0.09);
 }
 
 .uia-id {
@@ -589,21 +598,24 @@ input:focus {
 
 .badge {
   font-size: 11px;
+  font-weight: 500;
   padding: 2px 8px;
   border-radius: var(--radius-pill);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-hairline);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid transparent;
   color: var(--text-secondary);
 }
 
 .badge-emerald {
-  color: var(--accent-emerald);
-  border-color: rgba(143, 211, 191, 0.28);
+  color: #9bc4ea;
+  background: rgba(107, 168, 220, 0.14);
+  border-color: transparent;
 }
 
 .badge-danger {
-  color: var(--accent-danger);
-  border-color: rgba(217, 130, 130, 0.3);
+  color: #e6a0a0;
+  background: rgba(217, 130, 130, 0.14);
+  border-color: transparent;
 }
 
 .provider-item {
@@ -611,11 +623,20 @@ input:focus {
   justify-content: space-between;
   align-items: center;
   cursor: pointer;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.provider-item:hover {
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .provider-item.active {
-  border-color: var(--accent-primary);
-  background: rgba(232, 184, 146, 0.08);
+  border-color: rgba(232, 184, 146, 0.34);
+  background: rgba(232, 184, 146, 0.09);
 }
 
 .win-item {
