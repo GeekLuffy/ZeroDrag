@@ -406,6 +406,18 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                 </div>
               </div>
+              <div class="sp-list" id="spMore">
+                <div class="sp-mini-row">
+                  <div class="sp-m-art a1"></div>
+                  <div class="sp-m-meta"><strong>Blinding Lights</strong><span>The Weeknd &middot; After Hours</span></div>
+                  <span class="sp-dur">3:20</span>
+                </div>
+                <div class="sp-mini-row">
+                  <div class="sp-m-art a2"></div>
+                  <div class="sp-m-meta"><strong>Save Your Tears</strong><span>The Weeknd &middot; After Hours</span></div>
+                  <span class="sp-dur">3:35</span>
+                </div>
+              </div>
             </div>
           </div>
           <div class="sp-now">
@@ -423,6 +435,7 @@
           typeInto("spText", "Starboy", 85, () => {
             markStep(1);
             document.getElementById("spRes")?.classList.add("show");
+            document.getElementById("spMore")?.classList.add("show");
             moveCursor("87%", "60%", 560, () => {
               document.getElementById("spRes")?.classList.add("playing");
               document.getElementById("spPlay")?.classList.add("active");
@@ -447,8 +460,8 @@
       html: `
         <div class="real-win rw-yt">
           <div class="rw-chrome">
-            <span class="rw-brand">Browser</span>
-            <span class="yt-url">youtube.com/results</span>
+            <span class="rw-brand">&larr;&nbsp;&rarr;&nbsp;&#8635;</span>
+            <span class="yt-url-bar"><span class="lock">&#128274;</span><span id="ytUrlTxt">https://www.youtube.com/</span></span>
             <span class="rw-winbtns">&minus;&nbsp;&#9633;&nbsp;&times;</span>
           </div>
           <div class="yt-body">
@@ -458,6 +471,13 @@
                 <span class="sim-search-ph" id="ytText">Search</span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
               </div>
+            </div>
+            <div class="yt-chips" aria-hidden="true">
+              <span class="yt-chip on">All</span>
+              <span class="yt-chip">Live</span>
+              <span class="yt-chip">Music</span>
+              <span class="yt-chip">Lo-fi</span>
+              <span class="yt-chip">Playlists</span>
             </div>
             <div class="yt-card" id="ytRes">
               <div class="yt-thumb-box">
@@ -470,6 +490,16 @@
                 <span class="yt-watch" id="ytPlay">Watch now</span>
               </div>
             </div>
+            <div class="yt-more-grid" id="ytMore">
+              <div class="yt-mini-card">
+                <div class="yt-mini-thumb t1"><span class="yt-mini-dur">1:42:10</span></div>
+                <div class="yt-mini-meta"><strong>Chill Beats to Code To</strong><span>Study Sessions &middot; 412K views</span></div>
+              </div>
+              <div class="yt-mini-card">
+                <div class="yt-mini-thumb t2"><span class="yt-mini-dur">2:18:04</span></div>
+                <div class="yt-mini-meta"><strong>Late Night Tokyo Jazz</strong><span>Cafe Music &middot; 1.2M views</span></div>
+              </div>
+            </div>
           </div>
         </div>
       `,
@@ -480,8 +510,13 @@
           markStep(0);
           typeInto("ytText", "lofi beats", 75, () => {
             markStep(1);
+            const u = document.getElementById("ytUrlTxt");
+            if (u) u.textContent = "https://www.youtube.com/results?search_query=lofi+beats";
             document.getElementById("ytRes")?.classList.add("show");
-            moveCursor("56%", "66%", 560, () => {
+            document.getElementById("ytMore")?.classList.add("show");
+            moveCursor("56%", "56%", 560, () => {
+              const u2 = document.getElementById("ytUrlTxt");
+              if (u2) u2.textContent = "https://www.youtube.com/watch?v=jfKfPfyJRdk";
               document.getElementById("ytRes")?.classList.add("playing");
               const p = document.getElementById("ytPlay");
               if (p) { p.textContent = "Playing"; p.classList.add("active"); }

@@ -915,6 +915,124 @@ html[data-theme="light"] .dw-box {
   font-size: 12px;
 }
 
+.sp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity 0.28s var(--ease), transform 0.28s var(--ease);
+}
+.sp-list.show { opacity: 1; transform: translateY(0); }
+
+.sp-mini-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: #b3b3b3;
+}
+.sp-mini-row strong { color: #e5e5e5; font-size: 12px; font-weight: 500; }
+.sp-mini-row .sp-m-art {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.sp-m-art.a1 { background: linear-gradient(135deg, #b91c1c, #f59e0b); }
+.sp-m-art.a2 { background: linear-gradient(135deg, #0f766e, #3b82f6); }
+.sp-m-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.sp-m-meta span { font-size: 10.5px; color: #8c8c8c; }
+
+.yt-url-bar {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 310px;
+  margin: 0 10px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.18);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.yt-url-bar .lock { opacity: 0.7; flex-shrink: 0; }
+
+.yt-more-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity 0.3s var(--ease) 0.1s, transform 0.3s var(--ease) 0.1s;
+}
+.yt-more-grid.show { opacity: 1; transform: translateY(0); }
+
+.yt-mini-card {
+  display: flex;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.06);
+  border: 1px solid rgba(128, 128, 128, 0.14);
+}
+.yt-mini-thumb {
+  position: relative;
+  width: 68px;
+  height: 40px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.yt-mini-thumb.t1 { background: linear-gradient(135deg, #0f172a, #0ea5e9); }
+.yt-mini-thumb.t2 { background: linear-gradient(135deg, #312e81, #f97316); }
+.yt-mini-dur {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.8);
+  color: #fff;
+  font-size: 8.5px;
+  font-family: var(--font-mono);
+}
+.yt-mini-meta { display: flex; flex-direction: column; gap: 1px; min-width: 0; justify-content: center; }
+.yt-mini-meta strong { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.yt-mini-meta span { font-size: 9.5px; opacity: 0.68; }
+
+.yt-chips {
+  display: flex;
+  gap: 5px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.yt-chip {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(128, 128, 128, 0.16);
+  white-space: nowrap;
+}
+.yt-chip.on {
+  background: #f1f1f1;
+  color: #0f0f0f;
+}
+html[data-theme="light"] .yt-chip.on {
+  background: #0f0f0f;
+  color: #ffffff;
+}
+
+@media (max-width: 640px) {
+  .yt-more-grid { grid-template-columns: 1fr; }
+}
+
 /* 1. Spotify Desktop Skin */
 .rw-spotify {
   background: #121212;
