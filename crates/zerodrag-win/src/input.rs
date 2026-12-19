@@ -509,7 +509,13 @@ impl InputInjector for WinInputInjector {
             ActionCommand::ToggleMute => self.send_vk_combo(&[0xAD]).await, // VK_VOLUME_MUTE
             ActionCommand::SetVolume { percent } => {
                 let clamped = (*percent).min(100);
-                // Windows volume keys step by 2% per press: 50x VK_VOLUME_DOWN resets to 0%.
+                #[cfg(windows)]
+                {
+                    if set_system_volume_percent(clamped).is_ok() {
+                        return Ok(());
+                    }
+                }
+                // Fallback if Core Audio endpoint is unavailable.
                 for _ in 0..50 {
                     self.ensure_safe()?;
                     self.send_vk_combo(&[0xAE]).await?; // VK_VOLUME_DOWN
@@ -596,6 +602,35 @@ impl InputInjector for WinInputInjector {
         }
         Ok(())
     }
+}
+
+#[cfg(windows)]
+fn set_system_volume_percent(percent: u8) -> Result<(), String> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{
+        IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
+        let device = enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .map_err(|e| format!("GetDefaultAudioEndpoint failed: {e}"))?;
+        let endpoint: IAudioEndpointVolume = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|e| format!("Activate IAudioEndpointVolume failed: {e}"))?;
+        let scalar = (percent.min(100) as f32) / 100.0;
+        endpoint
+            .SetMasterVolumeLevelScalar(scalar, std::ptr::null())
+            .map_err(|e| format!("SetMasterVolumeLevelScalar failed: {e}"))?;
+    }
+    Ok(())
 }
 
 fn shell_open(target: &str) -> Result<(), String> {
