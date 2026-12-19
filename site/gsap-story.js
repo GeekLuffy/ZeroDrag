@@ -119,12 +119,11 @@
         gsap.to("#heroAccentTR", {
           y: 68,
           x: 16,
-          autoAlpha: 0,
           ease: "none",
           scrollTrigger: {
             trigger: "#heroSection",
             start: "top top",
-            end: "40% top",
+            end: "bottom top",
             scrub: 0.75,
           },
         });
@@ -134,12 +133,11 @@
         gsap.to("#heroAccentBR", {
           y: -36,
           x: -12,
-          autoAlpha: 0,
           ease: "none",
           scrollTrigger: {
             trigger: "#heroSection",
             start: "top top",
-            end: "32% top",
+            end: "bottom top",
             scrub: 0.75,
           },
         });

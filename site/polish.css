@@ -313,15 +313,19 @@ html[data-theme="light"] .hero.hero-flagship::before {
 .release-pill {
   padding: 5px 13px 5px 9px;
   border-radius: 999px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   background: color-mix(in srgb, var(--surface) 78%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   font-size: 12.5px;
   font-weight: 500;
   color: var(--text-muted);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
   transition: border-color 0.2s ease, color 0.2s ease, background 0.2s ease;
+}
+
+html[data-theme="light"] .release-pill {
+  border-color: rgba(15, 23, 42, 0.12);
 }
 
 .release-pill:hover {
