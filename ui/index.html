@@ -42,7 +42,6 @@
         <div class="segmented" role="group" aria-label="Agent Mode">
           <button class="seg-btn" data-mode="Guide">Guide</button>
           <button class="seg-btn" data-mode="DryRun">Dry-Run</button>
-          <button class="seg-btn" data-mode="Background">Background</button>
           <button class="seg-btn active" data-mode="Drive">Drive</button>
         </div>
 
@@ -109,7 +108,8 @@
                 <span id="activeModelPill" class="pill pill-model" title="Click to choose your AI model">
                   gemini · gemini-3.5-flash-lite
                 </span>
-                <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost">Refresh Screen</button>
+                <button id="toggleInspectorBtn" class="btn btn-xs btn-ghost" aria-pressed="false" title="Show or hide clickable screen items">On Screen</button>
+                <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost hidden">Refresh</button>
               </div>
             </div>
             <div id="stepStream" class="step-stream">
@@ -117,14 +117,14 @@
             </div>
           </div>
 
-          <!-- Right Inspector: Visible screen controls -->
-          <aside class="panel panel-inspector">
+          <!-- Right Inspector (hidden by default for clean user UX) -->
+          <aside id="inspectorPanel" class="panel panel-inspector hidden">
             <div class="panel-subhead">
               <span>On Screen</span>
               <span id="uiaCountBadge" class="badge">0 items</span>
             </div>
             <div id="uiaList" class="uia-list">
-              <div class="empty-state">Click "Refresh Screen" or run a command to see clickable items.</div>
+              <div class="empty-state">Click "Refresh" or run a command to see clickable items.</div>
             </div>
           </aside>
         </div>
@@ -286,6 +286,17 @@
                   </div>
                   <label class="switch">
                     <input id="cfgShowCursorMovement" type="checkbox" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Background mode</div>
+                    <div class="setting-desc">Send clicks in Drive mode without moving your physical mouse pointer.</div>
+                  </div>
+                  <label class="switch">
+                    <input id="cfgBackgroundMode" type="checkbox" />
                     <span class="switch-track"></span>
                   </label>
                 </div>

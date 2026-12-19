@@ -18,6 +18,7 @@ pub struct UserConfig {
     pub live_model: String,
     pub auto_startup: bool,
     pub show_cursor_movement: bool,
+    pub background_mode: bool,
     pub private_capture: bool,
 }
 
@@ -35,6 +36,7 @@ impl Default for UserConfig {
             live_model: "gemini-live-duplex-1".to_string(),
             auto_startup: false,
             show_cursor_movement: true,
+            background_mode: false,
             private_capture: false,
         }
     }
@@ -220,6 +222,7 @@ mod tests {
             live_model: "gemini-live-duplex-1".to_string(),
             auto_startup: true,
             show_cursor_movement: false,
+            background_mode: true,
             private_capture: true,
         };
         cfg.custom_aliases

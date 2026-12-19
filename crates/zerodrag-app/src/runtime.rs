@@ -220,14 +220,19 @@ pub fn build_live_agent(
 > {
     let planner = MultiProviderPlanner::new(planner_config);
     let user_cfg = crate::config::load_user_config();
+    let effective_mode = if mode == AgentMode::Drive && user_cfg.background_mode {
+        AgentMode::Background
+    } else {
+        mode
+    };
     let screen = DxgiScreenCapture::new(0).with_private_capture(user_cfg.private_capture);
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state))
         .with_smooth_cursor(user_cfg.show_cursor_movement)
-        .with_background_mode(mode == AgentMode::Background);
+        .with_background_mode(effective_mode == AgentMode::Background);
 
     Ok(AgentLoop {
-        mode,
+        mode: effective_mode,
         screen,
         uia,
         planner,
