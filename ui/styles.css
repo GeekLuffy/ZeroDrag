@@ -167,6 +167,21 @@ html, body {
   background: var(--accent-emerald);
 }
 
+.pill-voice.active {
+  border-color: rgba(107, 168, 220, 0.55);
+  background: rgba(107, 168, 220, 0.14);
+  color: var(--text-primary);
+}
+
+@keyframes voicePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.pill-voice.active .voice-dot {
+  animation: voicePulse 1.4s ease-in-out infinite;
+}
+
 .pill-voice:not(.active) .voice-dot {
   background: var(--text-muted);
 }
@@ -346,7 +361,7 @@ input[type="text"], input[type="password"] {
 
 input:focus {
   border-color: var(--accent-primary);
-  box-shadow: 0 0 0 2px rgba(255, 199, 153, 0.18);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 20%, transparent);
 }
 
 .btn {
@@ -718,6 +733,15 @@ input:focus {
   color: var(--text-secondary);
 }
 
+.empty-state {
+  padding: 18px 14px;
+  text-align: center;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
+  color: var(--text-muted);
+}
+
 /* Floating Pill Icon Dock */
 .os-dock-wrap {
   position: fixed;
@@ -839,7 +863,7 @@ input:focus {
   .seg-btn {
     padding: 4px 8px;
   }
-  .command-grid {
+  .command-grid.with-inspector {
     grid-template-columns: 1.35fr 1fr;
   }
 }
@@ -926,16 +950,16 @@ input:focus {
 }
 
 [data-theme="light"] .dock-item.active {
-  background: rgba(181, 108, 53, 0.14);
-  color: #9a5724;
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
 }
 
 [data-theme="light"] .dock-item.active::after {
-  background: #9a5724;
+  background: #2563eb;
 }
 
 [data-theme="light"] .dock-item-accent {
-  background: #b56c35;
+  background: #2563eb;
   color: #ffffff;
 }
 
@@ -1076,8 +1100,21 @@ input:focus {
   background: rgba(220, 38, 38, 0.18);
 }
 
+[data-theme="light"] .badge-emerald {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(5, 150, 105, 0.25);
+}
+
+[data-theme="light"] .btn-emerald:hover {
+  border-color: rgba(37, 99, 235, 0.45);
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+}
+
 [data-theme="light"] .badge-danger {
   color: #b91c1c;
+  background: rgba(220, 38, 38, 0.1);
   border-color: rgba(220, 38, 38, 0.32);
 }
 
