@@ -2,6 +2,22 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.1.0] - 2026-12-19
+
+### Voice & Control
+- Added **Start / Stop** toggle in the titlebar and **Start / Stop ZeroDrag** in the system tray (synced via `zerodrag://voice`). ZeroDrag now starts paused (`voice_enabled = false`) so it never listens to background audio until started.
+- Tightened speech-to-text prompt to reject music, singing, lyrics, background chatter, coughs, and unclear/muffled audio instead of guessing words.
+- Added opt-in `live_voice_enabled` / `live_model` settings with `inputAudioTranscription` support in `GeminiLiveSession` and automatic REST fallback.
+
+### Reliability & Planner
+- Fixed fast-path `ActionCommand::Done` handling inside `runtime.rs` so `"stop"` / `"cancel"` / `"abort"` complete locally instead of hitting `WinInputInjector` and falling back to the cloud planner.
+- Added trailing self-exit clause splitting (`split_trailing_quit_self`) so compound goals like `"play ... and then close zerodrag"` finish the primary task and then exit cleanly.
+- Updated Spotify planner rules to ignore stale Now Playing tracks and verify both song title and requested artist before completing.
+- Added 1-shot self-correcting DSL parse retry with syntax feedback on malformed planner output.
+
+### UI & Design
+- Replaced the bottom workspace dock with a sleek frosted pill icon dock featuring active peach indicator dots, hover tooltips, divider, and accented HUD toggle button.
+
 ## [1.0.2] - 2026-12-19
 
 ### Bluetooth Audio & Voice

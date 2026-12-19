@@ -140,6 +140,40 @@ pub fn is_quit_self_command(goal: &str) -> bool {
     )
 }
 
+/// Splits a trailing self-exit clause such as `"and then close zerodrag"` or
+/// `"and after than close zerodrag"` from a compound goal so the primary goal runs
+/// cleanly and ZeroDrag exits right after it completes.
+pub fn split_trailing_quit_self(goal: &str) -> (&str, bool) {
+    let trimmed = goal.trim().trim_end_matches(['.', '!', '?']).trim();
+    if is_quit_self_command(trimmed) {
+        return ("", true);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const CONNECTORS: &[&str] = &[
+        " and after that ",
+        " and after than ",
+        ", after that ",
+        ", after than ",
+        " after that ",
+        " after than ",
+        ", and then ",
+        " and then ",
+        ", then ",
+        " then ",
+        ", and ",
+    ];
+    for conn in CONNECTORS {
+        if let Some(pos) = lower.rfind(conn) {
+            let head = trimmed[..pos].trim().trim_end_matches(',').trim();
+            let tail = trimmed[pos + conn.len()..].trim();
+            if !head.is_empty() && is_quit_self_command(tail) {
+                return (head, true);
+            }
+        }
+    }
+    (goal.trim(), false)
+}
+
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -226,6 +260,8 @@ pub fn spawn_runtime_workers(
     let step_delay_ms = user_cfg.step_delay_ms;
     let fast_path_enabled = user_cfg.fast_path_enabled;
     let custom_aliases = user_cfg.custom_aliases;
+    let live_voice_enabled = user_cfg.live_voice_enabled;
+    let live_model = user_cfg.live_model;
 
     let (goal_tx, mut goal_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(64);
@@ -261,133 +297,186 @@ pub fn spawn_runtime_workers(
             };
 
             rt.block_on(async move {
-                // Voice VAD -> Gemini transcription -> goal_tx task.
+                // Voice VAD / Push-to-Talk -> Gemini transcription -> goal_tx task.
                 let vad_audio_cfg = audio_cfg.clone();
                 tokio::spawn(async move {
                     let mut vad = NoiseGateVad::new(vad_audio_cfg);
+                    let mut live_session = crate::live::PersistentLiveSession::new();
                     let mut speech_buf: Vec<i16> = Vec::new();
                     let mut in_speech = false;
+                    let mut ptt_buf: Vec<i16> = Vec::new();
+                    let mut ptt_active = false;
 
                     while let Some(samples) = pcm_rx.recv().await {
-                        if !voice_enabled.load(Ordering::SeqCst) {
+                        let ptt_held = voice_safety.is_ptt_held();
+                        let mut pending_utterance: Option<Vec<i16>> = None;
+
+                        if ptt_held {
+                            if !ptt_active {
+                                ptt_active = true;
+                                in_speech = false;
+                                vad.reset();
+                                speech_buf.clear();
+                                ptt_buf.clear();
+                                if voice_safety.agent_driving.load(Ordering::SeqCst) {
+                                    voice_safety.aborted.store(true, Ordering::SeqCst);
+                                }
+                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                    message: "PTT: listening (release Right Ctrl)...".to_string(),
+                                });
+                            }
+                            ptt_buf.extend_from_slice(&samples);
+                            continue;
+                        } else if ptt_active {
+                            ptt_active = false;
+                            let utterance = std::mem::take(&mut ptt_buf);
+                            if utterance.len() >= 1_600 {
+                                pending_utterance = Some(utterance);
+                            } else {
+                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                    message: "PTT: tap too short — hold Right Ctrl to speak."
+                                        .to_string(),
+                                });
+                            }
+                        } else if !voice_enabled.load(Ordering::SeqCst) {
                             vad.reset();
                             speech_buf.clear();
                             in_speech = false;
                             continue;
-                        }
-
-                        let vstate = if voice_safety.agent_driving.load(Ordering::SeqCst) {
-                            VoiceState::Acting
                         } else {
-                            VoiceState::Listening
-                        };
-                        let in_post_action_cooldown = || {
-                            let last = voice_last_action_ms.load(Ordering::SeqCst);
-                            last != 0
-                                && now_epoch_ms().saturating_sub(last) < post_action_cooldown_ms
-                        };
-                        for ev in vad.process_frame(&samples, vstate) {
-                            match ev {
-                                VadEvent::SpeechStart => {
-                                    if in_post_action_cooldown() {
-                                        vad.reset();
-                                        in_speech = false;
+                            let vstate = if voice_safety.agent_driving.load(Ordering::SeqCst) {
+                                VoiceState::Acting
+                            } else {
+                                VoiceState::Listening
+                            };
+                            let in_post_action_cooldown = || {
+                                let last = voice_last_action_ms.load(Ordering::SeqCst);
+                                last != 0
+                                    && now_epoch_ms().saturating_sub(last) < post_action_cooldown_ms
+                            };
+                            for ev in vad.process_frame(&samples, vstate) {
+                                match ev {
+                                    VadEvent::SpeechStart => {
+                                        if in_post_action_cooldown() {
+                                            vad.reset();
+                                            in_speech = false;
+                                            speech_buf.clear();
+                                            continue;
+                                        }
+                                        in_speech = true;
                                         speech_buf.clear();
-                                        continue;
-                                    }
-                                    in_speech = true;
-                                    speech_buf.clear();
-                                    let _ = voice_ui_tx.send(UiEvent::Status {
-                                        message: "Listening: hearing speech...".to_string(),
-                                    });
-                                }
-                                VadEvent::SpeechChunk(chunk) => {
-                                    if in_speech {
-                                        speech_buf.extend_from_slice(&chunk);
-                                    }
-                                }
-                                VadEvent::BargeIn => {
-                                    if in_post_action_cooldown() {
-                                        vad.reset();
-                                        in_speech = false;
-                                        speech_buf.clear();
-                                        continue;
-                                    }
-                                    voice_safety.aborted.store(true, Ordering::SeqCst);
-                                    in_speech = true;
-                                    speech_buf.clear();
-                                    let _ = voice_ui_tx.send(UiEvent::Status {
-                                        message: "Barge-in: interrupted current action.".to_string(),
-                                    });
-                                }
-                                VadEvent::SpeechEnd => {
-                                    in_speech = false;
-                                    if !has_enough_speech_energy(
-                                        &speech_buf,
-                                        audio_cfg.vad_rms_threshold,
-                                    ) {
-                                        speech_buf.clear();
-                                        continue;
-                                    }
-                                    let utterance = std::mem::take(&mut speech_buf);
-                                    let Ok(key) = vault::read_secret("gemini", "default") else {
                                         let _ = voice_ui_tx.send(UiEvent::Status {
-                                            message: "Heard speech — paste & verify a Gemini API key first."
+                                            message: "Listening: hearing speech...".to_string(),
+                                        });
+                                    }
+                                    VadEvent::SpeechChunk(chunk) => {
+                                        if in_speech {
+                                            speech_buf.extend_from_slice(&chunk);
+                                        }
+                                    }
+                                    VadEvent::BargeIn => {
+                                        if in_post_action_cooldown() {
+                                            vad.reset();
+                                            in_speech = false;
+                                            speech_buf.clear();
+                                            continue;
+                                        }
+                                        voice_safety.aborted.store(true, Ordering::SeqCst);
+                                        in_speech = true;
+                                        speech_buf.clear();
+                                        let _ = voice_ui_tx.send(UiEvent::Status {
+                                            message: "Barge-in: interrupted current action."
                                                 .to_string(),
                                         });
-                                        continue;
-                                    };
-                                    let _ = voice_ui_tx.send(UiEvent::Status {
-                                        message: "Transcribing voice command...".to_string(),
-                                    });
-                                    let model = {
-                                        let cfg = voice_planner_config.read().await;
-                                        if cfg.provider == zerodrag_llm::ProviderKind::Gemini
-                                            && !cfg.model.trim().is_empty()
-                                        {
-                                            cfg.model.clone()
-                                        } else {
-                                            zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
-                                        }
-                                    };
-                                    match crate::planner::transcribe_pcm16_with_model(
-                                        &key, &model, &utterance,
-                                    )
-                                    .await
-                                    {
-                                        Ok(goal) if is_noise_transcript(&goal) => {
-                                            let _ = voice_ui_tx.send(UiEvent::Status {
-                                                message: "Listening...".to_string(),
-                                            });
-                                        }
-                                        Ok(goal) => {
-                                            let _ = voice_ui_tx.send(UiEvent::Status {
-                                                message: format!("Heard: \"{goal}\""),
-                                            });
-                                            let mode = active_mode
-                                                .lock()
-                                                .map(|m| m.clone())
-                                                .unwrap_or_else(|_| "Guide".to_string());
-                                            let _ = voice_goal_tx.send((goal, mode));
-                                        }
-                                        Err(err) => {
-                                            let _ = voice_ui_tx.send(UiEvent::Status {
-                                                message: format!("Voice skipped: {err}"),
-                                            });
-                                        }
                                     }
-                                    while pcm_rx.try_recv().is_ok() {}
+                                    VadEvent::SpeechEnd => {
+                                        in_speech = false;
+                                        if !has_enough_speech_energy(
+                                            &speech_buf,
+                                            audio_cfg.vad_rms_threshold,
+                                        ) {
+                                            speech_buf.clear();
+                                            continue;
+                                        }
+                                        pending_utterance = Some(std::mem::take(&mut speech_buf));
+                                    }
                                 }
                             }
                         }
+
+                        let Some(utterance) = pending_utterance else {
+                            continue;
+                        };
+                        let Ok(key) = vault::read_secret("gemini", "default") else {
+                            let _ = voice_ui_tx.send(UiEvent::Status {
+                                message: "Heard speech — paste & verify a Gemini API key first."
+                                    .to_string(),
+                            });
+                            continue;
+                        };
+                        let _ = voice_ui_tx.send(UiEvent::Status {
+                            message: "Transcribing voice command...".to_string(),
+                        });
+                        let model = {
+                            let cfg = voice_planner_config.read().await;
+                            if cfg.provider == zerodrag_llm::ProviderKind::Gemini
+                                && !cfg.model.trim().is_empty()
+                            {
+                                cfg.model.clone()
+                            } else {
+                                zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
+                            }
+                        };
+                        let transcribe_res = if live_voice_enabled {
+                            match live_session.transcribe(&key, &live_model, &utterance).await {
+                                Ok(t) => Ok(t),
+                                Err(live_err) => {
+                                    append_log(
+                                        "WARN",
+                                        &format!("Live WS fallback to REST: {live_err}"),
+                                    );
+                                    crate::planner::transcribe_pcm16_with_model(
+                                        &key, &model, &utterance,
+                                    )
+                                    .await
+                                }
+                            }
+                        } else {
+                            crate::planner::transcribe_pcm16_with_model(&key, &model, &utterance)
+                                .await
+                        };
+                        match transcribe_res {
+                            Ok(goal) if is_noise_transcript(&goal) => {
+                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                    message: "Listening...".to_string(),
+                                });
+                            }
+                            Ok(goal) => {
+                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                    message: format!("Heard: \"{goal}\""),
+                                });
+                                let mode = active_mode
+                                    .lock()
+                                    .map(|m| m.clone())
+                                    .unwrap_or_else(|_| "Guide".to_string());
+                                let _ = voice_goal_tx.send((goal, mode));
+                            }
+                            Err(err) => {
+                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                    message: format!("Voice skipped: {err}"),
+                                });
+                            }
+                        }
+                        while pcm_rx.try_recv().is_ok() {}
                     }
                 });
 
                 // Goal execution loop with short-term cross-turn context memory.
                 let mut last_context: Option<(String, std::time::Instant)> = None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
-                    let goal = resolve_custom_alias(&raw_goal, &custom_aliases);
-                    if is_quit_self_command(&goal) {
+                    let resolved = resolve_custom_alias(&raw_goal, &custom_aliases);
+                    let (goal_slice, quit_after) = split_trailing_quit_self(&resolved);
+                    if quit_after && goal_slice.is_empty() {
                         append_log("INFO", "Quit requested by user command");
                         let _ = ui_tx.send(UiEvent::Status {
                             message: "Shutting down ZeroDrag...".to_string(),
@@ -395,6 +484,7 @@ pub fn spawn_runtime_workers(
                         let _ = ui_tx.send(UiEvent::Quit);
                         break;
                     }
+                    let goal = goal_slice.to_string();
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
 
@@ -422,6 +512,15 @@ pub fn spawn_runtime_workers(
 
                             let line =
                                 zerodrag_core::fast_path::format_action_command(&step.command);
+                            if let zerodrag_core::ActionCommand::Done { ref summary } = step.command
+                            {
+                                append_log("INFO", &format!("Done: {summary}"));
+                                let _ = ui_tx.send(UiEvent::Status {
+                                    message: format!("Done: {summary}"),
+                                });
+                                completed = false;
+                                break;
+                            }
                             match gate.evaluate(mode, &step.command) {
                                 SafetyDecision::Allow => {
                                     match injector.execute(&step.command).await {
@@ -484,6 +583,14 @@ pub fn spawn_runtime_workers(
                             }
                         }
                         if !fallback_to_planner {
+                            if quit_after && !worker_safety.is_aborted() {
+                                append_log("INFO", "Quit requested after goal completion");
+                                let _ = ui_tx.send(UiEvent::Status {
+                                    message: "Shutting down ZeroDrag...".to_string(),
+                                });
+                                let _ = ui_tx.send(UiEvent::Quit);
+                                break;
+                            }
                             continue;
                         }
                     }
@@ -574,6 +681,14 @@ pub fn spawn_runtime_workers(
                     }
 
                     worker_safety.set_driving(false);
+                    if quit_after && !worker_safety.is_aborted() {
+                        append_log("INFO", "Quit requested after goal completion");
+                        let _ = ui_tx.send(UiEvent::Status {
+                            message: "Shutting down ZeroDrag...".to_string(),
+                        });
+                        let _ = ui_tx.send(UiEvent::Quit);
+                        break;
+                    }
                 }
             });
         })
@@ -664,6 +779,29 @@ mod tests {
         assert!(!is_quit_self_command("cancel"));
         assert!(!is_quit_self_command("close spotify"));
         assert!(!is_quit_self_command("open task manager"));
+    }
+
+    #[test]
+    fn splits_trailing_quit_self_clauses() {
+        assert_eq!(split_trailing_quit_self("close zerodrag"), ("", true));
+        assert_eq!(
+            split_trailing_quit_self(
+                "play duro duro by paresh pahuja in spotify and after than close zerodrag"
+            ),
+            ("play duro duro by paresh pahuja in spotify", true)
+        );
+        assert_eq!(
+            split_trailing_quit_self("open calculator and then quit zero drag."),
+            ("open calculator", true)
+        );
+        assert_eq!(
+            split_trailing_quit_self("open notepad, then exit zerodrag"),
+            ("open notepad", true)
+        );
+        assert_eq!(
+            split_trailing_quit_self("open calculator and close spotify"),
+            ("open calculator and close spotify", false)
+        );
     }
 
     #[test]

@@ -27,9 +27,9 @@
           <button class="seg-btn active" data-mode="Drive">Drive</button>
         </div>
 
-        <button id="voiceToggleBtn" class="pill pill-voice active" title="Toggle WASAPI Voice Wake">
+        <button id="voiceToggleBtn" class="pill pill-voice" title="Start or Stop ZeroDrag voice listening">
           <span class="voice-dot"></span>
-          <span id="voiceLabel">Voice On</span>
+          <span id="voiceLabel">Start</span>
         </button>
       </div>
 
@@ -227,7 +227,7 @@
 
             <div class="panel-subhead section-gap">
               <span>Updates</span>
-              <span id="updateStatusText" class="mono-muted">v1.0.2</span>
+              <span id="updateStatusText" class="mono-muted">v1.1.0</span>
             </div>
             <div class="safety-cards">
               <div class="info-row">
@@ -243,31 +243,98 @@
       </section>
     </main>
 
-    <!-- Davish-Inspired Floating OS Dock with Raised-Cosine Magnification -->
+    <!-- Floating Pill Icon Dock with Raised-Cosine Magnification -->
     <nav class="os-dock-wrap" aria-label="Workspace Dock">
       <div id="osDock" class="os-dock">
-        <button class="dock-item active" data-page="command" data-shortcut="Ctrl+1">
-          <span class="dock-icon">⌘</span>
-          <span class="dock-label">Command</span>
+        <button class="dock-item active" type="button" data-page="command" data-shortcut="Ctrl+1" data-label="Command (Ctrl+1)" aria-label="Command">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.6"/>
+            <rect x="14" y="3" width="7" height="7" rx="1.6"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.6"/>
+            <rect x="14" y="14" width="7" height="7" rx="1.6"/>
+          </svg>
         </button>
-        <button class="dock-item" data-page="logs" data-shortcut="Ctrl+2">
-          <span class="dock-icon">▤</span>
-          <span class="dock-label">Logs</span>
+        <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Logs">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 20V10"/>
+            <path d="M12 20V4"/>
+            <path d="M6 20v-6"/>
+          </svg>
         </button>
-        <button class="dock-item" data-page="byok" data-shortcut="Ctrl+3">
-          <span class="dock-icon">🔑</span>
-          <span class="dock-label">BYOK</span>
+        <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="BYOK">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="15" r="4"/>
+            <path d="M11 12l9-9"/>
+            <path d="M17 6l3 3"/>
+            <path d="M15 8l2 2"/>
+          </svg>
         </button>
-        <button class="dock-item" data-page="windows" data-shortcut="Ctrl+4">
-          <span class="dock-icon">❖</span>
-          <span class="dock-label">Windows</span>
+        <button class="dock-item" type="button" data-page="windows" data-shortcut="Ctrl+4" data-label="Windows (Ctrl+4)" aria-label="Windows">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          </svg>
         </button>
-        <button id="hudToggleBtn" class="dock-item" type="button" title="Compact Always-on-Top HUD (Ctrl+H)">
-          <span class="dock-icon">◉</span>
-          <span class="dock-label">HUD</span>
+        <span class="dock-sep" aria-hidden="true"></span>
+        <button id="btnOpenSettings" class="dock-icon" type="button" title="Settings" aria-label="Settings" data-label="Settings">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+        <button id="hudToggleBtn" class="dock-item dock-item-accent" type="button" data-label="Compact HUD (Ctrl+H)" aria-label="Toggle Compact HUD">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="4"/>
+            <circle cx="12" cy="12" r="2.2"/>
+          </svg>
         </button>
       </div>
     </nav>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="settingsModalTitle" class="modal-title">Settings</h2>
+        <button id="settingsCloseBtn" type="button" class="win-util-btn" title="Close" aria-label="Close">✕</button>
+      </div>
+
+      <div class="form-stack">
+        <label class="toggle-row">
+          <span>Fast path enabled</span>
+          <input id="cfgFastPathEnabled" type="checkbox" />
+        </label>
+
+        <label class="toggle-row">
+          <span>Live voice enabled</span>
+          <input id="cfgLiveVoiceEnabled" type="checkbox" />
+        </label>
+
+        <label class="field-label">
+          <span>Live model</span>
+          <input id="cfgLiveModel" type="text" placeholder="gemini-live-duplex-1" autocomplete="off" />
+        </label>
+
+        <label class="field-label">
+          <span>VAD RMS threshold</span>
+          <input id="cfgVadRmsThreshold" type="number" min="0.001" max="0.5" step="0.001" />
+        </label>
+
+        <label class="field-label">
+          <span>Max agent steps</span>
+          <input id="cfgMaxAgentSteps" type="number" min="1" max="100" step="1" />
+        </label>
+      </div>
+
+      <div class="modal-footer">
+        <span class="mono-muted">Hold Right Ctrl to talk (PTT)</span>
+        <div class="row-actions">
+          <span id="settingsStatus" class="feedback-msg"></span>
+          <button id="settingsCancelBtn" type="button" class="btn btn-ghost">Cancel</button>
+          <button id="settingsSaveBtn" type="button" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="app.js"></script>

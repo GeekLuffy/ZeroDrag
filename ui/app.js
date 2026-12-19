@@ -353,6 +353,7 @@
 
     // Dock & Ctrl+1..4 navigation
     document.querySelectorAll(".dock-item").forEach((btn) => {
+      if (!btn.dataset.page) return;
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
     document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
@@ -372,13 +373,25 @@
       });
     });
 
-    // Voice toggle
-    document.getElementById("voiceToggleBtn").addEventListener("click", async (e) => {
-      state.voiceEnabled = !state.voiceEnabled;
-      const btn = e.currentTarget;
-      btn.classList.toggle("active", state.voiceEnabled);
-      document.getElementById("voiceLabel").textContent = state.voiceEnabled ? "Voice On" : "Voice Off";
-      if (invoke) await invoke("toggle_voice", { enabled: state.voiceEnabled });
+    function syncVoiceButton(enabled) {
+      state.voiceEnabled = Boolean(enabled);
+      const btn = document.getElementById("voiceToggleBtn");
+      const label = document.getElementById("voiceLabel");
+      if (btn) btn.classList.toggle("active", state.voiceEnabled);
+      if (label) label.textContent = state.voiceEnabled ? "Listening" : "Start";
+    }
+
+    // Start / Stop ZeroDrag voice listening
+    document.getElementById("voiceToggleBtn").addEventListener("click", async () => {
+      const next = !state.voiceEnabled;
+      syncVoiceButton(next);
+      if (invoke) {
+        await invoke("toggle_voice", { enabled: next });
+        if (!next) {
+          await invoke("abort_agent");
+        }
+      }
+      document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
     });
 
     // Goal submission & quick chips
@@ -504,11 +517,91 @@
       }
     });
 
+    // Settings modal (preserves all non-exposed UserConfig fields on save)
+    const settingsModal = document.getElementById("settingsModal");
+    const btnOpenSettings = document.getElementById("btnOpenSettings");
+    const settingsCloseBtn = document.getElementById("settingsCloseBtn");
+    const settingsCancelBtn = document.getElementById("settingsCancelBtn");
+    const settingsSaveBtn = document.getElementById("settingsSaveBtn");
+    const settingsStatus = document.getElementById("settingsStatus");
+    const cfgFastPathEnabled = document.getElementById("cfgFastPathEnabled");
+    const cfgLiveVoiceEnabled = document.getElementById("cfgLiveVoiceEnabled");
+    const cfgLiveModel = document.getElementById("cfgLiveModel");
+    const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
+    const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
+    let loadedUserConfig = null;
+
+    function setSettingsStatus(text, kind = "") {
+      if (!settingsStatus) return;
+      settingsStatus.textContent = text;
+      settingsStatus.className = kind ? `feedback-msg ${kind}` : "feedback-msg";
+    }
+
+    function closeSettingsModal() {
+      if (settingsModal) settingsModal.hidden = true;
+    }
+
+    async function openSettingsModal() {
+      if (!settingsModal) return;
+      settingsModal.hidden = false;
+      setSettingsStatus("Loading...");
+      try {
+        if (!invoke) {
+          setSettingsStatus("Backend unavailable.", "error");
+          return;
+        }
+        const cfg = await invoke("get_user_config");
+        loadedUserConfig = cfg || {};
+        cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
+        cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
+        cfgLiveModel.value = loadedUserConfig.live_model ?? "";
+        cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.015;
+        cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 15;
+        setSettingsStatus("");
+      } catch (err) {
+        setSettingsStatus(`Error: ${err}`, "error");
+      }
+    }
+
+    btnOpenSettings?.addEventListener("click", openSettingsModal);
+    settingsCloseBtn?.addEventListener("click", closeSettingsModal);
+    settingsCancelBtn?.addEventListener("click", closeSettingsModal);
+    settingsModal?.addEventListener("click", (e) => {
+      if (e.target === settingsModal) closeSettingsModal();
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && settingsModal && !settingsModal.hidden) {
+        closeSettingsModal();
+      }
+    });
+
+    settingsSaveBtn?.addEventListener("click", async () => {
+      if (!invoke) return;
+      const base = loadedUserConfig ? { ...loadedUserConfig } : {};
+      const vad = Number.parseFloat(cfgVadRmsThreshold.value);
+      const steps = Number.parseInt(cfgMaxAgentSteps.value, 10);
+      const merged = {
+        ...base,
+        fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
+        live_voice_enabled: Boolean(cfgLiveVoiceEnabled.checked),
+        live_model: cfgLiveModel.value.trim(),
+        vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
+        max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
+      };
+      try {
+        await invoke("save_user_config", { config: merged });
+        loadedUserConfig = merged;
+        setSettingsStatus("Saved. Restart ZeroDrag to apply runtime changes.", "ok");
+      } catch (err) {
+        setSettingsStatus(`Error: ${err}`, "error");
+      }
+    });
+
     // Tauri backend bootstrap & event stream
     if (invoke) {
       const boot = await invoke("get_bootstrap_state");
       state.mode = boot.mode;
-      state.voiceEnabled = boot.voice_enabled;
+      syncVoiceButton(boot.voice_enabled);
       state.activeProvider = boot.active_provider;
       state.activeModel = boot.active_model;
       state.providers = boot.providers || [];
@@ -522,6 +615,9 @@
     }
 
     if (listen) {
+      await listen("zerodrag://voice", (ev) => {
+        syncVoiceButton(Boolean(ev.payload));
+      });
       await listen("zerodrag://event", (ev) => {
         const p = ev.payload;
         if (!p) return;
