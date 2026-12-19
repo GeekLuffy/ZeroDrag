@@ -67,94 +67,111 @@
   </header>
 
   <main id="top">
-    <!-- Hero -->
-    <section class="hero">
-      <img class="hero-backdrop" src="./assets/hero-grid.svg" alt="" aria-hidden="true" />
-      <div class="container hero-grid">
-        <div class="hero-copy reveal">
-          <a class="release-pill" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">
-            <span class="dot"></span>
-            <span>Open Source · MIT · v1.1.0</span>
+    <!-- Hero (centered flagship layout + full-width live desktop stage) -->
+    <section class="hero hero-flagship">
+      <div class="container hero-center-copy reveal">
+        <a class="release-pill" href="https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.1.0" target="_blank" rel="noreferrer">
+          <span class="dot"></span>
+          <span>Open Source · MIT · v1.1.0</span>
+        </a>
+
+        <h1>Talk. It drives <span class="accent-text">Windows.</span></h1>
+        <p class="lead lead-center">
+          Pure-Rust Windows&nbsp;11 voice-and-screen desktop agent.
+          Sub-50&nbsp;ms local fast-path, Right&nbsp;Ctrl push-to-talk, and DPAPI-encrypted BYOK. Zero Python or Docker.
+        </p>
+
+        <div class="hero-ctas hero-ctas-center">
+          <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
+            </svg>
+            Download zerodrag.exe
+            <span class="btn-meta">v1.1.0</span>
           </a>
-
-          <h1>Talk. It drives<br /><span class="accent-text">Windows.</span></h1>
-          <p class="lead">
-            Pure-Rust Windows&nbsp;11 voice-and-screen desktop agent.
-            Sub-50&nbsp;ms local fast-path, Right&nbsp;Ctrl push-to-talk, persistent live voice, and DPAPI-encrypted BYOK. Zero Python or Docker.
-          </p>
-
-          <div class="hero-ctas">
-            <a class="btn btn-primary" href="https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.1.0/zerodrag.exe">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
-              </svg>
-              Download zerodrag.exe
-              <span class="btn-meta">v1.1.0</span>
-            </a>
-            <a class="btn btn-ghost" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.36-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.8c.85 0 1.7.12 2.5.35 1.9-1.32 2.74-1.05 2.74-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.26 10.26 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/>
-              </svg>
-              Star on GitHub
-            </a>
-          </div>
-          <div class="verify-inline hero-install">
-            <code id="heroInstallCmd">cargo build --release -p zerodrag-app</code>
-            <button class="copy-btn" type="button" data-copy-target="heroInstallCmd">Copy</button>
-          </div>
+          <a class="btn btn-ghost" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2C6.48 2 2 6.58 2 12.23c0 4.52 2.87 8.35 6.84 9.7.5.1.68-.22.68-.49 0-.24-.01-1.04-.01-1.88-2.78.62-3.37-1.21-3.37-1.21-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.62.07-.62 1 .07 1.53 1.06 1.53 1.06.89 1.56 2.34 1.11 2.91.85.09-.66.35-1.11.63-1.36-2.22-.26-4.55-1.14-4.55-5.08 0-1.12.39-2.04 1.03-2.76-.1-.26-.45-1.31.1-2.72 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.8c.85 0 1.7.12 2.5.35 1.9-1.32 2.74-1.05 2.74-1.05.55 1.41.2 2.46.1 2.72.64.72 1.03 1.64 1.03 2.76 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.26 10.26 0 0 0 22 12.23C22 6.58 17.52 2 12 2z"/>
+            </svg>
+            Star on GitHub
+          </a>
         </div>
+      </div>
 
-        <!-- Interactive Hero Live Desktop Demo -->
-        <div class="hero-stage reveal delay-1" aria-label="Interactive ZeroDrag live desktop demo">
-          <div class="hero-voice-pill" id="islandPreview">
-            <span class="island-wave" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span id="islandText">&ldquo;Open Spotify and play Starboy&rdquo;</span>
-            <button type="button" class="mock-listen-btn" id="mockListenBtn" aria-pressed="false" title="Toggle listening preview">
-              <span class="listen-dot"></span>
-              <span id="mockListenLabel">Start</span>
-            </button>
+      <!-- Full-width Widescreen Live Desktop Stage -->
+      <div class="container reveal delay-1">
+        <div class="desk-shell" id="heroAppWindow" aria-label="Interactive ZeroDrag live desktop demo">
+          <div class="desk-topbar">
+            <div class="desk-tabs" role="tablist" aria-label="Watch live demos">
+              <button type="button" class="hd-tab active" role="tab" aria-selected="true" data-scenario="0">Spotify</button>
+              <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="1">YouTube</button>
+              <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="2">Settings</button>
+              <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="3">Calculator</button>
+            </div>
+            <div class="desk-top-right">
+              <img src="./logo.svg" alt="" width="14" height="14" />
+              <span>ZeroDrag &rarr; Local / Gemini</span>
+              <span class="desk-clock">9:41</span>
+            </div>
           </div>
 
-          <div class="hero-demo-tray" id="heroAppWindow">
-            <div class="hero-demo-card">
-              <div class="hd-top">
-                <div class="hd-brand">
-                  <img src="./logo.svg" alt="" width="15" height="15" />
-                  <span>ZeroDrag</span>
-                </div>
-                <div class="hd-tabs" role="tablist" aria-label="Watch live demos">
-                  <button type="button" class="hd-tab active" role="tab" aria-selected="true" data-scenario="0">Spotify</button>
-                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="1">YouTube</button>
-                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="2">Settings</button>
-                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="3">Calculator</button>
-                </div>
+          <div class="desk-stage">
+            <!-- Left 68%: Mini Windows app screen + floating voice pill -->
+            <div class="desk-screen" id="hdCanvas">
+              <div class="hd-scene" id="hdScene"></div>
+              <div class="hd-cursor" id="hdCursor" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M4 2l16 11-7 1.5L9.5 21 4 2z"/>
+                </svg>
+                <span class="hd-ripple"></span>
               </div>
-
-              <!-- Animated mini desktop screen -->
-              <div class="hd-canvas hd-desktop" id="hdCanvas">
-                <div class="hd-scene" id="hdScene"></div>
-                <div class="hd-cursor" id="hdCursor" aria-hidden="true">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M4 2l16 11-7 1.5L9.5 21 4 2z"/>
-                  </svg>
-                  <span class="hd-ripple"></span>
-                </div>
-                <div class="hd-live-status" id="hdLiveStatus">Ready</div>
-              </div>
-
-              <!-- Compact step timeline -->
-              <ol class="hd-timeline" id="hdTimeline"></ol>
-
-              <!-- Mode bar -->
-              <div class="hd-foot">
-                <div class="mock-seg" role="group" aria-label="Preview mode">
-                  <button type="button" class="mock-seg-btn" data-mode="Guide">Guide</button>
-                  <button type="button" class="mock-seg-btn" data-mode="Dry-Run">Dry-Run</button>
-                  <button type="button" class="mock-seg-btn active" data-mode="Drive">Drive</button>
-                </div>
-                <span class="hd-mode-note" id="modeNote">Acts directly &middot; Esc &times; 2 stops</span>
+              <div class="desk-voice-pill" id="islandPreview">
+                <span class="island-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span id="islandText">&ldquo;Open Spotify and play Starboy&rdquo;</span>
               </div>
             </div>
+
+            <!-- Right 32%: Companion ZeroDrag control panel -->
+            <aside class="desk-panel">
+              <div class="dp-head">
+                <span class="dp-brand">
+                  <img src="./logo.svg" alt="" width="16" height="16" />
+                  <strong>ZeroDrag</strong>
+                </span>
+                <button type="button" class="mock-listen-btn" id="mockListenBtn" aria-pressed="false">
+                  <span class="listen-dot"></span>
+                  <span id="mockListenLabel">Working</span>
+                </button>
+              </div>
+
+              <div class="dp-prompt">
+                <span class="dp-mic" aria-hidden="true">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/></svg>
+                </span>
+                <span class="dp-ph">Ask ZeroDrag to do something</span>
+                <kbd>RCtrl</kbd>
+              </div>
+
+              <div class="mock-seg dp-seg" role="group" aria-label="Preview mode">
+                <button type="button" class="mock-seg-btn" data-mode="Guide">Guide</button>
+                <button type="button" class="mock-seg-btn" data-mode="Dry-Run">Dry-Run</button>
+                <button type="button" class="mock-seg-btn active" data-mode="Drive">Drive</button>
+              </div>
+              <p class="dp-note" id="modeNote">Acts directly &middot; Esc &times; 2 stops</p>
+
+              <div class="dp-now-label">Now</div>
+              <div class="dp-now-card">
+                <div class="dp-now-head">
+                  <strong id="hdLiveStatus">Play Starboy</strong>
+                  <span class="ui-head-right"><span id="hdElapsed">0:01</span><span class="ui-stop-btn"><i></i>Stop</span></span>
+                </div>
+                <ol class="hd-timeline dp-timeline" id="hdTimeline"></ol>
+              </div>
+            </aside>
+          </div>
+
+          <div class="desk-caption">
+            Interactive preview: ZeroDrag opens Spotify, searches YouTube, adjusts Windows Settings, and solves math in Calculator.
           </div>
         </div>
       </div>
