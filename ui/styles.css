@@ -1338,6 +1338,265 @@ body.hud-mode .brand-menu-meta {
   display: none;
 }
 
+/* UI Polish: Tooltips, Onboarding, Prominent Start Button, Customization & HUD alignment */
+:root {
+  --ui-opacity: 1;
+}
+
+.os-shell {
+  opacity: var(--ui-opacity);
+  transition: opacity 0.16s ease;
+}
+
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-3px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.32);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 250;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+[data-tip]:hover::after,
+[data-tip]:focus-visible::after {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+[data-theme="light"] [data-tip]::after {
+  background: #0f172a;
+  color: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.2);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.2);
+}
+
+/* Elevated, unmistakable buttons */
+.btn {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  transition: transform 0.12s var(--ease-ui), background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+.btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+}
+
+.btn:active {
+  transform: translateY(0) scale(0.98);
+}
+
+.btn-primary {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 4px 12px color-mix(in srgb, var(--accent-primary) 28%, transparent);
+}
+
+.btn-primary:hover {
+  filter: brightness(1.07);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.28) inset, 0 6px 16px color-mix(in srgb, var(--accent-primary) 36%, transparent);
+}
+
+/* Prominent Start / Stop voice button */
+.pill-voice {
+  padding: 6px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 7px;
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #101010);
+  border-color: transparent;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 4px 14px color-mix(in srgb, var(--accent-primary) 30%, transparent);
+}
+
+.pill-voice:hover {
+  color: var(--accent-primary-ink, #101010);
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.pill-voice:not(.active) .voice-dot {
+  display: none;
+}
+
+.pill-voice.active {
+  background: rgba(16, 185, 129, 0.18);
+  color: var(--text-primary);
+  border-color: rgba(16, 185, 129, 0.55);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+}
+
+[data-theme="light"] .pill-voice.active {
+  background: #059669;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 4px 14px rgba(5, 150, 105, 0.30);
+}
+
+.voice-mic-ico {
+  flex-shrink: 0;
+}
+
+/* Friendly Onboarding Strip */
+.onboarding-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 30%, var(--border-hairline));
+  background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-elevated));
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.onb-steps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.onb-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.onb-step b {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  font-size: 10px;
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #101010);
+}
+
+.onb-step kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.onb-sep {
+  opacity: 0.45;
+}
+
+/* Appearance customization controls */
+.opacity-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.opacity-control input[type="range"] {
+  width: 120px;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.scale-group,
+.accent-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.scale-btn.active {
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #101010);
+  border-color: transparent;
+}
+
+.accent-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.accent-swatch:hover { transform: scale(1.1); }
+.accent-swatch.active { border-color: var(--text-primary); }
+.accent-swatch[data-accent="default"] { background: linear-gradient(135deg, #e8b892 50%, #2563eb 50%); }
+.accent-swatch[data-accent="blue"] { background: #2563eb; }
+.accent-swatch[data-accent="amber"] { background: #d97706; }
+.accent-swatch[data-accent="emerald"] { background: #059669; }
+.accent-swatch[data-accent="violet"] { background: #7c3aed; }
+
+/* Accent overrides */
+[data-accent="blue"] { --accent-primary: #3b82f6; --accent-primary-ink: #ffffff; }
+[data-accent="amber"] { --accent-primary: #f59e0b; --accent-primary-ink: #111827; }
+[data-accent="emerald"] { --accent-primary: #10b981; --accent-primary-ink: #052e16; }
+[data-accent="violet"] { --accent-primary: #8b5cf6; --accent-primary-ink: #ffffff; }
+
+/* Refined Compact HUD alignment, spacing & scaling */
+body.hud-mode [data-tip]::after,
+body.hud-mode .onboarding-card {
+  display: none !important;
+}
+
+body.hud-mode .workspace-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px 8px;
+}
+
+body.hud-mode #page-command.active {
+  width: 100%;
+  height: auto;
+}
+
+body.hud-mode .panel-main {
+  width: 100%;
+  padding: 5px 7px;
+  border-radius: 999px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+}
+
+body.hud-mode .composer-row input[type="text"] {
+  min-width: 0;
+  height: 32px;
+  padding: 0 13px;
+}
+
+body.hud-mode .composer-row .btn {
+  height: 32px;
+  padding: 0 13px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+
+body.hud-mode .brand-menu {
+  left: calc(100% + 8px);
+}
+
+
 /* Grouped Settings Page */
 .settings-shell {
   display: grid;

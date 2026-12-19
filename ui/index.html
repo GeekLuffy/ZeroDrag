@@ -35,9 +35,9 @@
 
       <div class="titlebar-center" data-tauri-drag-region>
         <div class="segmented" role="group" aria-label="Agent Mode">
-          <button class="seg-btn" data-mode="Guide">Guide</button>
-          <button class="seg-btn" data-mode="DryRun">Dry-Run</button>
-          <button class="seg-btn active" data-mode="Drive">Drive</button>
+          <button class="seg-btn" data-mode="Guide" data-tip="Highlights where to click · never moves your mouse">Guide</button>
+          <button class="seg-btn" data-mode="DryRun" data-tip="Previews every action & asks before running">Dry-Run</button>
+          <button class="seg-btn active" data-mode="Drive" data-tip="Acts directly with your mouse & keyboard · Esc × 2 stops">Drive</button>
         </div>
       </div>
 
@@ -55,6 +55,18 @@
       <section id="page-command" class="page active" aria-label="Command Workspace">
         <div class="command-grid">
           <div class="panel panel-main">
+            <!-- Friendly First-Run Onboarding (dismissible) -->
+            <div id="onboardingCard" class="onboarding-card">
+              <div class="onb-steps">
+                <span class="onb-step"><b>1</b> Pick mode above</span>
+                <span class="onb-sep" aria-hidden="true">→</span>
+                <span class="onb-step"><b>2</b> Add API key (Ctrl+3)</span>
+                <span class="onb-sep" aria-hidden="true">→</span>
+                <span class="onb-step"><b>3</b> Press Start or hold <kbd>RCtrl</kbd></span>
+              </div>
+              <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Got it</button>
+            </div>
+
             <!-- Command Control Bar -->
             <div class="command-hero-bar">
               <div class="command-hero-left">
@@ -64,10 +76,15 @@
                 </span>
               </div>
               <div class="command-hero-right">
-                <span id="activeModelPill" class="pill pill-model" title="Click to choose your AI model">
+                <span id="activeModelPill" class="pill pill-model" data-tip="Active AI model · click to switch" title="Click to choose your AI model">
                   gemini · gemini-3.5-flash-lite
                 </span>
-                <button id="voiceToggleBtn" class="pill pill-voice" type="button" title="Start or Stop ZeroDrag voice listening">
+                <button id="voiceToggleBtn" class="pill pill-voice" type="button" data-tip="Turn continuous voice listening on or off" title="Start or Stop ZeroDrag voice listening">
+                  <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="11" rx="3"/>
+                    <path d="M5 11a7 7 0 0 0 14 0"/>
+                    <line x1="12" y1="18" x2="12" y2="21"/>
+                  </svg>
                   <span class="voice-dot"></span>
                   <span id="voiceLabel">Start</span>
                 </button>
@@ -82,8 +99,8 @@
                   placeholder="Ask ZeroDrag to do anything on Windows (e.g. open YouTube, focus Terminal)..."
                   autocomplete="off"
                 />
-                <button id="runGoalBtn" type="submit" class="btn btn-primary">Run</button>
-                <button id="stopAgentBtn" type="button" class="btn btn-danger" title="Abort current run (Esc×2)">Stop Task</button>
+                <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run</button>
+                <button id="stopAgentBtn" type="button" class="btn btn-danger" data-tip="Abort the running task (or press Esc twice)" title="Abort current run (Esc×2)">Stop Task</button>
               </form>
               <div class="quick-row">
                 <span class="quick-label">Quick:</span>
@@ -384,6 +401,43 @@
                     <div class="setting-desc">Disable dock magnification and UI transitions.</div>
                   </div>
                   <button id="motionToggleBtn" class="btn btn-xs btn-ghost">Full</button>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Surface Transparency</div>
+                    <div class="setting-desc">Adjust glass opacity for panels and background surfaces.</div>
+                  </div>
+                  <div class="opacity-control">
+                    <input id="cfgOpacity" type="range" min="70" max="100" step="2" value="100" aria-label="Surface transparency" />
+                    <span id="opacityValue" class="mono-muted">100%</span>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">UI Scale</div>
+                    <div class="setting-desc">Resize text and controls across monitors.</div>
+                  </div>
+                  <div id="scaleGroup" class="scale-group" role="group" aria-label="UI Scale">
+                    <button type="button" class="btn btn-xs btn-ghost scale-btn" data-scale="90">90%</button>
+                    <button type="button" class="btn btn-xs btn-ghost scale-btn active" data-scale="100">100%</button>
+                    <button type="button" class="btn btn-xs btn-ghost scale-btn" data-scale="110">110%</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Accent Color</div>
+                    <div class="setting-desc">Personalize active buttons, focus rings, and highlights.</div>
+                  </div>
+                  <div id="accentGroup" class="accent-group" role="group" aria-label="Accent color">
+                    <button type="button" class="accent-swatch active" data-accent="default" title="Default" aria-label="Default"></button>
+                    <button type="button" class="accent-swatch" data-accent="blue" title="Blue" aria-label="Blue"></button>
+                    <button type="button" class="accent-swatch" data-accent="amber" title="Amber" aria-label="Amber"></button>
+                    <button type="button" class="accent-swatch" data-accent="emerald" title="Emerald" aria-label="Emerald"></button>
+                    <button type="button" class="accent-swatch" data-accent="violet" title="Violet" aria-label="Violet"></button>
+                  </div>
                 </div>
               </div>
             </div>

@@ -35,10 +35,27 @@
     const contrast = localStorage.getItem("zd.contrast") || "normal";
     const density = localStorage.getItem("zd.density") || "comfortable";
     const motion = localStorage.getItem("zd.motion") || "full";
+    const opacity = Number(localStorage.getItem("zd.opacity") || 100);
+    const scale = localStorage.getItem("zd.scale") || "100";
+    const accent = localStorage.getItem("zd.accent") || "default";
     document.documentElement.setAttribute("data-theme", theme);
     document.documentElement.setAttribute("data-contrast", contrast);
     document.documentElement.setAttribute("data-density", density);
     document.documentElement.setAttribute("data-motion", motion);
+    if (accent === "default") document.documentElement.removeAttribute("data-accent");
+    else document.documentElement.setAttribute("data-accent", accent);
+    const clampedOpacity = Number.isFinite(opacity) ? Math.min(100, Math.max(70, opacity)) : 100;
+    document.documentElement.style.setProperty("--ui-opacity", (clampedOpacity / 100).toFixed(2));
+    document.documentElement.style.fontSize = `${(Number(scale) / 100 * 13).toFixed(2)}px`;
+    const opInput = document.getElementById("cfgOpacity");
+    const opVal = document.getElementById("opacityValue");
+    if (opInput) opInput.value = String(clampedOpacity);
+    if (opVal) opVal.textContent = `${clampedOpacity}%`;
+    document.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b.dataset.scale === scale));
+    document.querySelectorAll(".accent-swatch").forEach((b) => b.classList.toggle("active", b.dataset.accent === accent));
+    if (localStorage.getItem("zd.onboarded") === "1") {
+      document.getElementById("onboardingCard")?.classList.add("hidden");
+    }
     document.getElementById("contrastToggleBtn").textContent = contrast === "high" ? "High" : "Normal";
     document.getElementById("densityToggleBtn").textContent = density === "compact" ? "Compact" : "Comfortable";
     document.getElementById("motionToggleBtn").textContent = motion === "reduced" ? "Reduced" : "Full";
@@ -703,6 +720,41 @@
 
     settingsSaveBtn?.addEventListener("click", () => {
       saveUserConfigNow("Saved · restart for runtime");
+    });
+
+    // Onboarding dismiss + Appearance customization (transparency, scale, accent)
+    const onboardingCard = document.getElementById("onboardingCard");
+    document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
+      onboardingCard?.classList.add("hidden");
+      localStorage.setItem("zd.onboarded", "1");
+    });
+
+    const cfgOpacity = document.getElementById("cfgOpacity");
+    const opacityValue = document.getElementById("opacityValue");
+    cfgOpacity?.addEventListener("input", () => {
+      const val = Math.min(100, Math.max(70, Number(cfgOpacity.value) || 100));
+      document.documentElement.style.setProperty("--ui-opacity", (val / 100).toFixed(2));
+      if (opacityValue) opacityValue.textContent = `${val}%`;
+      localStorage.setItem("zd.opacity", String(val));
+    });
+
+    document.querySelectorAll(".scale-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const s = btn.dataset.scale || "100";
+        document.documentElement.style.fontSize = `${(Number(s) / 100 * 13).toFixed(2)}px`;
+        localStorage.setItem("zd.scale", s);
+        document.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+
+    document.querySelectorAll(".accent-swatch").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const a = btn.dataset.accent || "default";
+        if (a === "default") document.documentElement.removeAttribute("data-accent");
+        else document.documentElement.setAttribute("data-accent", a);
+        localStorage.setItem("zd.accent", a);
+        document.querySelectorAll(".accent-swatch").forEach((b) => b.classList.toggle("active", b === btn));
+      });
     });
 
     // Tauri backend bootstrap & event stream
