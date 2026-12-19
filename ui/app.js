@@ -507,6 +507,7 @@
     });
     menuSettingsBtn?.addEventListener("click", () => {
       closeBrandMenu();
+      if (hudActive) setHudMode(false);
       switchPage("settings");
     });
     menuHudBtn?.addEventListener("click", () => {
@@ -515,6 +516,7 @@
     });
     menuCheckUpdatesBtn?.addEventListener("click", () => {
       closeBrandMenu();
+      if (hudActive) setHudMode(false);
       switchPage("settings");
       runUpdateCheck(true);
     });

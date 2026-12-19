@@ -80,6 +80,8 @@ html, body {
 
 /* Titlebar */
 .titlebar {
+  position: relative;
+  z-index: 100;
   height: 44px;
   display: flex;
   align-items: center;
@@ -1127,7 +1129,32 @@ body.hud-mode .composer-row .btn {
   font-size: 12px;
 }
 
-/* Antigravity-inspired Settings Page */
+body.hud-mode .brand-menu {
+  top: 50%;
+  left: calc(100% + 6px);
+  transform: translateY(-50%);
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+  padding: 3px;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+body.hud-mode .brand-menu-item {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+
+body.hud-mode .brand-menu-kbd,
+body.hud-mode .brand-menu-sep,
+body.hud-mode .brand-menu-meta {
+  display: none;
+}
+
+/* Grouped Settings Page */
 .settings-shell {
   display: grid;
   grid-template-columns: 184px minmax(0, 1fr);
