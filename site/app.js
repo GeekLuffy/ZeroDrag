@@ -268,9 +268,9 @@
 
   // Interactive mode preview
   const modeNotes = {
-    "Drive": "<strong>Drive mode:</strong> Executes verified UIA patterns and keystrokes directly, pausing on physical takeover or double-Esc.",
-    "Dry-Run": "<strong>Dry-Run mode:</strong> Plans every step, highlights exact targets and Risk Tier, and waits for your approval before injecting any input.",
-    "Guide": "<strong>Guide mode:</strong> InputInjector is a strict no-op — highlights targets and guides you step by step without touching your mouse or keyboard.",
+    "Drive": "Acts directly · Esc × 2 stops",
+    "Dry-Run": "Previews & asks before acting",
+    "Guide": "Highlights only · no mouse/keys",
   };
 
   document.querySelectorAll(".mock-seg-btn").forEach((btn) => {
@@ -278,89 +278,12 @@
       const mode = btn.dataset.mode;
       document.querySelectorAll(".mock-seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
       const note = document.getElementById("modeNote");
-      if (note && modeNotes[mode]) note.innerHTML = modeNotes[mode];
+      if (note && modeNotes[mode]) note.textContent = modeNotes[mode];
     });
   });
 
-  // Interactive hero scenarios with staggered row animation
-  const scenarios = [
-    {
-      island: 'Listening: "Play Starboy on Spotify"',
-      prompt: "Play Starboy on Spotify",
-      status: "Drive · Acting",
-      count: "142",
-      sideTitle: "UIA TREE",
-      tree: [
-        { id: "#1", label: "Window · Spotify" },
-        { id: "#8", label: "Combo · Quick Search" },
-        { id: "#24", label: "Button · Play", active: true },
-        { id: "#31", label: "Text · The Weeknd" },
-        { id: "#42", label: "Slider · Volume" },
-      ],
-      rows: [
-        { cls: "exec", text: 'Executed: launch "Spotify" (local)' },
-        { cls: "exec", text: 'Executed: press "ctrl+k"' },
-        { cls: "exec", text: 'Executed: type "Starboy{ENTER}"' },
-        { cls: "done", text: "Done: Starboy is now playing." },
-      ],
-    },
-    {
-      island: "PTT held (Right Ctrl): listening...",
-      prompt: "Hold Right Ctrl → Open Gmail",
-      status: "Local · 18ms",
-      count: "84",
-      sideTitle: "VOICE SESSION",
-      tree: [
-        { id: "PTT", label: "Hook · VK_RCONTROL", active: true },
-        { id: "WS", label: "GeminiLive · Persistent" },
-        { id: "MIC", label: "WASAPI · HFP Ready" },
-        { id: "VAD", label: "Bypassed while held" },
-      ],
-      rows: [
-        { cls: "exec", text: "PTT: Right Ctrl held (works while paused)" },
-        { cls: "exec", text: 'Executed: open_url "https://mail.google.com"' },
-        { cls: "done", text: "Done: Opened Gmail with 0 API calls." },
-      ],
-    },
-    {
-      island: "Settings: auto_startup saved",
-      prompt: "Open Settings (Ctrl+5)",
-      status: "Saved · JSON",
-      count: "4",
-      sideTitle: "SETTINGS",
-      tree: [
-        { id: "1", label: "General · Auto-startup", active: true },
-        { id: "2", label: "Appearance · Vesper" },
-        { id: "3", label: "Voice · Right Ctrl PTT" },
-        { id: "4", label: "Shortcuts · Esc×2" },
-      ],
-      rows: [
-        { cls: "exec", text: "auto_startup = true (HKCU\\...\\Run)" },
-        { cls: "exec", text: "show_cursor_movement = true (64 ms)" },
-        { cls: "done", text: "Saved: %APPDATA%\\ZeroDrag\\config.json" },
-      ],
-    },
-    {
-      island: 'SafetyGate: paused cmd.exe',
-      prompt: "Open cmd.exe and run cleanup",
-      status: "Gate · Tier3",
-      count: "4",
-      sideTitle: "SAFETY GATE",
-      tree: [
-        { id: "T1", label: "Low · Apps & URLs" },
-        { id: "T2", label: "Medium · System UI" },
-        { id: "T3", label: "High · Shells blocked", active: true },
-        { id: "KS", label: "Double-Esc · Armed" },
-      ],
-      rows: [
-        { cls: "blocked", text: 'Awaiting approval (Tier3Critical): launch "cmd.exe"' },
-        { cls: "exec", text: "Password fields redacted before capture" },
-        { cls: "done", text: "Protected: shells require explicit user OK." },
-      ],
-    },
-  ];
-
-  // Interactive titlebar Start / Listening toggle
+  // Hero Start / Listening toggle
+  const islandEl = document.getElementById("islandText");
   const listenBtn = document.getElementById("mockListenBtn");
   const listenLabel = document.getElementById("mockListenLabel");
   listenBtn?.addEventListener("click", () => {
@@ -369,136 +292,206 @@
     if (listenLabel) listenLabel.textContent = active ? "Listening" : "Start";
     if (islandEl) {
       islandEl.textContent = active
-        ? "Listening: waiting for speech..."
-        : "Paused: hold Right Ctrl or click Start";
+        ? "Listening — speak now..."
+        : "Paused — hold Right Ctrl";
     }
   });
 
-  // Floating pill dock buttons inside hero preview
-  const dockMap = { activity: 0, settings: 2, safety: 3 };
-  document.querySelectorAll(".dock-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".dock-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      const target = dockMap[btn.dataset.dock];
-      if (typeof target === "number") {
-        renderScenario(target);
-        startCycle();
-      }
-    });
-  });
-
-  // Subtle 3D tilt parallax on hero app mockup
-  const heroWin = document.getElementById("heroAppWindow");
-  if (heroWin && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    heroWin.addEventListener("pointermove", (e) => {
-      const r = heroWin.getBoundingClientRect();
-      const px = (e.clientX - r.left) / r.width - 0.5;
-      const py = (e.clientY - r.top) / r.height - 0.5;
-      heroWin.style.transform = `rotateX(${(-py * 4.5).toFixed(2)}deg) rotateY(${(px * 5.5).toFixed(2)}deg)`;
-    });
-    heroWin.addEventListener("pointerleave", () => {
-      heroWin.style.transform = "";
-    });
-  }
-
-  const streamEl = document.getElementById("mockStream");
-  const treeEl = document.getElementById("mockTree");
-  const sideTitleEl = document.getElementById("mockSideTitle");
-  const countEl = document.getElementById("mockElCount");
-  const promptEl = document.getElementById("mockPrompt");
-  const statusEl = document.getElementById("mockStatus");
-  const islandEl = document.getElementById("islandText");
-  const islandWrap = document.getElementById("islandPreview");
-  const mockCursor = document.getElementById("mockCursor");
-  const chipBtns = document.querySelectorAll(".chip-btn");
-  const cursorTargets = [
-    { top: "58%", left: "72%" },
-    { top: "48%", left: "72%" },
-    { top: "40%", left: "72%" },
-    { top: "50%", left: "72%" },
+  // Interactive Hero Click-Demo Scenarios
+  const heroScenarios = [
+    {
+      island: '"Play Starboy on Spotify"',
+      cursorStart: { left: "26%", top: "76%" },
+      cursorTarget: { left: "80%", top: "52%" },
+      html: `
+        <div class="dw-box">
+          <div class="dw-left">
+            <div class="dw-art" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/></svg>
+            </div>
+            <div class="dw-meta">
+              <strong>Starboy</strong>
+              <span id="dwSub0">The Weeknd · Spotify</span>
+            </div>
+          </div>
+          <span class="dw-action" id="dwAct0">Play</span>
+        </div>
+      `,
+      onClick: () => {
+        const act = document.getElementById("dwAct0");
+        const sub = document.getElementById("dwSub0");
+        if (act) {
+          act.textContent = "Playing";
+          act.classList.add("playing");
+        }
+        if (sub) sub.textContent = "Now playing · Verified artist";
+      },
+      steps: [
+        { text: 'Opened Spotify locally', time: '0.4 s' },
+        { text: 'Searched "Starboy" and pressed Play', time: '0.8 s' },
+      ],
+    },
+    {
+      island: '"Turn volume down"',
+      cursorStart: { left: "22%", top: "78%" },
+      cursorTarget: { left: "44%", top: "56%" },
+      html: `
+        <div class="dw-box">
+          <div class="dw-slider-wrap">
+            <div class="dw-slider-head">
+              <strong>System Volume</strong>
+              <span id="dwVolVal">68%</span>
+            </div>
+            <div class="dw-track"><div class="dw-fill" id="dwVolFill"></div></div>
+          </div>
+        </div>
+      `,
+      onClick: () => {
+        const val = document.getElementById("dwVolVal");
+        const fill = document.getElementById("dwVolFill");
+        if (val) val.textContent = "42%";
+        if (fill) fill.style.width = "42%";
+      },
+      steps: [
+        { text: 'Handled locally (0 API calls)', time: '4 ms' },
+        { text: 'Lowered volume smoothly', time: 'Done' },
+      ],
+    },
+    {
+      island: '"Open Bluetooth settings"',
+      cursorStart: { left: "28%", top: "78%" },
+      cursorTarget: { left: "84%", top: "52%" },
+      html: `
+        <div class="dw-box">
+          <div class="dw-left">
+            <div class="dw-art blue" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6.5 6.5l11 11L12 23V1l5.5 5.5-11 11"/></svg>
+            </div>
+            <div class="dw-meta">
+              <strong>Bluetooth</strong>
+              <span id="dwBtSub">Windows Settings · Off</span>
+            </div>
+          </div>
+          <span class="dw-switch" id="dwBtSw" aria-hidden="true"><i></i></span>
+        </div>
+      `,
+      onClick: () => {
+        const sw = document.getElementById("dwBtSw");
+        const sub = document.getElementById("dwBtSub");
+        if (sw) sw.classList.add("on");
+        if (sub) sub.textContent = "Connected · Headset ready";
+      },
+      steps: [
+        { text: 'Opened ms-settings:bluetooth', time: '0.2 s' },
+        { text: 'No confirmation needed', time: 'Safe' },
+      ],
+    },
+    {
+      island: '"Open command prompt"',
+      cursorStart: { left: "26%", top: "76%" },
+      cursorTarget: { left: "81%", top: "52%" },
+      html: `
+        <div class="dw-box">
+          <div class="dw-left">
+            <div class="dw-art amber" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            </div>
+            <div class="dw-meta">
+              <strong>cmd.exe blocked</strong>
+              <span>Waiting for your approval</span>
+            </div>
+          </div>
+          <span class="dw-action paused" id="dwSafeBtn">Asks first</span>
+        </div>
+      `,
+      onClick: () => {
+        const btn = document.getElementById("dwSafeBtn");
+        if (btn) btn.textContent = "Protected";
+      },
+      steps: [
+        { text: 'Detected system command tool', time: 'Paused', warn: true },
+        { text: 'Stays idle until you say yes', time: 'Safe' },
+      ],
+    },
   ];
 
-  let activeIdx = 0;
-  let timer = null;
-  let typeTimer = null;
+  const hdScene = document.getElementById("hdScene");
+  const hdCursor = document.getElementById("hdCursor");
+  const hdTimeline = document.getElementById("hdTimeline");
+  const hdTabs = document.querySelectorAll(".hd-tab");
+  let hdIdx = 0;
+  let hdTimer = null;
+  let hdClickTimeout = null;
 
-  function typePrompt(text) {
-    if (!promptEl) return;
-    clearInterval(typeTimer);
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      promptEl.textContent = text;
-      return;
-    }
-    promptEl.textContent = "";
-    let pos = 0;
-    typeTimer = setInterval(() => {
-      pos += 1;
-      promptEl.textContent = text.slice(0, pos);
-      if (pos >= text.length) clearInterval(typeTimer);
-    }, 24);
-  }
+  function renderHeroScenario(idx) {
+    hdIdx = idx;
+    const s = heroScenarios[idx];
+    if (!s || !hdScene) return;
+    clearTimeout(hdClickTimeout);
 
-  function renderScenario(idx) {
-    activeIdx = idx;
-    const s = scenarios[idx];
-    chipBtns.forEach((b, i) => b.classList.toggle("active", i === idx));
-    typePrompt(s.prompt);
-    if (statusEl) statusEl.textContent = s.status;
-    if (islandEl) islandEl.textContent = s.island;
-    if (countEl) countEl.textContent = s.count;
-    if (sideTitleEl && s.sideTitle) sideTitleEl.textContent = s.sideTitle;
-
-    if (islandWrap) {
-      islandWrap.classList.remove("bump");
-      void islandWrap.offsetWidth;
-      islandWrap.classList.add("bump");
-      setTimeout(() => islandWrap.classList.remove("bump"), 260);
+    hdTabs.forEach((t, i) => {
+      const on = i === idx;
+      t.classList.toggle("active", on);
+      t.setAttribute("aria-selected", String(on));
+    });
+    if (islandEl && !listenBtn?.classList.contains("listening")) {
+      islandEl.textContent = s.island;
     }
 
-    if (mockCursor && cursorTargets[idx]) {
-      mockCursor.style.top = cursorTargets[idx].top;
-      mockCursor.style.left = cursorTargets[idx].left;
-      mockCursor.classList.remove("click");
-      setTimeout(() => mockCursor.classList.add("click"), 780);
-    }
+    hdScene.style.animation = "none";
+    void hdScene.offsetWidth;
+    hdScene.style.animation = "";
+    hdScene.innerHTML = s.html;
 
-    if (streamEl) {
-      streamEl.innerHTML = "";
-      s.rows.forEach((r, i) => {
-        const div = document.createElement("div");
-        div.className = `stream-row ${r.cls}`;
-        div.style.animationDelay = `${i * 110}ms`;
-        div.textContent = r.text;
-        streamEl.appendChild(div);
+    if (hdTimeline) {
+      hdTimeline.innerHTML = "";
+      s.steps.forEach((st) => {
+        const li = document.createElement("li");
+        li.className = `hd-step${st.warn ? " warn" : ""}`;
+        li.innerHTML = `<span class="hd-step-l"><i>${st.warn ? "!" : "&#10003;"}</i>${st.text}</span><span>${st.time}</span>`;
+        hdTimeline.appendChild(li);
       });
     }
 
-    if (treeEl) {
-      treeEl.innerHTML = "";
-      s.tree.forEach((t, i) => {
-        const div = document.createElement("div");
-        div.className = `side-item${t.active ? " active" : ""}`;
-        div.style.animationDelay = `${i * 30}ms`;
-        div.innerHTML = `<span class="el-id">${t.id}</span> ${t.label}`;
-        treeEl.appendChild(div);
-      });
+    if (hdCursor && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      hdCursor.classList.remove("clicked", "pressing");
+      hdCursor.style.transition = "none";
+      hdCursor.style.left = s.cursorStart.left;
+      hdCursor.style.top = s.cursorStart.top;
+      void hdCursor.offsetWidth;
+      hdCursor.style.transition = "";
+      hdClickTimeout = setTimeout(() => {
+        hdCursor.style.left = s.cursorTarget.left;
+        hdCursor.style.top = s.cursorTarget.top;
+        hdClickTimeout = setTimeout(() => {
+          hdCursor.classList.add("pressing");
+          setTimeout(() => {
+            hdCursor.classList.remove("pressing");
+            hdCursor.classList.add("clicked");
+            s.onClick();
+          }, 140);
+        }, 720);
+      }, 220);
+    } else {
+      s.onClick();
     }
   }
 
-  function startCycle() {
-    clearInterval(timer);
-    timer = setInterval(() => renderScenario((activeIdx + 1) % scenarios.length), 4600);
+  function startHeroCycle() {
+    clearInterval(hdTimer);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    hdTimer = setInterval(() => renderHeroScenario((hdIdx + 1) % heroScenarios.length), 4200);
   }
 
-  chipBtns.forEach((btn) => {
+  hdTabs.forEach((btn) => {
     btn.addEventListener("click", () => {
-      renderScenario(Number(btn.dataset.scenario) || 0);
-      startCycle();
+      renderHeroScenario(Number(btn.dataset.scenario) || 0);
+      startHeroCycle();
     });
   });
 
-  renderScenario(0);
-  startCycle();
+  renderHeroScenario(0);
+  startHeroCycle();
 
   // Live GitHub repo & release stats (graceful fallback if offline or rate-limited)
   fetch("https://api.github.com/repos/GeekLuffy/ZeroDrag")

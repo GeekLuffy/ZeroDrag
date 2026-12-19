@@ -104,85 +104,55 @@
           </div>
         </div>
 
-        <!-- Coded interactive mockup -->
-          <div class="hero-stage reveal delay-1" aria-label="Interactive ZeroDrag desktop preview">
-            <div class="hero-aura" aria-hidden="true"></div>
-            <div class="island-preview" id="islandPreview">
-              <span class="island-wave" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span id="islandText">Listening: "Play Starboy on Spotify"</span>
-            </div>
+        <!-- Interactive Hero Desktop Demo -->
+        <div class="hero-stage reveal delay-1" aria-label="Interactive ZeroDrag demo">
+          <div class="hero-voice-pill" id="islandPreview">
+            <span class="island-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span id="islandText">&ldquo;Play Starboy on Spotify&rdquo;</span>
+            <button type="button" class="mock-listen-btn" id="mockListenBtn" aria-pressed="false" title="Toggle listening preview">
+              <span class="listen-dot"></span>
+              <span id="mockListenLabel">Start</span>
+            </button>
+          </div>
 
-            <div class="app-window" id="heroAppWindow">
-              <div class="mock-cursor" id="mockCursor" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-                  <path d="M4 2l16 11-7 1.5L9.5 21 4 2z"/>
-                </svg>
-                <span class="cursor-ring"></span>
+          <div class="hero-demo-tray" id="heroAppWindow">
+            <div class="hero-demo-card">
+              <div class="hd-top">
+                <div class="hd-brand">
+                  <img src="./logo.svg" alt="" width="15" height="15" />
+                  <span>ZeroDrag</span>
+                </div>
+                <div class="hd-tabs" role="tablist" aria-label="Try demo actions">
+                  <button type="button" class="hd-tab active" role="tab" aria-selected="true" data-scenario="0">Spotify</button>
+                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="1">Volume</button>
+                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="2">Settings</button>
+                  <button type="button" class="hd-tab" role="tab" aria-selected="false" data-scenario="3">Safety</button>
+                </div>
               </div>
-            <div class="app-titlebar">
-              <div class="app-brand">
-                <img src="./logo.svg" alt="" width="14" height="14" />
-                <span>ZeroDrag</span>
+
+              <!-- Animated mini interactive canvas -->
+              <div class="hd-canvas" id="hdCanvas">
+                <div class="hd-scene" id="hdScene"></div>
+                <div class="hd-cursor" id="hdCursor" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                    <path d="M4 2l16 11-7 1.5L9.5 21 4 2z"/>
+                  </svg>
+                  <span class="hd-ripple"></span>
+                </div>
               </div>
-              <div class="app-pills">
-                <span class="app-status" id="mockStatus">Ready</span>
+
+              <!-- Compact step timeline -->
+              <ol class="hd-timeline" id="hdTimeline"></ol>
+
+              <!-- Mode bar -->
+              <div class="hd-foot">
                 <div class="mock-seg" role="group" aria-label="Preview mode">
                   <button type="button" class="mock-seg-btn" data-mode="Guide">Guide</button>
                   <button type="button" class="mock-seg-btn" data-mode="Dry-Run">Dry-Run</button>
                   <button type="button" class="mock-seg-btn active" data-mode="Drive">Drive</button>
                 </div>
-                <button type="button" class="mock-listen-btn" id="mockListenBtn" aria-pressed="false" title="Toggle voice listening">
-                  <span class="listen-dot"></span>
-                  <span id="mockListenLabel">Start</span>
-                </button>
+                <span class="hd-mode-note" id="modeNote">Acts directly &middot; Esc &times; 2 stops</span>
               </div>
-              <div class="app-win-controls" aria-hidden="true">
-                <span>&minus;</span><span>&#9633;</span><span>&times;</span>
-              </div>
-            </div>
-
-            <div class="app-body">
-              <div class="app-main" id="mockPaneActivity">
-                <div class="mock-input">
-                  <span class="prompt-wrap"><span id="mockPrompt">Play Starboy on Spotify</span><span class="caret" aria-hidden="true"></span></span>
-                  <span class="mock-run">Run</span>
-                </div>
-
-                <div class="mock-chips" role="tablist" aria-label="Try demo scenarios">
-                  <button type="button" class="chip-btn active" data-scenario="0">Spotify</button>
-                  <button type="button" class="chip-btn" data-scenario="1">Right Ctrl PTT</button>
-                  <button type="button" class="chip-btn" data-scenario="2">Settings</button>
-                  <button type="button" class="chip-btn" data-scenario="3">Safety Gate</button>
-                </div>
-
-                <div class="mock-stream" id="mockStream"></div>
-              </div>
-
-              <div class="app-side">
-                <div class="side-head">
-                  <span id="mockSideTitle">UIA TREE</span>
-                  <span class="mono-dim" id="mockElCount">142</span>
-                </div>
-                <div id="mockTree" class="side-list"></div>
-              </div>
-            </div>
-
-            <div class="mock-dock-wrap">
-              <div class="mock-dock" role="tablist" aria-label="Preview view">
-                <button type="button" class="dock-btn active" data-dock="activity" title="Activity">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-                </button>
-                <button type="button" class="dock-btn" data-dock="settings" title="Settings">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                </button>
-                <button type="button" class="dock-btn" data-dock="safety" title="Safety">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                </button>
-              </div>
-            </div>
-
-            <div class="app-mode-note" id="modeNote">
-              <strong>Drive mode:</strong> Executes verified UIA patterns and keystrokes directly, pausing on physical takeover or double-Esc.
             </div>
           </div>
         </div>
