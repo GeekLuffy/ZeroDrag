@@ -53,84 +53,147 @@
     });
   });
 
-  // Frame-first interactive pipeline inspector
+  // Frame-first interactive pipeline inspector with rich animated scenes
   const sysStages = [
     {
       tag: "STAGE 01 · VOICE & PTT",
       meta: "WASAPI · 16 kHz · HFP Ready",
-      lines: [
-        { cls: "", left: "Launch state", right: "Paused (zero noise triggers)" },
-        { cls: "blue", left: "Hold Right Ctrl", right: "PTT bypasses VAD while held" },
-        { cls: "", left: "Bluetooth mic", right: "Silent sidecar keeps SCO alive" },
-        { cls: "accent", left: "Live session", right: "Persistent GeminiLiveSession WS" },
-      ],
+      html: `
+        <div class="scene-card">
+          <div class="scene-voice-top">
+            <span class="scene-pill"><i></i> Bluetooth HFP Ready</span>
+            <span class="scene-pill peach">Persistent WS</span>
+          </div>
+          <div class="scene-eq" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <div class="scene-keys">
+            <span>Starts paused — zero noise triggers</span>
+            <kbd class="scene-key-cap">Hold Right Ctrl</kbd>
+          </div>
+        </div>
+        <div class="sys-line blue"><strong>Auto-gain + sidecar</strong><span>Wakes Bluetooth headset mic on launch</span></div>
+      `,
     },
     {
       tag: "STAGE 02 · PERCEPTION",
       meta: "DXGI + UIA Delta Diff",
-      lines: [
-        { cls: "blue", left: "+ #24 [Button]", right: 'Play "Starboy"' },
-        { cls: "accent", left: "~ #08 [ComboBox]", right: 'Search: "Starboy"' },
-        { cls: "", left: "- #19 [Pane]", right: "Loading spinner removed" },
-        { cls: "warn", left: "#31 [PasswordBox]", right: "[REDACTED] before upload" },
-      ],
+      html: `
+        <div class="scene-card">
+          <div class="scene-voice-top">
+            <span class="scene-pill emerald"><i></i> Scanning active window</span>
+            <span class="mono-dim">delta + / - / ~</span>
+          </div>
+          <div class="scene-screen">
+            <div class="scene-scanline" aria-hidden="true"></div>
+            <div class="scene-el hl"><span>+ #24 [Button] Play "Starboy"</span><span>match</span></div>
+            <div class="scene-el"><span>~ #08 [ComboBox] Search</span><span>updated</span></div>
+            <div class="scene-el redact"><span>#31 [PasswordBox]</span><span class="redact-bar" title="Redacted"></span></div>
+          </div>
+        </div>
+        <div class="sys-line"><strong>Local privacy</strong><span>Password rects black-boxed before JPEG encode</span></div>
+      `,
     },
     {
       tag: "STAGE 03 · ROUTER & SAFETY GATE",
       meta: "Deterministic Rust Policy",
-      lines: [
-        { cls: "blue", left: '"turn volume down"', right: 'fast_path → press "volume_down" (<5 ms)' },
-        { cls: "blue", left: '"open bluetooth settings"', right: 'fast_path → launch "ms-settings:bluetooth"' },
-        { cls: "", left: '"play Starboy"', right: "vision planner (BYOK / Ollama)" },
-        { cls: "warn", left: 'launch "cmd.exe"', right: "Tier3Critical → paused for approval" },
-      ],
+      html: `
+        <div class="scene-card">
+          <div class="scene-fork">
+            <div class="fork-lane fast">
+              <span class="scene-pill emerald">Fast-Path · 0 API</span>
+              <span class="fork-cmd">"turn volume down"</span>
+              <span class="fork-result">press "volume_down" (&lt;5 ms)</span>
+            </div>
+            <div class="fork-lane gate">
+              <span class="scene-pill amber">SafetyGate · Tier3</span>
+              <span class="fork-cmd">launch "cmd.exe"</span>
+              <span class="fork-result">Paused · user approval required</span>
+            </div>
+          </div>
+        </div>
+        <div class="sys-line accent"><strong>Everyday apps direct</strong><span>Spotify, Settings, Task Manager, ms-settings:</span></div>
+      `,
     },
     {
       tag: "STAGE 04 · NATIVE ACT",
       meta: "Win32 SendInput · UIA Invoke",
-      lines: [
-        { cls: "blue", left: "Coordinate map", right: "(x - vx) * 65535 / (vw - 1)" },
-        { cls: "", left: "Cursor motion", right: "Optional 8-step ease (64 ms)" },
-        { cls: "accent", left: "Media & volume", right: "VK_VOLUME_UP / DOWN / MUTE" },
-        { cls: "", left: "Kill switch", right: "Esc × 2 (400 ms) + takeover pause" },
-      ],
+      html: `
+        <div class="scene-card">
+          <div class="scene-voice-top">
+            <span class="scene-pill peach"><i></i> Eased cursor (64 ms)</span>
+            <span class="scene-pill emerald">Esc × 2 armed</span>
+          </div>
+          <div class="scene-track" aria-hidden="true">
+            <div class="track-grid"></div>
+            <div class="track-target"></div>
+            <svg class="track-cursor" viewBox="0 0 24 24" fill="currentColor"><path d="M4 2l16 11-7 1.5L9.5 21 4 2z"/></svg>
+          </div>
+          <div class="scene-keys">
+            <span>Exact 1366p → 4K → multi-monitor math</span>
+            <code>0..65535</code>
+          </div>
+        </div>
+      `,
     },
   ];
 
+  const sysFrame = document.getElementById("sysFrame");
   const sysTag = document.getElementById("sysStageTag");
   const sysMeta = document.getElementById("sysStageMeta");
   const sysBody = document.getElementById("sysStageBody");
   const sysTabs = document.querySelectorAll("#sysFrame .sys-tab");
+  let sysIdx = 0;
+  let sysTimer = null;
+
+  sysTabs.forEach((t) => {
+    if (!t.querySelector(".sys-tab-progress")) {
+      const bar = document.createElement("span");
+      bar.className = "sys-tab-progress";
+      bar.setAttribute("aria-hidden", "true");
+      t.appendChild(bar);
+    }
+  });
 
   function renderSysStage(idx) {
+    sysIdx = idx;
     const s = sysStages[idx];
     if (!s || !sysBody) return;
+    if (sysFrame) sysFrame.dataset.stage = String(idx);
     sysTabs.forEach((t, i) => {
       const on = i === idx;
-      t.classList.toggle("active", on);
+      t.classList.remove("active");
+      if (on) {
+        void t.offsetWidth;
+        t.classList.add("active");
+      }
       t.setAttribute("aria-selected", String(on));
     });
     if (sysTag) sysTag.textContent = s.tag;
     if (sysMeta) sysMeta.textContent = s.meta;
-    sysBody.innerHTML = "";
-    s.lines.forEach((l) => {
-      const row = document.createElement("div");
-      row.className = `sys-line${l.cls ? " " + l.cls : ""}`;
-      const strong = document.createElement("strong");
-      strong.textContent = l.left;
-      const span = document.createElement("span");
-      span.textContent = l.right;
-      row.append(strong, span);
-      sysBody.appendChild(row);
-    });
+    sysBody.style.animation = "none";
+    void sysBody.offsetWidth;
+    sysBody.style.animation = "";
+    sysBody.innerHTML = s.html;
+  }
+
+  function startSysCycle() {
+    clearInterval(sysTimer);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    sysTimer = setInterval(() => renderSysStage((sysIdx + 1) % sysStages.length), 5400);
   }
 
   sysTabs.forEach((tab) => {
     tab.addEventListener("click", () => {
       renderSysStage(Number(tab.dataset.stage) || 0);
+      startSysCycle();
     });
   });
+  sysFrame?.addEventListener("pointerenter", () => clearInterval(sysTimer));
+  sysFrame?.addEventListener("pointerleave", startSysCycle);
   renderSysStage(0);
+  startSysCycle();
 
   // Copy buttons
   document.querySelectorAll("[data-copy-target]").forEach((btn) => {
