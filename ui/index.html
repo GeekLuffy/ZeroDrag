@@ -103,27 +103,27 @@
 
             <!-- Live Step Feed -->
             <div class="panel-subhead">
-              <span>Live Execution Stream</span>
+              <span>Activity</span>
               <div class="row-actions">
-                <span id="activeModelPill" class="pill pill-model" title="Click to open BYOK & Model Router">
+                <span id="activeModelPill" class="pill pill-model" title="Click to choose your AI model">
                   gemini · gemini-3.5-flash-lite
                 </span>
-                <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost">Refresh UIA</button>
+                <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost">Refresh Screen</button>
               </div>
             </div>
             <div id="stepStream" class="step-stream">
-              <div class="empty-state">Ready. Enter a command or speak into your microphone.</div>
+              <div class="empty-state">Ready. Type a command or hold Right Ctrl to speak.</div>
             </div>
           </div>
 
-          <!-- Right Inspector: Live Windows & Numbered UIA Tree -->
+          <!-- Right Inspector: Visible screen controls -->
           <aside class="panel panel-inspector">
             <div class="panel-subhead">
-              <span>Foreground Perception (#ID)</span>
-              <span id="uiaCountBadge" class="badge">0 elements</span>
+              <span>On Screen</span>
+              <span id="uiaCountBadge" class="badge">0 items</span>
             </div>
             <div id="uiaList" class="uia-list">
-              <div class="empty-state">Click "Refresh UIA" or run a step to inspect active controls.</div>
+              <div class="empty-state">Click "Refresh Screen" or run a command to see clickable items.</div>
             </div>
           </aside>
         </div>
@@ -152,8 +152,8 @@
         <div class="byok-grid">
           <div class="panel">
             <div class="panel-subhead">
-              <span>Providers (Windows DPAPI Vault)</span>
-              <span class="badge badge-emerald">Encrypted at Rest</span>
+              <span>AI Providers</span>
+              <span class="badge badge-emerald">Encrypted</span>
             </div>
             <div id="providerList" class="provider-list"></div>
           </div>
@@ -199,7 +199,7 @@
         <div class="windows-grid">
           <div class="panel">
             <div class="panel-subhead">
-              <span>Open Windows (HWND Enumeration)</span>
+              <span>Open Apps &amp; Windows</span>
               <button id="refreshWindowsBtn" class="btn btn-xs btn-ghost">Refresh</button>
             </div>
             <div id="windowList" class="window-list"></div>
@@ -212,16 +212,16 @@
             </div>
             <div class="safety-cards">
               <div class="info-row">
-                <span>Emergency Kill Switch</span>
-                <span class="badge badge-danger">Double-Esc Armed</span>
+                <span>Emergency Stop</span>
+                <span class="badge badge-danger">Press Esc twice</span>
               </div>
               <div class="info-row">
-                <span>Secret Storage</span>
-                <span class="badge badge-emerald">Windows DPAPI</span>
+                <span>API Key Storage</span>
+                <span class="badge badge-emerald">Windows Vault</span>
               </div>
               <div class="info-row">
-                <span>Password Redaction</span>
-                <span class="badge badge-emerald">UIA IsPassword</span>
+                <span>Password Privacy</span>
+                <span class="badge badge-emerald">Auto-hidden</span>
               </div>
               <div class="info-row">
                 <span>Push-to-Talk</span>

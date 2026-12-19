@@ -168,7 +168,7 @@
       statusEl.textContent = "Local Endpoint";
       statusEl.className = "badge badge-emerald";
     } else if (p.has_key) {
-      statusEl.textContent = "DPAPI Key Stored";
+      statusEl.textContent = "Key saved";
       statusEl.className = "badge badge-emerald";
     } else {
       statusEl.textContent = "Key Required";
@@ -194,7 +194,7 @@
     if (!invoke) return;
     try {
       const elements = await invoke("snapshot_uia");
-      document.getElementById("uiaCountBadge").textContent = `${elements.length} elements`;
+      document.getElementById("uiaCountBadge").textContent = `${elements.length} items`;
       const container = document.getElementById("uiaList");
       container.innerHTML = elements.length
         ? elements.slice(0, 48).map((el, i) => `
@@ -203,9 +203,9 @@
             <span class="uia-type">[${escHtml(el.control_type)}]</span>
             <span>${escHtml(el.name || "(unnamed)")}</span>
           </div>`).join("")
-        : `<div class="empty-state">No UIA elements returned for foreground window.</div>`;
+        : `<div class="empty-state">No clickable items detected in this window.</div>`;
     } catch (e) {
-      appendLog("error", `UIA snapshot error: ${e}`);
+      appendLog("error", `Screen scan error: ${e}`);
     }
   }
 
@@ -454,7 +454,7 @@
       try {
         await invoke("save_provider_key", { provider: state.selectedProvider, key });
         document.getElementById("apiKeyInput").value = "";
-        fb.textContent = "Saved to Windows DPAPI Vault ✓";
+        fb.textContent = "Saved securely ✓";
         const boot = await invoke("get_bootstrap_state");
         state.providers = boot.providers;
         selectProviderCard(state.selectedProvider);
