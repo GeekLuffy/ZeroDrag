@@ -379,7 +379,9 @@ impl InputInjector for WinInputInjector {
                         use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
                         let mut start = POINT::default();
-                        if unsafe { GetCursorPos(&mut start) }.is_ok() {
+                        if unsafe { GetCursorPos(&mut start) }.is_ok()
+                            && ((start.x - *x).abs() > 2 || (start.y - *y).abs() > 2)
+                        {
                             const STEPS: i32 = 18;
                             for step in 1..STEPS {
                                 self.ensure_safe()?;
@@ -389,8 +391,11 @@ impl InputInjector for WinInputInjector {
                                 let iy = start.y + ((*y - start.y) as f64 * eased).round() as i32;
                                 let (inx, iny) = normalize_virtual_coord(ix, iy, vx, vy, vw, vh);
                                 let mv = [make_mouse_at(inx, iny, MOUSEEVENTF_MOVE)];
-                                unsafe {
-                                    let _ = SendInput(&mv, std::mem::size_of::<INPUT>() as i32);
+                                let sent = unsafe {
+                                    SendInput(&mv, std::mem::size_of::<INPUT>() as i32)
+                                };
+                                if sent == 0 {
+                                    break;
                                 }
                                 tokio::time::sleep(Duration::from_millis(12)).await;
                             }

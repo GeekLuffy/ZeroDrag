@@ -192,6 +192,9 @@ pub fn save_config_to(path: &Path, cfg: &UserConfig) -> Result<(), String> {
     if normalized.live_model.trim().is_empty() {
         normalized.live_model = UserConfig::default().live_model;
     }
+    if normalized.background_mode {
+        normalized.show_cursor_movement = false;
+    }
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| format!("serialize config failed: {e}"))?;
     atomic_write_file(path, &json)

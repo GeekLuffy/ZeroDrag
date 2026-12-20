@@ -871,6 +871,17 @@
       }
     }
 
+    cfgShowCursorMovement?.addEventListener("change", () => {
+      if (cfgShowCursorMovement.checked && cfgBackgroundMode) {
+        cfgBackgroundMode.checked = false;
+      }
+    });
+    cfgBackgroundMode?.addEventListener("change", () => {
+      if (cfgBackgroundMode.checked && cfgShowCursorMovement) {
+        cfgShowCursorMovement.checked = false;
+      }
+    });
+
     [
       cfgFastPathEnabled,
       cfgLiveVoiceEnabled,
