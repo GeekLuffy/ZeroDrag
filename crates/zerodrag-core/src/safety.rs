@@ -175,7 +175,13 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         ActionCommand::LaunchApp { target } => {
             let lower = target.to_ascii_lowercase();
             if lower.contains("powershell")
+                || lower.contains("pwsh")
                 || lower.contains("cmd")
+                || lower.contains("wt.exe")
+                || lower.trim() == "wt"
+                || lower.contains("wscript")
+                || lower.contains("cscript")
+                || lower.contains("mshta")
                 || lower.contains("regedit")
                 || lower.contains("diskpart")
             {
@@ -411,5 +417,40 @@ mod tests {
             gate.evaluate_with_permission(AgentMode::Guide, PermissionMode::Turbo, &ps),
             SafetyDecision::Block { .. }
         ));
+        assert!(matches!(
+            gate.evaluate_with_permission(AgentMode::DryRun, PermissionMode::Turbo, &ps),
+            SafetyDecision::RequireConfirm { .. }
+        ));
+        assert_eq!(
+            gate.evaluate_with_permission(AgentMode::Background, PermissionMode::Auto, &ps),
+            SafetyDecision::Allow
+        );
+        assert!(matches!(
+            gate.evaluate_with_permission(
+                AgentMode::Background,
+                PermissionMode::RequestReview,
+                &ps
+            ),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier2High,
+                ..
+            }
+        ));
+        for shell in ["pwsh", "wt", "wt.exe", "wscript.exe", "cscript", "mshta"] {
+            let launch = ActionCommand::LaunchApp {
+                target: shell.into(),
+            };
+            assert!(matches!(
+                gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Auto, &launch),
+                SafetyDecision::RequireConfirm {
+                    tier: RiskTier::Tier3Critical,
+                    ..
+                }
+            ));
+            assert_eq!(
+                gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Turbo, &launch),
+                SafetyDecision::Allow
+            );
+        }
     }
 }

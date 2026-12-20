@@ -373,6 +373,7 @@ pub fn build_live_agent(
         consecutive_errors: 0,
         last_mutating_no_change: false,
         done_rejected_once: false,
+        excluded_rects: Vec::new(),
     })
 }
 
@@ -463,7 +464,8 @@ pub fn spawn_runtime_workers(
                                 speech_buf.clear();
                                 ptt_buf.clear();
                                 if voice_safety.agent_driving.load(Ordering::SeqCst) {
-                                    voice_safety.aborted.store(true, Ordering::SeqCst);
+                                    voice_safety
+                                        .abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
                                 }
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: "PTT: listening (release Right Ctrl)...".to_string(),
@@ -641,7 +643,8 @@ pub fn spawn_runtime_workers(
                             Ok(goal) => {
                                 if pending_barge_in {
                                     pending_barge_in = false;
-                                    voice_safety.aborted.store(true, Ordering::SeqCst);
+                                    voice_safety
+                                        .abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
                                     let _ = voice_ui_tx.send(UiEvent::Status {
                                         message: "Barge-in: interrupted current action."
                                             .to_string(),
@@ -729,7 +732,7 @@ pub fn spawn_runtime_workers(
                         for (idx, step) in steps.into_iter().enumerate() {
                             if worker_safety.is_aborted() {
                                 let _ = ui_tx.send(UiEvent::Aborted {
-                                    message: "Aborted by Esc×2 kill switch.".to_string(),
+                                    message: worker_safety.abort_message().to_string(),
                                 });
                                 completed = false;
                                 break;
@@ -890,31 +893,30 @@ pub fn spawn_runtime_workers(
                         if worker_safety.is_aborted() {
                             agent.abort_flag.store(true, Ordering::SeqCst);
                             let _ = ui_tx.send(UiEvent::Aborted {
-                                message: "Aborted by Esc×2 kill switch.".to_string(),
+                                message: worker_safety.abort_message().to_string(),
                             });
                             break;
                         }
                         agent
                             .abort_flag
                             .store(worker_safety.is_aborted(), Ordering::SeqCst);
-                        if !live_cfg.excluded_apps.is_empty() {
-                            let excl_rects: Vec<[i32; 4]> =
-                                zerodrag_win::uia::enumerate_visible_windows()
-                                    .into_iter()
-                                    .filter(|w| {
-                                        let t = w.title.to_ascii_lowercase();
-                                        let p = w.process_name.to_ascii_lowercase();
-                                        live_cfg.excluded_apps.iter().any(|app| {
-                                            let k = app.trim().to_ascii_lowercase();
-                                            !k.is_empty() && (t.contains(&k) || p.contains(&k))
-                                        })
+                        let excl_rects: Vec<[i32; 4]> = if live_cfg.excluded_apps.is_empty() {
+                            Vec::new()
+                        } else {
+                            zerodrag_win::uia::enumerate_visible_windows()
+                                .into_iter()
+                                .filter(|w| {
+                                    let t = w.title.to_ascii_lowercase();
+                                    let p = w.process_name.to_ascii_lowercase();
+                                    live_cfg.excluded_apps.iter().any(|app| {
+                                        let k = app.trim().to_ascii_lowercase();
+                                        !k.is_empty() && (t.contains(&k) || p.contains(&k))
                                     })
-                                    .map(|w| w.bounds)
-                                    .collect();
-                            if !excl_rects.is_empty() {
-                                agent.screen.set_password_rects(excl_rects);
-                            }
-                        }
+                                })
+                                .map(|w| w.bounds)
+                                .collect()
+                        };
+                        agent.set_excluded_rects(excl_rects);
                         let step_res = agent.run_step(&planner_goal).await;
                         while let Ok(ev) = event_rx.try_recv() {
                             match ev {

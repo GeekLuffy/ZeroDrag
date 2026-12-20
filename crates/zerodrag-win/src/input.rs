@@ -168,7 +168,7 @@ impl WinInputInjector {
 
     fn ensure_safe(&self) -> Result<(), String> {
         if self.safety.is_aborted() {
-            return Err("aborted by double-Esc kill switch".into());
+            return Err(self.safety.abort_message().into());
         }
         if self
             .safety

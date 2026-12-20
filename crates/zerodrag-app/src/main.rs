@@ -271,9 +271,20 @@ fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), 
 
 #[tauri::command]
 fn abort_agent(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    state.safety_state.aborted.store(true, Ordering::SeqCst);
+    state
+        .safety_state
+        .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
     state.safety_state.set_driving(false);
     Ok(())
+}
+
+fn element_center(id: usize, bounds: [i32; 4]) -> Result<(i32, i32), String> {
+    let width = bounds[2] - bounds[0];
+    let height = bounds[3] - bounds[1];
+    if width <= 0 || height <= 0 {
+        return Err(format!("element #{id} has zero-area bounds {bounds:?}"));
+    }
+    Ok((bounds[0] + width / 2, bounds[1] + height / 2))
 }
 
 #[tauri::command]
@@ -308,8 +319,7 @@ async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(),
                 .checked_sub(1)
                 .and_then(|idx| elements.get(idx))
                 .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
-            let cx = el.bounds[0] + el.bounds[2] / 2;
-            let cy = el.bounds[1] + el.bounds[3] / 2;
+            let (cx, cy) = element_center(id, el.bounds)?;
             injector
                 .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
                 .await
@@ -322,8 +332,7 @@ async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(),
                 .checked_sub(1)
                 .and_then(|idx| elements.get(idx))
                 .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
-            let cx = el.bounds[0] + el.bounds[2] / 2;
-            let cy = el.bounds[1] + el.bounds[3] / 2;
+            let (cx, cy) = element_center(id, el.bounds)?;
             injector
                 .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
                 .await?;
@@ -729,7 +738,8 @@ fn run_gui() {
                         let next = !tray_voice_enabled.load(Ordering::SeqCst);
                         tray_voice_enabled.store(next, Ordering::SeqCst);
                         if !next {
-                            tray_safety_state.aborted.store(true, Ordering::SeqCst);
+                            tray_safety_state
+                                .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
                             tray_safety_state.set_driving(false);
                         } else {
                             tray_safety_state.reset();

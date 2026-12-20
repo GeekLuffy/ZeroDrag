@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Unique tag stamped into `dwExtraInfo` on every synthetic `SendInput` call
@@ -13,6 +13,36 @@ pub const DOUBLE_ESC_WINDOW_MS: u64 = 400;
 /// does not immediately trigger a false-positive user takeover.
 pub const TAKEOVER_GRACE_MS: u64 = 450;
 
+/// Reason why `SafetyHookState::aborted` was set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AbortReason {
+    None = 0,
+    DoubleEsc = 1,
+    StopRequested = 2,
+    BargeIn = 3,
+}
+
+impl AbortReason {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::DoubleEsc,
+            2 => Self::StopRequested,
+            3 => Self::BargeIn,
+            _ => Self::None,
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::DoubleEsc => "aborted by double-Esc kill switch",
+            Self::StopRequested => "aborted by stop request",
+            Self::BargeIn => "aborted by voice barge-in",
+            Self::None => "aborted",
+        }
+    }
+}
+
 /// Lock-free safety state shared between the dedicated `WH_KEYBOARD_LL` / `WH_MOUSE_LL`
 /// hook thread and the async agent loop.
 #[derive(Debug, Default)]
@@ -21,6 +51,8 @@ pub struct SafetyHookState {
     pub user_takeover: AtomicBool,
     pub agent_driving: AtomicBool,
     pub ptt_held: AtomicBool,
+    abort_reason: AtomicU8,
+    esc_down: AtomicBool,
     driving_armed_ms: AtomicU64,
     last_esc_ms: AtomicU64,
 }
@@ -34,6 +66,19 @@ impl SafetyHookState {
         self.aborted.load(Ordering::SeqCst)
     }
 
+    pub fn abort_with(&self, reason: AbortReason) {
+        self.abort_reason.store(reason as u8, Ordering::SeqCst);
+        self.aborted.store(true, Ordering::SeqCst);
+    }
+
+    pub fn abort_reason(&self) -> AbortReason {
+        AbortReason::from_u8(self.abort_reason.load(Ordering::SeqCst))
+    }
+
+    pub fn abort_message(&self) -> &'static str {
+        self.abort_reason().message()
+    }
+
     pub fn is_ptt_held(&self) -> bool {
         self.ptt_held.load(Ordering::SeqCst)
     }
@@ -44,8 +89,11 @@ impl SafetyHookState {
 
     pub fn reset(&self) {
         self.aborted.store(false, Ordering::SeqCst);
+        self.abort_reason
+            .store(AbortReason::None as u8, Ordering::SeqCst);
         self.user_takeover.store(false, Ordering::SeqCst);
         self.ptt_held.store(false, Ordering::SeqCst);
+        self.esc_down.store(false, Ordering::SeqCst);
         self.last_esc_ms.store(0, Ordering::SeqCst);
     }
 
@@ -60,12 +108,20 @@ impl SafetyHookState {
 
     /// Processes a physical `Esc` key-down timestamp (ms). Returns `true` if double-`Esc` tripped.
     pub fn record_physical_esc(&self, now_ms: u64) -> bool {
+        // Ignore Windows auto-repeat while Esc is already held down.
+        if self.esc_down.swap(true, Ordering::SeqCst) {
+            return false;
+        }
         let prev = self.last_esc_ms.swap(now_ms, Ordering::SeqCst);
         if prev != 0 && now_ms.saturating_sub(prev) <= DOUBLE_ESC_WINDOW_MS {
-            self.aborted.store(true, Ordering::SeqCst);
+            self.abort_with(AbortReason::DoubleEsc);
             return true;
         }
         false
+    }
+
+    pub fn record_physical_esc_up(&self) {
+        self.esc_down.store(false, Ordering::SeqCst);
     }
 
     /// Marks physical user takeover if the agent is currently driving outside the grace window.
@@ -120,12 +176,16 @@ mod win_impl {
                         WM_KEYUP | WM_SYSKEYUP => state.record_ptt_key(false),
                         _ => {}
                     }
-                } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                    if kb.vkCode == VK_ESCAPE.0 as u32 {
-                        state.record_physical_esc(now_epoch_ms());
-                    } else {
-                        state.record_physical_input();
+                } else if kb.vkCode == VK_ESCAPE.0 as u32 {
+                    match msg {
+                        WM_KEYDOWN | WM_SYSKEYDOWN => {
+                            state.record_physical_esc(now_epoch_ms());
+                        }
+                        WM_KEYUP | WM_SYSKEYUP => state.record_physical_esc_up(),
+                        _ => {}
                     }
+                } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                    state.record_physical_input();
                 }
             }
         }
@@ -224,6 +284,7 @@ mod tests {
         let state = SafetyHookState::new();
         assert!(!state.record_physical_esc(1000));
         assert!(!state.is_aborted());
+        state.record_physical_esc_up();
         assert!(state.record_physical_esc(1250));
         assert!(state.is_aborted());
     }
@@ -232,8 +293,42 @@ mod tests {
     fn slow_esc_does_not_trip_abort() {
         let state = SafetyHookState::new();
         assert!(!state.record_physical_esc(1000));
+        state.record_physical_esc_up();
         assert!(!state.record_physical_esc(1600));
         assert!(!state.is_aborted());
+        assert_eq!(state.abort_reason(), AbortReason::None);
+    }
+
+    #[test]
+    fn esc_auto_repeat_does_not_trip_double_esc() {
+        let state = SafetyHookState::new();
+        assert!(!state.record_physical_esc(1000));
+        // Repeated keydown without keyup (Windows auto-repeat) must be ignored.
+        assert!(!state.record_physical_esc(1100));
+        assert!(!state.record_physical_esc(1200));
+        assert!(!state.is_aborted());
+        // After keyup, a real second press within the window trips DoubleEsc.
+        state.record_physical_esc_up();
+        assert!(state.record_physical_esc(1300));
+        assert_eq!(state.abort_reason(), AbortReason::DoubleEsc);
+        assert_eq!(state.abort_message(), "aborted by double-Esc kill switch");
+    }
+
+    #[test]
+    fn abort_reason_reports_accurate_message_and_resets() {
+        let state = SafetyHookState::new();
+        state.abort_with(AbortReason::BargeIn);
+        assert!(state.is_aborted());
+        assert_eq!(state.abort_reason(), AbortReason::BargeIn);
+        assert_eq!(state.abort_message(), "aborted by voice barge-in");
+
+        state.abort_with(AbortReason::StopRequested);
+        assert_eq!(state.abort_reason(), AbortReason::StopRequested);
+        assert_eq!(state.abort_message(), "aborted by stop request");
+
+        state.reset();
+        assert!(!state.is_aborted());
+        assert_eq!(state.abort_reason(), AbortReason::None);
     }
 
     #[test]
