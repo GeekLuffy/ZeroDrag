@@ -9,19 +9,26 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/GeekLuffy/ZeroDrag?style=flat-square&labelColor=242426&color=f5b041)](https://github.com/GeekLuffy/ZeroDrag/stargazers)
 
 <h3>Talk. It drives Windows.</h3>
-<p>A fast, open-source Windows 11 voice-and-screen desktop agent compiled to a <strong>single ~7.1 MB native executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
+<p>An open-source Windows 11 alternative to OpenAI Skydive, compiled to a <strong>single ~7.1 MB pure-Rust executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
 
 <p>
   <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download zerodrag.exe</strong></a> ·
   <a href="https://zerodrag.pro"><strong>Website</strong></a> ·
+  <a href="#why-zerodrag">Why ZeroDrag</a> ·
+  <a href="#architecture">Architecture</a> ·
   <a href="#features">Features</a> ·
   <a href="#safety">Safety</a> ·
   <a href="#providers">Providers</a> ·
   <a href="#quick-start">Quick Start</a> ·
-  <a href="#shortcuts">Shortcuts</a>
+  <a href="#mcp-server-mode">MCP</a>
 </p>
+
+<br />
+
+<img src="assets/zerodrag-demo.gif" alt="ZeroDrag live demo — voice command, cursor automation, pre-JPEG password redaction, and 7.1 MB Rust binary" width="840" />
 
 </div>
 
@@ -31,13 +38,27 @@
 
 Most desktop agents ship hundreds of megabytes of Python environments, browser containers, or fragile scripts. **ZeroDrag is one portable `zerodrag.exe`** built directly on native Windows APIs in pure Rust—so common commands run locally in **under 50 ms**, your API keys stay encrypted in Windows Credential Manager, and you stay in complete control.
 
-| | Typical desktop agents | **ZeroDrag** |
-| :--- | :--- | :--- |
-| **Install size** | Python + venv + Playwright (500 MB+) | **Single ~7.1 MB `.exe`** |
-| **Common commands** | Cloud LLM round-trip every time | **Local `<50 ms` fast-path** (0 API calls) |
-| **API key storage** | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
-| **Password safety** | Screenshots sent raw | **Auto-redacted `#000000` before encoding** |
-| **Emergency stop** | Alt-Tab and kill terminal | **`Esc × 2` kill switch + physical mouse pause** |
+| | OpenAI Skydive | Typical desktop agents | **ZeroDrag** |
+| :--- | :--- | :--- | :--- |
+| **Platform** | macOS first (Pro rollout) | Cross-platform wrapper | **Windows 11 native** |
+| **Pricing & License** | $100–$500/mo Pro (closed) | Varies | **Free, MIT open source** |
+| **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **Single ~7.1 MB `.exe`** |
+| **Common commands** | Cloud round-trip | Cloud LLM round-trip | **Local `<50 ms` fast-path** (0 API calls) |
+| **Models** | OpenAI only | Usually 1–2 providers | **BYOK + Local (Ollama / LM Studio / vLLM)** |
+| **API key storage** | Account-bound | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
+| **Password safety** | Live video stream | Screenshots sent raw | **Auto-redacted `#000000` before encoding** |
+| **MCP server** | — | Rarely included | **Built-in (`--mcp`, 9 stdio tools)** |
+| **Emergency stop** | Move mouse / `Esc` | Alt-Tab & kill terminal | **`Esc × 2` kill switch + physical mouse pause** |
+
+---
+
+## Architecture
+
+<p align="center">
+  <img src="assets/zerodrag-pipeline.svg" alt="ZeroDrag execution pipeline: Voice/Text to Local Fast-Path to SafetyGate to Windows Native executor with automatic BYOK fallback" width="100%" />
+</p>
+
+ZeroDrag is a single native binary organized as a clean **6-crate Cargo workspace** (`zerodrag-app`, `zerodrag-core`, `zerodrag-llm`, `zerodrag-win`, `zerodrag-ui`, `zerodrag-test-fixture`) powered directly by `DXGI Desktop Duplication`, `Windows.Graphics.Capture`, `IUIAutomation` (dedicated STA thread), `WASAPI`, `SendInput`, and `Windows DPAPI`.
 
 ---
 
@@ -148,10 +169,18 @@ Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local f
 
 ## Community & Contributing
 
+Contributions are welcome — especially if you want to help make native Windows desktop agents faster, safer, and rock-solid:
+
+- **Testing & bug reports:** Multi-monitor / mixed-DPI scaling (`125%–200%`) and real-world app automation feedback
+- **Provider adapters:** Expanding model presets and realtime support in `crates/zerodrag-llm`
+- **Fast-path & safety rules:** Adding deterministic local commands and stricter guards in `crates/zerodrag-core`
+- **UI Automation tests:** Tightening targeting and password-redaction coverage in `crates/zerodrag-test-fixture`
+
+Links:
 - **Releases & Changelog:** [Releases](https://github.com/GeekLuffy/ZeroDrag/releases) · [CHANGELOG.md](CHANGELOG.md)
 - **Bug reports & ideas:** [Open an issue](https://github.com/GeekLuffy/ZeroDrag/issues)
-- **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md)
-- **Security:** See [SECURITY.md](SECURITY.md)
+- **Contributing guide:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security policy:** [SECURITY.md](SECURITY.md)
 
 ## License
 
