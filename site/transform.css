@@ -1,0 +1,646 @@
+/* ==========================================================================
+   ZeroDrag — Full-Site Launch Transformation (transform.css)
+   Synthesizes Wispr Flow (warmth, speed benchmark, trust seals, wordmark),
+   Superwhisper (floating pill nav, two-tone headings, tinted micro-glow bento,
+   split FAQ), and Freefall (already powering the Windows 11 hero stage).
+   ========================================================================== */
+
+/* Smooth Fluent Motion System */
+:root {
+  --t-fluent: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* --------------------------------------------------------------------------
+   1. Floating Centered Pill Navbar (Wispr Flow / Superwhisper style)
+   -------------------------------------------------------------------------- */
+.nav-wrap {
+  top: 12px;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border-bottom: none !important;
+  box-shadow: none !important;
+  padding: 0 16px;
+  pointer-events: none;
+}
+
+.nav-wrap .nav {
+  pointer-events: auto;
+  width: min(1040px, 100%);
+  height: 54px;
+  padding: 0 10px 0 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 74%, transparent);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.08) inset,
+    0 12px 34px rgba(0, 0, 0, 0.34);
+  transition: background 0.25s var(--t-fluent), box-shadow 0.25s var(--t-fluent), border-color 0.25s var(--t-fluent);
+}
+
+.nav-wrap:has(.nav.scrolled) {
+  background: transparent !important;
+  border-bottom: none !important;
+  box-shadow: none !important;
+}
+
+.nav-wrap:has(.nav.scrolled) .nav {
+  background: color-mix(in srgb, var(--bg-alt) 88%, transparent);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.1) inset,
+    0 16px 40px rgba(0, 0, 0, 0.48);
+}
+
+html[data-theme="light"] .nav-wrap .nav {
+  background: rgba(255, 255, 255, 0.78);
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.9) inset,
+    0 10px 28px rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme="light"] .nav-wrap:has(.nav.scrolled) .nav {
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 1) inset,
+    0 14px 36px rgba(15, 23, 42, 0.12);
+}
+
+.nav-dl-link {
+  border-radius: 999px !important;
+  padding: 7px 16px !important;
+}
+
+.nav-links a.active {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.nav-gh {
+  border-radius: 999px !important;
+  padding: 5px 12px !important;
+}
+
+/* Give hero slight extra headroom for floating pill nav */
+.hero.hero-flagship {
+  padding-top: 72px;
+}
+
+/* --------------------------------------------------------------------------
+   2. Two-Tone Display Headlines (Superwhisper hierarchy)
+   -------------------------------------------------------------------------- */
+.h-dim {
+  color: var(--text-dim);
+  font-weight: 560;
+}
+
+html[data-theme="light"] .h-dim {
+  color: #71717a;
+}
+
+/* Slightly more generous editorial spacing */
+.section {
+  padding: 104px 0;
+}
+
+/* --------------------------------------------------------------------------
+   3. Split Speed Benchmark Section (#speed) — Inspired by Wispr Flow
+   -------------------------------------------------------------------------- */
+.speed-section {
+  padding: 36px 0 84px;
+}
+
+.speed-head {
+  text-align: center;
+  max-width: 640px;
+  margin: 0 auto 36px;
+}
+
+.speed-head h2 {
+  font-size: clamp(28px, 3.2vw, 40px);
+  font-weight: 660;
+  letter-spacing: -0.036em;
+  line-height: 1.1;
+  margin: 0 0 12px;
+}
+
+.speed-head p {
+  margin: 0;
+  font-size: 15.5px;
+  color: var(--text-muted);
+}
+
+.speed-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.55fr;
+  gap: 16px;
+  align-items: stretch;
+}
+
+.speed-card {
+  position: relative;
+  border-radius: 22px;
+  padding: 28px 28px 26px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 22px;
+  overflow: hidden;
+  transition: border-color 0.22s ease, background-color 0.22s ease;
+}
+
+.speed-card:hover {
+  border-color: var(--border-strong);
+}
+
+.speed-card.zd {
+  border-color: color-mix(in srgb, var(--peach) 36%, var(--border-strong));
+  background:
+    radial-gradient(ellipse 75% 70% at 88% 12%, color-mix(in srgb, var(--peach) 18%, transparent) 0%, transparent 65%),
+    radial-gradient(ellipse 55% 65% at 15% 100%, color-mix(in srgb, var(--mint) 14%, transparent) 0%, transparent 65%),
+    var(--surface-2);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 24px 60px -20px color-mix(in srgb, var(--peach) 24%, transparent);
+}
+
+html[data-theme="light"] .speed-card.zd {
+  background:
+    radial-gradient(ellipse 70% 70% at 88% 10%, rgba(194, 106, 46, 0.13) 0%, transparent 65%),
+    radial-gradient(ellipse 55% 65% at 12% 100%, rgba(37, 99, 235, 0.08) 0%, transparent 65%),
+    #ffffff;
+}
+
+.speed-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  text-transform: none;
+  color: var(--text-dim);
+}
+
+.speed-card.zd .speed-label {
+  color: var(--peach-text);
+}
+
+.speed-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.speed-num {
+  font-size: clamp(38px, 4.4vw, 56px);
+  font-weight: 700;
+  letter-spacing: -0.045em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.speed-card.manual .speed-num {
+  color: var(--text-muted);
+}
+
+.speed-unit {
+  font-size: 15px;
+  color: var(--text-dim);
+  font-weight: 500;
+}
+
+.speed-desc {
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-muted);
+  max-width: 440px;
+}
+
+.speed-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.speed-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.speed-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.speed-track {
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  overflow: hidden;
+}
+
+.speed-fill {
+  height: 100%;
+  border-radius: 999px;
+  width: var(--fill, 50%);
+  transform-origin: left center;
+  transform: scaleX(0);
+  background: var(--text-dim);
+  transition: transform 0.95s var(--t-fluent);
+}
+
+.speed-card.zd .speed-fill {
+  background: linear-gradient(90deg, var(--peach) 0%, #87bbea 100%);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--peach) 40%, transparent);
+}
+
+.speed-grid.in .speed-fill {
+  transform: scaleX(1);
+}
+
+.speed-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.speed-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: color-mix(in srgb, var(--bg) 65%, transparent);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.speed-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+}
+
+@media (max-width: 860px) {
+  .speed-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   4. Superwhisper-Style Tinted Radial Micro-Glow Capabilities Bento
+   -------------------------------------------------------------------------- */
+.bento.bento-compact {
+  display: grid !important;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+.bento.bento-compact .card.card-compact {
+  position: relative;
+  border: 1px solid var(--border) !important;
+  border-radius: 18px !important;
+  padding: 26px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color 0.22s ease, background-color 0.22s ease;
+}
+
+.bento.bento-compact .card.card-compact:hover {
+  border-color: var(--border-strong) !important;
+  transform: none;
+}
+
+/* Subtle distinct radial micro-glow per card (Superwhisper signature) */
+.bento.bento-compact .card.card-compact:nth-child(1) {
+  background: radial-gradient(ellipse 85% 65% at 100% 0%, rgba(232, 184, 146, 0.1) 0%, transparent 70%), var(--surface);
+}
+.bento.bento-compact .card.card-compact:nth-child(2) {
+  background: radial-gradient(ellipse 85% 65% at 100% 0%, rgba(107, 168, 220, 0.11) 0%, transparent 70%), var(--surface);
+}
+.bento.bento-compact .card.card-compact:nth-child(3) {
+  background: radial-gradient(ellipse 85% 65% at 100% 0%, rgba(52, 211, 153, 0.09) 0%, transparent 70%), var(--surface);
+}
+.bento.bento-compact .card.card-compact:nth-child(4) {
+  background: radial-gradient(ellipse 85% 65% at 100% 0%, rgba(245, 158, 11, 0.09) 0%, transparent 70%), var(--surface);
+}
+.bento.bento-compact .card.card-compact:nth-child(5) {
+  background: radial-gradient(ellipse 85% 65% at 100% 0%, rgba(96, 165, 250, 0.1) 0%, transparent 70%), var(--surface);
+}
+.bento.bento-compact .card.card-compact:nth-child(6) {
+  background: radial-gradient(ellipse 85% 65% at 100% 0%, rgba(232, 184, 146, 0.09) 0%, transparent 70%), var(--surface);
+}
+
+html[data-theme="light"] .bento.bento-compact .card.card-compact:hover {
+  box-shadow: 0 18px 40px -18px rgba(15, 23, 42, 0.18);
+}
+
+/* Miniature live UI snippets inside capability cards */
+.cap-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-alt) 85%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.cap-mini-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18);
+  flex-shrink: 0;
+}
+
+.cap-mini-dot.peach {
+  background: var(--peach);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--peach) 22%, transparent);
+}
+
+.cap-mini-dot.blue {
+  background: #6ba8dc;
+  box-shadow: 0 0 0 3px rgba(107, 168, 220, 0.22);
+}
+
+.cap-mini-bar {
+  width: 48px;
+  height: 4px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--text) 14%, transparent);
+  overflow: hidden;
+}
+
+.cap-mini-bar i {
+  display: block;
+  width: 82%;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--peach);
+}
+
+.cap-mini-pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #18181b;
+  color: #f4f4f5;
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.cap-mini-sw {
+  width: 24px;
+  height: 13px;
+  border-radius: 99px;
+  background: var(--peach);
+  position: relative;
+  flex-shrink: 0;
+}
+
+.cap-mini-sw::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--peach-ink);
+}
+
+@media (max-width: 960px) {
+  .bento.bento-compact {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .bento.bento-compact {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   5. Restrained Horizontal Trust Banner (Wispr Flow circular seals)
+   -------------------------------------------------------------------------- */
+.trust-strip {
+  margin-top: 22px;
+  padding: 22px 26px;
+  border-radius: 18px;
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(ellipse 55% 120% at 100% 50%, color-mix(in srgb, var(--mint) 8%, transparent) 0%, transparent 70%),
+    var(--surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.trust-copy strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 620;
+  color: var(--text);
+  letter-spacing: -0.015em;
+}
+
+.trust-copy span {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.trust-seals {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.trust-seal {
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-alt) 80%, transparent);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 8px;
+  gap: 2px;
+  transition: border-color 0.22s ease, background-color 0.22s ease;
+}
+
+.trust-seal:hover {
+  border-color: color-mix(in srgb, var(--peach) 50%, var(--border-strong));
+  background: var(--surface-2);
+}
+
+.trust-seal b {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.1;
+}
+
+.trust-seal span {
+  font-size: 9px;
+  letter-spacing: 0;
+  color: var(--text-dim);
+  line-height: 1.15;
+}
+
+/* --------------------------------------------------------------------------
+   6. Split FAQ + Documentation Helper Card (Superwhisper pattern)
+   -------------------------------------------------------------------------- */
+.faq-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.75fr) minmax(240px, 0.9fr);
+  gap: 32px;
+  align-items: start;
+}
+
+.faq-helper {
+  position: sticky;
+  top: 90px;
+  border-radius: 18px;
+  padding: 26px 24px;
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(ellipse 90% 80% at 100% 0%, color-mix(in srgb, var(--peach) 12%, transparent) 0%, transparent 70%),
+    var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.faq-helper h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+.faq-helper p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.faq-helper-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.faq-helper-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-alt) 85%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 560;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s var(--t-fluent);
+}
+
+.faq-helper-pill:hover {
+  border-color: color-mix(in srgb, var(--peach) 50%, var(--border-strong));
+  background: var(--surface-2);
+  transform: translateX(2px);
+}
+
+@media (max-width: 860px) {
+  .faq-split {
+    grid-template-columns: 1fr;
+  }
+  .faq-helper {
+    position: static;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   7. Oversized Architectural Footer Wordmark (Wispr Flow signature)
+   -------------------------------------------------------------------------- */
+.footer {
+  overflow: hidden;
+  padding-bottom: 24px;
+}
+
+.footer-wordmark {
+  margin-top: 32px;
+  padding-bottom: 0.14em;
+  text-align: center;
+  font-size: clamp(68px, 16vw, 220px);
+  font-weight: 700;
+  letter-spacing: -0.06em;
+  line-height: 1.06;
+  user-select: none;
+  pointer-events: none;
+  color: color-mix(in srgb, var(--text) 7.5%, transparent);
+  background: none;
+}
+
+html[data-theme="light"] .footer-wordmark {
+  color: rgba(17, 17, 20, 0.075);
+  background: none;
+}
+
+/* --------------------------------------------------------------------------
+   8. Content Visible at Rest (Hallmark Floor #7 / unslop hidden-at-rest fix)
+   -------------------------------------------------------------------------- */
+.reveal {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .speed-fill { transition: none; transform: scaleX(1); }
+}

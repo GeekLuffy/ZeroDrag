@@ -1,0 +1,415 @@
+/* ==========================================================================
+   ZeroDrag — Liquid Glass Navbar (liquid-glass-nav.css)
+   Vanilla CSS/JS port of liquid-glass-navbar.tsx with Dark + Light parity:
+   - Frosted pill with backdrop-blur + saturate + lit top rim highlight
+   - Gliding spring glass lens under hovered/focused nav links
+   - Two-line morphing menu icon -> X with smooth mobile glass drawer
+   - Zero layout thrash (transforms + opacity + grid-template-rows)
+   ========================================================================== */
+
+.nav-wrap.lg-wrap {
+  position: fixed !important;
+  inset: 14px 0 auto 0 !important;
+  top: 14px !important;
+  z-index: 60 !important;
+  display: flex;
+  justify-content: center;
+  padding: 0 14px;
+  background: transparent !important;
+  border: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  pointer-events: none;
+}
+
+.nav-wrap.lg-wrap .nav.lg-nav {
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(940px, 100%) !important;
+  height: auto !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
+  border-radius: 2rem !important;
+  border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  background: rgba(18, 18, 22, 0.56) !important;
+  backdrop-filter: blur(28px) saturate(200%) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(200%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 12px 36px -10px rgba(0, 0, 0, 0.58) !important;
+  animation: lgNavEnter 0.65s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Remove legacy ::before sheen mask from superwhisper.css */
+html[data-theme="dark"] .nav-wrap.lg-wrap .nav.lg-nav::before {
+  display: none !important;
+  content: none !important;
+}
+
+/* Lit top rim highlight across the pill (exact match to liquid-glass-navbar.tsx) */
+.nav-wrap.lg-wrap .nav.lg-nav::after {
+  content: "";
+  position: absolute;
+  left: 40px;
+  right: 40px;
+  top: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+html[data-theme="light"] .nav-wrap.lg-wrap .nav.lg-nav {
+  border-color: rgba(255, 255, 255, 0.78) !important;
+  background: rgba(255, 255, 255, 0.34) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 10px 32px -8px rgba(15, 23, 42, 0.22) !important;
+}
+
+html[data-theme="light"] .nav-wrap.lg-wrap .nav.lg-nav::after {
+  background: linear-gradient(90deg, transparent, #ffffff, transparent);
+}
+
+/* Slight extra opacity once scrolled for crisp legibility over busy text */
+.nav-wrap.lg-wrap .nav.lg-nav.scrolled {
+  background: rgba(16, 16, 22, 0.64) !important;
+}
+
+html[data-theme="light"] .nav-wrap.lg-wrap .nav.lg-nav.scrolled {
+  background: rgba(255, 255, 255, 0.62) !important;
+}
+
+@keyframes lgNavEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-14px);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+/* Primary single row inside the frosted pill */
+.lg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 56px;
+  padding: 0 10px 0 20px;
+  width: 100%;
+}
+
+.lg-row .nav-left {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
+}
+
+/* Desktop link bar with gliding glass lens */
+.lg-row .nav-links {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+}
+
+.lg-lens {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 36px;
+  width: 64px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 6px 18px -6px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 0.32s cubic-bezier(0.22, 1.28, 0.36, 1),
+    opacity 0.18s ease,
+    width 0.32s cubic-bezier(0.22, 1.28, 0.36, 1);
+  z-index: 0;
+}
+
+html[data-theme="light"] .lg-lens {
+  border-color: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.62);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 8px 20px -8px rgba(15, 23, 42, 0.22);
+}
+
+.lg-lens.visible {
+  opacity: 1;
+}
+
+.lg-row .nav-links a {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: transparent !important;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(245, 245, 247, 0.72);
+  transition: color 0.18s ease;
+}
+
+.lg-row .nav-links a:hover,
+.lg-row .nav-links a:focus-visible,
+.lg-row .nav-links a.active {
+  color: #ffffff;
+}
+
+html[data-theme="light"] .lg-row .nav-links a {
+  color: rgba(15, 23, 42, 0.72);
+}
+
+html[data-theme="light"] .lg-row .nav-links a:hover,
+html[data-theme="light"] .lg-row .nav-links a:focus-visible,
+html[data-theme="light"] .lg-row .nav-links a.active {
+  color: #0f172a;
+}
+
+/* Right actions cluster */
+.lg-row .nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+html[data-theme="dark"] .lg-row .nav-gh {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+html[data-theme="dark"] .lg-row .nav-gh:hover {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lg-row .nav-dl-link {
+  height: 36px;
+  padding: 0 16px !important;
+  border-radius: 999px !important;
+  font-size: 13.5px !important;
+  font-weight: 600 !important;
+  background: #2563eb !important;
+  color: #ffffff !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 14px -4px rgba(37, 99, 235, 0.55) !important;
+  transition: background-color 0.18s ease, transform 0.15s ease;
+}
+
+.lg-row .nav-dl-link:hover {
+  background: #1d4ed8 !important;
+  transform: none;
+}
+
+.lg-row .nav-dl-link:active {
+  transform: scale(0.97);
+}
+
+/* Two-line morphing hamburger -> X button (mobile only) */
+.lg-burger {
+  display: none;
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease;
+}
+
+.lg-burger:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.lg-burger-box {
+  position: relative;
+  display: block;
+  width: 18px;
+  height: 11px;
+}
+
+.lg-burger-line {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  border-radius: 99px;
+  background: currentColor;
+  transition: transform 0.34s cubic-bezier(0.22, 1.25, 0.36, 1), top 0.28s ease;
+}
+
+.lg-burger-line:nth-child(1) {
+  top: 1px;
+}
+
+.lg-burger-line:nth-child(2) {
+  top: 8px;
+}
+
+.lg-nav.is-open .lg-burger-line:nth-child(1) {
+  top: 4.5px;
+  transform: rotate(45deg);
+}
+
+.lg-nav.is-open .lg-burger-line:nth-child(2) {
+  top: 4.5px;
+  transform: rotate(-45deg);
+}
+
+/* Expandable liquid-glass mobile drawer (GPU grid-template-rows animation) */
+.lg-drawer {
+  display: none;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.38s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+  opacity: 0;
+}
+
+.lg-drawer-inner {
+  overflow: hidden;
+  padding: 0 12px;
+}
+
+.lg-nav.is-open .lg-drawer {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.lg-nav.is-open .lg-drawer-inner {
+  padding: 4px 12px 14px;
+}
+
+.lg-drawer-links {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lg-drawer-links a {
+  display: flex;
+  align-items: center;
+  height: 46px;
+  padding: 0 14px;
+  border-radius: 14px;
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text);
+  transition: background-color 0.16s ease, transform 0.3s ease, opacity 0.3s ease;
+}
+
+.lg-drawer-links a:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.lg-drawer-cta {
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  height: 46px;
+  margin-top: 8px;
+  border-radius: 999px !important;
+  background: #2563eb !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  font-size: 15px !important;
+}
+
+.lg-drawer-cta:hover {
+  background: #1d4ed8 !important;
+}
+
+/* Staggered rise-in on drawer open */
+.lg-drawer-links li {
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.32s ease, transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lg-nav.is-open .lg-drawer-links li {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.lg-nav.is-open .lg-drawer-links li:nth-child(1) { transition-delay: 0.04s; }
+.lg-nav.is-open .lg-drawer-links li:nth-child(2) { transition-delay: 0.08s; }
+.lg-nav.is-open .lg-drawer-links li:nth-child(3) { transition-delay: 0.12s; }
+.lg-nav.is-open .lg-drawer-links li:nth-child(4) { transition-delay: 0.16s; }
+.lg-nav.is-open .lg-drawer-links li:nth-child(5) { transition-delay: 0.2s; }
+.lg-nav.is-open .lg-drawer-links li:nth-child(6) { transition-delay: 0.24s; }
+
+/* Responsive switch at <= 880px */
+@media (max-width: 880px) {
+  .lg-row .nav-links,
+  .lg-row .nav-dl-link {
+    display: none !important;
+  }
+  .lg-burger {
+    display: inline-flex;
+  }
+  .lg-drawer {
+    display: grid;
+  }
+  .lg-row {
+    padding: 0 6px 0 18px;
+  }
+}
+
+@media (max-width: 640px) {
+  .nav-wrap.lg-wrap {
+    top: 10px !important;
+    padding: 0 10px;
+  }
+  .nav-wrap.lg-wrap .nav.lg-nav {
+    border-radius: 1.75rem !important;
+  }
+  .lg-row {
+    height: 52px;
+    padding: 0 6px 0 16px;
+  }
+  .lg-row .nav-gh {
+    padding: 5px 9px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-wrap.lg-wrap .nav.lg-nav {
+    animation: none;
+  }
+  .lg-lens,
+  .lg-burger-line,
+  .lg-drawer,
+  .lg-drawer-links li {
+    transition: none;
+  }
+}
