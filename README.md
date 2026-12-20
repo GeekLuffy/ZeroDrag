@@ -4,14 +4,14 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.2.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.2.0)
+[![Release](https://img.shields.io/badge/Release-v1.2.2-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.2.2)
 [![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
 [![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
 
 <h3>Talk. It drives Windows.</h3>
-<p>A fast, open-source Windows 11 voice-and-screen desktop agent compiled to a <strong>single ~13 MB native executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
+<p>A fast, open-source Windows 11 voice-and-screen desktop agent compiled to a <strong>single ~7.1 MB native executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
 
 <p>
   <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download zerodrag.exe</strong></a> ·
@@ -33,7 +33,7 @@ Most desktop agents ship hundreds of megabytes of Python environments, browser c
 
 | | Typical desktop agents | **ZeroDrag** |
 | :--- | :--- | :--- |
-| **Install size** | Python + venv + Playwright (500 MB+) | **Single ~13 MB `.exe`** |
+| **Install size** | Python + venv + Playwright (500 MB+) | **Single ~7.1 MB `.exe`** |
 | **Common commands** | Cloud LLM round-trip every time | **Local `<50 ms` fast-path** (0 API calls) |
 | **API key storage** | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
 | **Password safety** | Screenshots sent raw | **Auto-redacted `#000000` before encoding** |
@@ -43,20 +43,21 @@ Most desktop agents ship hundreds of megabytes of Python environments, browser c
 
 ## Features
 
-- **Voice Control That Doesn't Hallucinate** — Hold **`Right Ctrl`** for Push-to-Talk or click **Start** for continuous listening. Built-in 20 ms frame slicing, adaptive noise gating, `250 ms` early pause detection, silence trimming, and transcript-gated barge-in ignore fans, coughs, and filler words so background noise never kills running tasks.
+- **Voice Control That Doesn't Hallucinate** — Hold **`Right Ctrl`** for Push-to-Talk or click **Start** for continuous listening. Built-in 20 ms frame slicing, adaptive noise gating, `850 ms` endpointing, decoupled background STT worker, stateful resampling, silence trimming, and transcript-gated barge-in ignore fans, coughs, and filler words so background noise never cuts off or kills running tasks.
 - **Instant Local Fast-Path** — Everyday actions execute immediately without burning API quota:
   - Open apps & Windows Settings (`open Spotify`, `bluetooth settings`, `task manager`)
-  - Control media & volume from any window (`stop spotify`, `stop music`, `volume 40%`, `mute`)
+  - Control media & volume natively via Core Audio (`stop spotify`, `pause spotify`, `volume 40%`, `mute`)
   - Jump straight to Gmail sender searches (`open mail from GitHub`) or YouTube searches
   - Solve math, snap windows, take screenshots, and run follow-up commands (`undo`, `redo`, `again`)
-- **Three Modes for Every Comfort Level**
+- **Three Modes & Local Permissions**
   - **Drive** *(default)*: Acts directly with semantic UI Automation and smooth, visible cursor movement.
   - **Dry-Run**: Previews every planned step and waits for approval before executing.
   - **Guide**: Highlights where to click without ever touching your mouse or keyboard.
-- **Background Mode & Private Capture** — Toggle **Background mode** in Settings to send clicks without hijacking your physical mouse pointer, and enable **Private capture** to mask everything outside the active window before frames ever leave your PC.
-- **Per-App Notes & Safe Routine Replay** — Add custom instructions scoped to specific apps and replay repeated UI workflows safely—only when live screen elements match unambiguously.
-- **Built-In SHA-256 Auto-Updater** — Check and apply updates directly from the brand menu or Settings with cryptographic hash verification and automatic rollback on failure.
-- **Customizable Workspace & Compact HUD** — Clean dark & light themes, surface transparency slider (`70%–100%`), UI scale (`90%–110%`), 5 accent colors, dismissible onboarding, hover tooltips on every control, system tray support, Dynamic Island status pill, and an always-on-top **`Ctrl+H`** compact capsule HUD.
+  - **Permissions (`Request Review | Auto | Turbo`)**: Choose confirmation level in Settings; approve or deny directly from the **inline Dynamic Island** pill without switching windows.
+- **Background Mode, Private Capture & Excluded Apps** — Toggle **Background mode** in Settings to send clicks without hijacking your physical mouse pointer *(mutually exclusive with cursor glide)*, enable **Private capture** to mask everything outside the active window, and add **Excluded apps** to redact sensitive windows on every frame.
+- **Saved Routines, Per-App Notes & Aliases** — Manage **Excluded apps**, **Per-app notes**, and **Custom aliases** in **Privacy & Rules**, and replay secret-free saved routines from **`Ctrl+4`** when live screen elements match unambiguously.
+- **In-App Streaming Auto-Updater & `--doctor` CLI** — Bottom-right update toast with release notes and changelog link, in-process SHA-256 streaming self-updates with rollback, zero-key onboarding dry-run preview (**See it work first**), and `zerodrag.exe --doctor` readiness checks (`readiness.json`).
+- **Customizable Workspace & Compact HUD** — Dark & light themes with true window transparency (`70%–100%`), CSS `zoom` UI scale (`90%–110%`), compact/comfortable density, 5 AA-contrast accent colors, system tray support, Dynamic Island status/approval pill, and an always-on-top **`Ctrl+H`** compact capsule HUD.
 
 ---
 
@@ -124,7 +125,7 @@ cargo build --release -p zerodrag-app
 | `Ctrl + 2` | Execution Logs |
 | `Ctrl + 3` | AI Providers & BYOK |
 | `Ctrl + 4` | Open Windows & Safety |
-| `Ctrl + 5` | Settings (General, Appearance, Voice, Shortcuts) |
+| `Ctrl + 5` | Settings (General, Appearance, Voice, Privacy & Rules, Shortcuts) |
 
 ---
 
