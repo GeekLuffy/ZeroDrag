@@ -8,7 +8,7 @@
   --border-strong: #343434;
   --text-primary: #ededed;
   --text-secondary: #929295;
-  --text-muted: #66666a;
+  --text-muted: #8b8b90;
   --accent-primary: #e8b892;
   --accent-primary-ink: #101010;
   --accent-emerald: #6ba8dc;
@@ -197,7 +197,7 @@ body {
 }
 
 .pill-voice.active .voice-dot {
-  background: var(--accent-primary);
+  background: #10b981;
   animation: voicePulse 1.4s ease-in-out infinite;
 }
 
@@ -1151,6 +1151,14 @@ html[data-theme="light"],
   color: #0f172a;
 }
 
+[data-theme="light"] .badge {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .provider-item:hover {
+  background: rgba(15, 23, 42, 0.04);
+}
+
 [data-theme="light"] .provider-item.active {
   border-color: color-mix(in srgb, var(--accent-primary) 38%, transparent);
   background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
@@ -1653,7 +1661,8 @@ body.hud-mode .brand-menu-meta {
 
 /* Refined Compact HUD alignment, spacing & scaling */
 body.hud-mode [data-tip]::after,
-body.hud-mode .onboarding-card {
+body.hud-mode .onboarding-card,
+body.hud-mode .update-toast {
   display: none !important;
 }
 
@@ -1954,8 +1963,8 @@ body.hud-mode .brand-menu {
 }
 
 [data-theme="light"] .settings-nav-item.active {
-  background: rgba(37, 99, 235, 0.10);
-  color: #2563eb;
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  color: var(--accent-primary);
 }
 
 [data-theme="light"] .setting-input,
@@ -2245,8 +2254,8 @@ body.hud-mode .brand-menu {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #8fd3bf;
-  box-shadow: 0 0 0 3px rgba(143, 211, 191, 0.22);
+  background: var(--accent-emerald);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-emerald) 22%, transparent);
   flex-shrink: 0;
 }
 
