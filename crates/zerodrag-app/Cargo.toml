@@ -18,7 +18,6 @@ serde_json.workspace = true
 sha2 = "0.10"
 tauri = { version = "2", features = ["tray-icon"] }
 tokio.workspace = true
-tracing.workspace = true
 zerodrag-core = { path = "../zerodrag-core" }
 zerodrag-llm = { path = "../zerodrag-llm" }
 zerodrag-win = { path = "../zerodrag-win" }
