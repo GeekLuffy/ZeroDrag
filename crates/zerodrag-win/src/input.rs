@@ -391,9 +391,8 @@ impl InputInjector for WinInputInjector {
                                 let iy = start.y + ((*y - start.y) as f64 * eased).round() as i32;
                                 let (inx, iny) = normalize_virtual_coord(ix, iy, vx, vy, vw, vh);
                                 let mv = [make_mouse_at(inx, iny, MOUSEEVENTF_MOVE)];
-                                let sent = unsafe {
-                                    SendInput(&mv, std::mem::size_of::<INPUT>() as i32)
-                                };
+                                let sent =
+                                    unsafe { SendInput(&mv, std::mem::size_of::<INPUT>() as i32) };
                                 if sent == 0 {
                                     break;
                                 }
