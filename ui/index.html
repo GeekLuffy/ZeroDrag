@@ -26,7 +26,7 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.1.0</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.2.1</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
@@ -42,7 +42,7 @@
       </div>
 
       <div class="titlebar-controls">
-        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light">◐</button>
+        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light" aria-label="Toggle dark or light theme">◐</button>
         <button id="winMinBtn" class="win-ctrl-btn" title="Minimize" aria-label="Minimize">─</button>
         <button id="winMaxBtn" class="win-ctrl-btn" title="Maximize" aria-label="Maximize">□</button>
         <button id="winCloseBtn" class="win-ctrl-btn win-close" title="Close" aria-label="Close">✕</button>
@@ -60,11 +60,14 @@
               <div class="onb-steps">
                 <span class="onb-step"><b>1</b> Pick mode above</span>
                 <span class="onb-sep" aria-hidden="true">→</span>
-                <span class="onb-step"><b>2</b> Add API key (Ctrl+3)</span>
+                <button id="onbApiKeyBtn" type="button" class="onb-step onb-step-btn"><b>2</b> Add API key (Ctrl+3)</button>
                 <span class="onb-sep" aria-hidden="true">→</span>
                 <span class="onb-step"><b>3</b> Press Start or hold <kbd>RCtrl</kbd></span>
               </div>
-              <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Got it</button>
+              <div class="row-actions">
+                <button id="tryDemoBtn" type="button" class="btn btn-xs btn-primary">See it work first</button>
+                <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Got it</button>
+              </div>
             </div>
 
             <!-- Command Control Bar -->
@@ -72,7 +75,7 @@
               <div class="command-hero-left">
                 <span id="statusPill" class="pill pill-status">
                   <span class="status-dot"></span>
-                  <span id="statusText">Ready</span>
+                  <span id="statusText" aria-live="polite">Ready</span>
                 </span>
               </div>
               <div class="command-hero-right">
@@ -97,6 +100,7 @@
                   id="goalInput"
                   type="text"
                   placeholder="Ask ZeroDrag to do anything on Windows (e.g. open YouTube, focus Terminal)..."
+                  aria-label="Command input"
                   autocomplete="off"
                 />
                 <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run</button>
@@ -253,6 +257,14 @@
                 <span class="badge badge-emerald">Hold Right Ctrl</span>
               </div>
             </div>
+
+            <div class="panel-subhead section-gap">
+              <span>Saved Routines</span>
+              <button id="refreshRoutinesBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
+            </div>
+            <div id="routineList" class="routine-list">
+              <div class="empty-state">No saved routines yet.</div>
+            </div>
           </div>
         </div>
       </section>
@@ -272,6 +284,10 @@
             <button class="settings-nav-item" type="button" data-settings-tab="voice">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
               <span>Voice</span>
+            </button>
+            <button class="settings-nav-item" type="button" data-settings-tab="privacy">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span>Privacy &amp; Rules</span>
             </button>
             <button class="settings-nav-item" type="button" data-settings-tab="shortcuts">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/></svg>
@@ -355,12 +371,53 @@
                 </div>
               </div>
 
-              <div class="setting-section-title">Version</div>
+              <div class="setting-section-title">Local Permissions</div>
+              <div id="permissionModeGroup" class="perm-group" role="radiogroup" aria-label="Local Permissions">
+                <button type="button" class="perm-option" data-perm="request_review" role="radio" aria-checked="false">
+                  <span class="perm-icon" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                  </span>
+                  <span class="perm-body">
+                    <span class="perm-title">Request Review</span>
+                    <span class="perm-desc">Ask before sensitive operations (Tier 2 and Tier 3).</span>
+                  </span>
+                  <span class="perm-check" aria-hidden="true">✓</span>
+                </button>
+                <button type="button" class="perm-option active" data-perm="auto" role="radio" aria-checked="true">
+                  <span class="perm-icon" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  </span>
+                  <span class="perm-body">
+                    <span class="perm-title">Auto</span>
+                    <span class="perm-desc">Automatically decide standard commands; ask on critical actions.</span>
+                  </span>
+                  <span class="perm-check" aria-hidden="true">✓</span>
+                </button>
+                <button type="button" class="perm-option" data-perm="turbo" role="radio" aria-checked="false">
+                  <span class="perm-icon" aria-hidden="true">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                  </span>
+                  <span class="perm-body">
+                    <span class="perm-title">Turbo <span class="perm-pill">From settings</span></span>
+                    <span class="perm-desc">Run all commands without confirmation prompts. Kill switch stays active.</span>
+                  </span>
+                  <span class="perm-check" aria-hidden="true">✓</span>
+                </button>
+              </div>
+
+              <div class="setting-section-title">Onboarding &amp; Version</div>
               <div class="setting-group">
                 <div class="setting-row">
                   <div class="setting-meta">
+                    <div class="setting-title">Welcome guide</div>
+                    <div class="setting-desc">Show the quick-start bar on the Command page again.</div>
+                  </div>
+                  <button id="showOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Show onboarding</button>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.1.0</div>
+                    <div id="updateStatusText" class="setting-desc">v1.2.1</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
@@ -488,6 +545,38 @@
               </div>
             </div>
 
+            <!-- Privacy & Rules -->
+            <div class="settings-pane" data-settings-pane="privacy">
+              <div class="settings-header">
+                <h2>Privacy &amp; Rules</h2>
+                <p>Hide sensitive windows from captures, add per-app notes, and define command aliases.</p>
+              </div>
+
+              <div class="setting-section-title">Excluded apps (masked from captures)</div>
+              <div class="setting-group setting-group-pad">
+                <label class="field-label">
+                  <span>One app name or window title substring per line</span>
+                  <textarea id="cfgExcludedApps" class="setting-textarea" rows="3" placeholder="1Password&#10;Bitwarden&#10;WhatsApp"></textarea>
+                </label>
+              </div>
+
+              <div class="setting-section-title">Per-app notes</div>
+              <div class="setting-group setting-group-pad">
+                <label class="field-label">
+                  <span>Format: <code>app: instruction</code> (one per line)</span>
+                  <textarea id="cfgAppNotes" class="setting-textarea" rows="3" placeholder="Outlook: Never send emails without asking me first"></textarea>
+                </label>
+              </div>
+
+              <div class="setting-section-title">Custom aliases</div>
+              <div class="setting-group setting-group-pad">
+                <label class="field-label">
+                  <span>Format: <code>phrase =&gt; command</code> (one per line)</span>
+                  <textarea id="cfgCustomAliases" class="setting-textarea" rows="3" placeholder="check mail =&gt; open Gmail&#10;music =&gt; open Spotify"></textarea>
+                </label>
+              </div>
+            </div>
+
             <!-- Shortcuts -->
             <div class="settings-pane" data-settings-pane="shortcuts">
               <div class="settings-header">
@@ -587,6 +676,20 @@
         </button>
       </div>
     </nav>
+
+    <!-- Bottom-right Update Toast Popup -->
+    <aside id="updateToast" class="update-toast hidden" role="status" aria-live="polite" aria-label="Update available">
+      <div class="update-toast-head">
+        <span class="update-toast-dot" aria-hidden="true"></span>
+        <strong id="updateToastTitle">Update available</strong>
+        <button id="updateToastClose" type="button" class="update-toast-close" aria-label="Dismiss update notification">×</button>
+      </div>
+      <p id="updateToastNotes" class="update-toast-notes">A new version of ZeroDrag is ready to install.</p>
+      <div class="update-toast-actions">
+        <button id="updateToastInstallBtn" type="button" class="btn btn-xs btn-primary">Update now</button>
+        <button id="updateToastChangelogBtn" type="button" class="btn btn-xs btn-ghost">Changelog</button>
+      </div>
+    </aside>
   </div>
 
   <script src="app.js"></script>

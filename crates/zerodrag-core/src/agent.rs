@@ -59,6 +59,7 @@ where
     pub consecutive_errors: usize,
     pub last_mutating_no_change: bool,
     pub done_rejected_once: bool,
+    pub excluded_rects: Vec<[i32; 4]>,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -120,6 +121,11 @@ where
         lower.contains("cancel") || lower.contains("abort") || lower.contains("kill")
     }
 
+    pub fn set_excluded_rects(&mut self, rects: Vec<[i32; 4]>) {
+        self.excluded_rects = rects;
+        self.screen.set_password_rects(self.excluded_rects.clone());
+    }
+
     fn push_feedback(&mut self, msg: impl Into<String>) {
         self.feedback.push(msg.into());
         if self.feedback.len() > 3 {
@@ -154,6 +160,13 @@ where
             let (fresh_res, windows_res) =
                 tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
             let fresh = fresh_res.unwrap_or_default();
+            let mut pw_rects: Vec<[i32; 4]> = fresh
+                .iter()
+                .filter(|el| el.is_password)
+                .map(|el| el.bounds)
+                .collect();
+            pw_rects.extend_from_slice(&self.excluded_rects);
+            self.screen.set_password_rects(pw_rects);
             self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
             (fresh, windows_res.unwrap_or_default())
         } else if !self.cached_elements.is_empty() {
@@ -355,7 +368,11 @@ where
             self.repeat_streak = 0;
         }
 
-        let decision = self.gate.evaluate(self.mode, &cmd);
+        let decision = self.gate.evaluate_with_permission(
+            self.mode,
+            crate::safety::active_permission_mode(),
+            &cmd,
+        );
 
         let _ = self
             .events
@@ -573,6 +590,7 @@ mod tests {
             consecutive_errors: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            excluded_rects: Vec::new(),
         };
 
         let cont = agent.run_step("test").await.unwrap();
@@ -674,6 +692,7 @@ mod tests {
             consecutive_errors: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            excluded_rects: Vec::new(),
         };
 
         assert!(agent.run_step("save file").await.unwrap());
@@ -744,6 +763,7 @@ mod tests {
             consecutive_errors: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            excluded_rects: Vec::new(),
         };
 
         assert!(agent.run_step("oscillate").await.unwrap());
@@ -819,6 +839,7 @@ mod tests {
             consecutive_errors: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            excluded_rects: Vec::new(),
         };
 
         assert!(agent.run_step("click target").await.unwrap());
@@ -885,6 +906,7 @@ mod tests {
             consecutive_errors: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            excluded_rects: Vec::new(),
         };
 
         assert!(agent.run_step("scroll down").await.unwrap());
@@ -931,6 +953,7 @@ mod tests {
             consecutive_errors: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            excluded_rects: Vec::new(),
         };
 
         assert!(agent.run_step("click button").await.unwrap());
@@ -1021,6 +1044,7 @@ mod tests {
             consecutive_errors: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            excluded_rects: Vec::new(),
         };
 
         assert!(agent.run_step("submit form").await.unwrap());

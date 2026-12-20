@@ -119,7 +119,10 @@
     document.querySelectorAll(".dock-item").forEach((d) => {
       d.classList.toggle("active", d.dataset.page === page);
     });
-    if (page === "windows") refreshWindows();
+    if (page === "windows") {
+      refreshWindows();
+      refreshRoutines();
+    }
     if (page === "command") refreshUia();
     if (page === "settings") loadUserConfig();
   }
@@ -249,6 +252,50 @@
       });
     } catch (e) {
       appendLog("error", `Window list error: ${e}`);
+    }
+  }
+
+  async function refreshRoutines() {
+    const container = document.getElementById("routineList");
+    if (!container || !invoke) return;
+    try {
+      const routines = await invoke("list_routines");
+      container.innerHTML = routines && routines.length
+        ? routines.map((r, i) => `
+          <div class="win-item">
+            <div>
+              <strong>${escHtml(r.request || r.target || `Routine #${i + 1}`)}</strong>
+              <div class="mono-muted">${escHtml(r.target || "")} · ${(r.steps || []).length} steps</div>
+            </div>
+            <div class="row-actions">
+              <button class="btn btn-xs btn-primary run-routine-btn" data-index="${i}">Run</button>
+              <button class="btn btn-xs btn-ghost del-routine-btn" data-index="${i}">Delete</button>
+            </div>
+          </div>`).join("")
+        : `<div class="empty-state">No saved routines yet.</div>`;
+      container.querySelectorAll(".run-routine-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await invoke("run_routine", { index: Number(btn.dataset.index) });
+            appendLog("info", `Queued routine #${Number(btn.dataset.index) + 1}`);
+            switchPage("command");
+          } catch (e) {
+            appendLog("error", `Routine run failed: ${e}`);
+          }
+        });
+      });
+      container.querySelectorAll(".del-routine-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            await invoke("delete_routine", { index: Number(btn.dataset.index) });
+            refreshRoutines();
+          } catch (e) {
+            appendLog("error", `Routine delete failed: ${e}`);
+          }
+        });
+      });
+    } catch (e) {
+      appendLog("error", `Routines load error: ${e}`);
     }
   }
 
@@ -387,7 +434,10 @@
       btn.addEventListener("click", async () => {
         state.mode = btn.dataset.mode;
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-        if (invoke) await invoke("set_mode", { mode: state.mode });
+        if (invoke) {
+          try { await invoke("set_mode", { mode: state.mode }); }
+          catch (e) { appendLog("error", `Mode change failed: ${e}`); }
+        }
       });
     });
 
@@ -404,9 +454,13 @@
       const next = !state.voiceEnabled;
       syncVoiceButton(next);
       if (invoke) {
-        await invoke("toggle_voice", { enabled: next });
-        if (!next) {
-          await invoke("abort_agent");
+        try {
+          await invoke("toggle_voice", { enabled: next });
+          if (!next) await invoke("abort_agent");
+        } catch (e) {
+          appendLog("error", `Voice toggle failed: ${e}`);
+          syncVoiceButton(!next);
+          return;
         }
       }
       document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
@@ -451,13 +505,20 @@
       if (show) refreshUia();
     });
     document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
+    document.getElementById("refreshRoutinesBtn")?.addEventListener("click", refreshRoutines);
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       document.getElementById("approvalCard").classList.add("hidden");
-      if (invoke) await invoke("approve_pending_action");
+      if (invoke) {
+        try { await invoke("approve_pending_action"); }
+        catch (e) { appendLog("error", `Approve failed: ${e}`); }
+      }
     });
     document.getElementById("rejectActionBtn").addEventListener("click", async () => {
       document.getElementById("approvalCard").classList.add("hidden");
-      if (invoke) await invoke("reject_pending_action");
+      if (invoke) {
+        try { await invoke("reject_pending_action"); }
+        catch (e) { appendLog("error", `Reject failed: ${e}`); }
+      }
     });
 
     // Logs filters
@@ -572,11 +633,58 @@
       if (e.key === "Escape") closeBrandMenu();
     });
 
-    // GitHub Releases update checker
+    // GitHub Releases update checker + bottom-right update toast
     let latestReleaseUrl = "";
+    let dismissedUpdateTag = "";
     const updateStatusText = document.getElementById("updateStatusText");
     const checkUpdateBtn = document.getElementById("checkUpdateBtn");
     const openUpdateBtn = document.getElementById("openUpdateBtn");
+    const updateToast = document.getElementById("updateToast");
+    const updateToastTitle = document.getElementById("updateToastTitle");
+    const updateToastNotes = document.getElementById("updateToastNotes");
+    const updateToastClose = document.getElementById("updateToastClose");
+    const updateToastInstallBtn = document.getElementById("updateToastInstallBtn");
+    const updateToastChangelogBtn = document.getElementById("updateToastChangelogBtn");
+
+    function formatShortNotes(raw) {
+      const cleaned = String(raw || "")
+        .replace(/[#*`]/g, "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(" · ");
+      if (!cleaned) return "A new version of ZeroDrag is ready to install.";
+      return cleaned.length > 150 ? `${cleaned.slice(0, 147)}...` : cleaned;
+    }
+
+    async function performUpdateInstall() {
+      if (!invoke) return;
+      if (openUpdateBtn) openUpdateBtn.disabled = true;
+      if (updateToastInstallBtn) updateToastInstallBtn.disabled = true;
+      if (updateStatusText) updateStatusText.textContent = "Downloading & verifying SHA-256...";
+      if (updateToastNotes) updateToastNotes.textContent = "Downloading & verifying SHA-256...";
+      try {
+        const msg = await invoke("install_update");
+        if (updateStatusText) updateStatusText.textContent = msg;
+        if (updateToastTitle) updateToastTitle.textContent = "Update ready";
+        if (updateToastNotes) updateToastNotes.textContent = msg;
+        appendLog("info", msg);
+        openUpdateBtn?.classList.add("hidden");
+        updateToastInstallBtn?.classList.add("hidden");
+        updateToast?.classList.remove("hidden");
+      } catch (e) {
+        if (updateStatusText) updateStatusText.textContent = "Auto-update failed — opening release page";
+        if (updateToastNotes) updateToastNotes.textContent = "Auto-update failed — opening release page.";
+        appendLog("error", `Auto-update failed: ${e}`);
+        if (latestReleaseUrl) {
+          try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
+        }
+      } finally {
+        if (openUpdateBtn) openUpdateBtn.disabled = false;
+        if (updateToastInstallBtn) updateToastInstallBtn.disabled = false;
+      }
+    }
 
     async function runUpdateCheck(manual = false) {
       if (!invoke || !updateStatusText) return;
@@ -593,6 +701,12 @@
         }
         if (res.update_available) {
           appendLog("info", `ZeroDrag update available: ${res.latest_version}`);
+          if (res.latest_version !== dismissedUpdateTag || manual) {
+            if (updateToastTitle) updateToastTitle.textContent = `Update available · ${res.latest_version}`;
+            if (updateToastNotes) updateToastNotes.textContent = formatShortNotes(res.release_notes);
+            updateToastInstallBtn?.classList.remove("hidden");
+            updateToast?.classList.remove("hidden");
+          }
         }
       } catch (e) {
         if (manual) updateStatusText.textContent = `Check failed`;
@@ -600,24 +714,16 @@
     }
 
     checkUpdateBtn?.addEventListener("click", () => runUpdateCheck(true));
-    openUpdateBtn?.addEventListener("click", async () => {
-      if (!invoke) return;
-      openUpdateBtn.disabled = true;
-      updateStatusText.textContent = "Downloading & verifying SHA-256...";
-      try {
-        const msg = await invoke("install_update");
-        updateStatusText.textContent = msg;
-        appendLog("info", msg);
-        openUpdateBtn.classList.add("hidden");
-      } catch (e) {
-        updateStatusText.textContent = `Auto-update failed — opening release page`;
-        appendLog("error", `Auto-update failed: ${e}`);
-        if (latestReleaseUrl) {
-          try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
-        }
-      } finally {
-        openUpdateBtn.disabled = false;
-      }
+    openUpdateBtn?.addEventListener("click", performUpdateInstall);
+    updateToastInstallBtn?.addEventListener("click", performUpdateInstall);
+    updateToastClose?.addEventListener("click", () => {
+      const m = (updateToastTitle?.textContent || "").match(/v[\d.]+/);
+      if (m) dismissedUpdateTag = m[0];
+      updateToast?.classList.add("hidden");
+    });
+    updateToastChangelogBtn?.addEventListener("click", async () => {
+      if (!invoke || !latestReleaseUrl) return;
+      try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
     });
 
     // Dedicated Settings page with sidebar tabs + auto-save (preserves all unexposed UserConfig fields)
@@ -632,7 +738,54 @@
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
     const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
+    const cfgExcludedApps = document.getElementById("cfgExcludedApps");
+    const cfgAppNotes = document.getElementById("cfgAppNotes");
+    const cfgCustomAliases = document.getElementById("cfgCustomAliases");
     let loadedUserConfig = null;
+    let currentPermissionMode = "auto";
+
+    function syncPermissionButtons(mode) {
+      const valid = ["request_review", "auto", "turbo"].includes(mode) ? mode : "auto";
+      currentPermissionMode = valid;
+      document.querySelectorAll(".perm-option").forEach((btn) => {
+        const active = btn.dataset.perm === valid;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-checked", String(active));
+      });
+    }
+
+    function parseLineList(text) {
+      return String(text || "")
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
+
+    function parseKvLines(text, sep) {
+      const out = {};
+      for (const raw of parseLineList(text)) {
+        const idx = raw.indexOf(sep);
+        if (idx <= 0) continue;
+        const k = raw.slice(0, idx).trim();
+        const v = raw.slice(idx + sep.length).trim();
+        if (k && v) out[k] = v;
+      }
+      return out;
+    }
+
+    function formatKvLines(obj, sep) {
+      if (!obj || typeof obj !== "object") return "";
+      return Object.entries(obj)
+        .map(([k, v]) => `${k}${sep}${v}`)
+        .join("\n");
+    }
+
+    document.querySelectorAll(".perm-option").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncPermissionButtons(btn.dataset.perm);
+        saveUserConfigNow("Saved permissions");
+      });
+    });
 
     document.querySelectorAll(".settings-nav-item").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -670,6 +823,16 @@
         cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
+        syncPermissionButtons(loadedUserConfig.permission_mode || "auto");
+        if (cfgExcludedApps) {
+          cfgExcludedApps.value = (loadedUserConfig.excluded_apps || []).join("\n");
+        }
+        if (cfgAppNotes) {
+          cfgAppNotes.value = formatKvLines(loadedUserConfig.app_notes, ": ");
+        }
+        if (cfgCustomAliases) {
+          cfgCustomAliases.value = formatKvLines(loadedUserConfig.custom_aliases, " => ");
+        }
         setSettingsStatus("");
       } catch (err) {
         setSettingsStatus(`Error: ${err}`, "error");
@@ -693,6 +856,10 @@
         live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
+        permission_mode: currentPermissionMode,
+        excluded_apps: cfgExcludedApps ? parseLineList(cfgExcludedApps.value) : (base.excluded_apps || []),
+        app_notes: cfgAppNotes ? parseKvLines(cfgAppNotes.value, ":") : (base.app_notes || {}),
+        custom_aliases: cfgCustomAliases ? parseKvLines(cfgCustomAliases.value, "=>") : (base.custom_aliases || {}),
       };
       try {
         await invoke("save_user_config", { config: merged });
@@ -714,6 +881,9 @@
       cfgLiveModel,
       cfgVadRmsThreshold,
       cfgMaxAgentSteps,
+      cfgExcludedApps,
+      cfgAppNotes,
+      cfgCustomAliases,
     ].forEach((el) => {
       el?.addEventListener("change", () => saveUserConfigNow("Saved"));
     });
@@ -722,11 +892,26 @@
       saveUserConfigNow("Saved · restart for runtime");
     });
 
-    // Onboarding dismiss + Appearance customization (transparency, scale, accent)
+    // Onboarding dismiss, reopen, jump to Ctrl+3, and zero-key dry-run preview
     const onboardingCard = document.getElementById("onboardingCard");
     document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
       onboardingCard?.classList.add("hidden");
       localStorage.setItem("zd.onboarded", "1");
+    });
+    document.getElementById("onbApiKeyBtn")?.addEventListener("click", () => {
+      switchPage("byok");
+    });
+    document.getElementById("showOnboardingBtn")?.addEventListener("click", () => {
+      localStorage.removeItem("zd.onboarded");
+      onboardingCard?.classList.remove("hidden");
+      switchPage("command");
+    });
+    document.getElementById("tryDemoBtn")?.addEventListener("click", () => {
+      appendLog("info", "Dry-run preview (no API key needed): \"open Calculator\"");
+      appendLog("action", "Preview: launch \"calc.exe\" (local fast path · 0 API calls · mouse untouched)");
+      appendLog("info", "Done: Ready to add your API key in Ctrl+3 or run a local quick chip.");
+      const status = document.getElementById("statusText");
+      if (status) status.textContent = "Preview complete";
     });
 
     const cfgOpacity = document.getElementById("cfgOpacity");
@@ -759,20 +944,26 @@
 
     // Tauri backend bootstrap & event stream
     if (invoke) {
-      const boot = await invoke("get_bootstrap_state");
-      state.mode = boot.mode;
-      syncVoiceButton(boot.voice_enabled);
-      state.activeProvider = boot.active_provider;
-      state.activeModel = boot.active_model;
-      state.providers = boot.providers || [];
-      document.getElementById("diskLogPath").textContent = boot.log_path;
-      document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
-      selectProviderCard(boot.active_provider);
-      loadUserConfig();
-      refreshUia();
-      runUpdateCheck(false);
-      setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
+      try {
+        const boot = await invoke("get_bootstrap_state");
+        state.mode = boot.mode;
+        syncVoiceButton(boot.voice_enabled);
+        state.activeProvider = boot.active_provider;
+        state.activeModel = boot.active_model;
+        state.providers = boot.providers || [];
+        document.getElementById("diskLogPath").textContent = boot.log_path;
+        document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
+        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
+        selectProviderCard(boot.active_provider);
+        loadUserConfig();
+        refreshUia();
+        runUpdateCheck(false);
+        setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
+      } catch (e) {
+        syncVoiceButton(false);
+        document.getElementById("statusText").textContent = "Backend error";
+        appendLog("error", `Bootstrap failed: ${e}`);
+      }
     }
 
     if (listen) {
@@ -784,6 +975,9 @@
         if (!p) return;
         if (p.kind === "status") {
           document.getElementById("statusText").textContent = p.message;
+          if (p.message === "Approved action." || p.message === "Action cancelled.") {
+            document.getElementById("approvalCard").classList.add("hidden");
+          }
           appendLog("info", p.message);
         } else if (p.kind === "executed") {
           appendLog("action", `Executed: ${p.line}`);

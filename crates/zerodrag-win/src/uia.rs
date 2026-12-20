@@ -25,6 +25,10 @@ pub fn sanitize_ui_elements(elements: Vec<UiElement>) -> Vec<UiElement> {
 
 enum UiaCommand {
     SnapshotForeground(oneshot::Sender<Result<Vec<UiElement>, String>>),
+    FindElementBounds {
+        name: String,
+        reply: oneshot::Sender<Result<Option<[i32; 4]>, String>>,
+    },
 }
 
 /// Windows UI Automation provider backed by a dedicated STA (`COINIT_APARTMENTTHREADED`)
@@ -51,6 +55,12 @@ impl WinUiaProvider {
                     while let Ok(cmd) = rx.recv() {
                         match cmd {
                             UiaCommand::SnapshotForeground(reply) => {
+                                let _ =
+                                    reply
+                                        .send(Err("UI Automation is only supported on Windows"
+                                            .to_string()));
+                            }
+                            UiaCommand::FindElementBounds { reply, .. } => {
                                 let _ =
                                     reply
                                         .send(Err("UI Automation is only supported on Windows"
@@ -92,13 +102,22 @@ impl UiaProvider for WinUiaProvider {
     async fn verify_element_bounds(
         &self,
         name: &str,
-        control_type: &str,
+        _control_type: &str,
     ) -> Result<Option<[i32; 4]>, String> {
-        let elements = self.snapshot_foreground().await?;
-        Ok(elements
-            .into_iter()
-            .find(|e| e.name == name && e.control_type == control_type)
-            .map(|e| e.bounds))
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed == "[REDACTED]" {
+            return Ok(None);
+        }
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(UiaCommand::FindElementBounds {
+                name: trimmed.to_string(),
+                reply: reply_tx,
+            })
+            .map_err(|_| "UIA STA thread is no longer running".to_string())?;
+        reply_rx
+            .await
+            .map_err(|_| "UIA STA thread dropped bounds response".to_string())?
     }
 }
 
@@ -475,10 +494,52 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
                     let res = capture_foreground_tree(&automation, &cache_req);
                     let _ = reply.send(res);
                 }
+                UiaCommand::FindElementBounds { name, reply } => {
+                    let res = find_foreground_element_bounds(&automation, &name);
+                    let _ = reply.send(res);
+                }
             }
         }
 
         CoUninitialize();
+    }
+}
+
+#[cfg(windows)]
+fn find_foreground_element_bounds(
+    automation: &windows::Win32::UI::Accessibility::IUIAutomation,
+    name: &str,
+) -> Result<Option<[i32; 4]>, String> {
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{TreeScope_Subtree, UIA_NamePropertyId};
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return Ok(None);
+        }
+        let root = match automation.ElementFromHandle(hwnd) {
+            Ok(r) => r,
+            Err(_) => return Ok(None),
+        };
+        let cond = automation
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))
+            .map_err(|e| format!("CreatePropertyCondition failed: {e}"))?;
+        let found = match root.FindFirst(TreeScope_Subtree, &cond) {
+            Ok(el) => el,
+            Err(_) => return Ok(None),
+        };
+        let rect = match found.CurrentBoundingRectangle() {
+            Ok(r) => r,
+            Err(_) => return Ok(None),
+        };
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w <= 0 || h <= 0 {
+            return Ok(None);
+        }
+        Ok(Some([rect.left, rect.top, w, h]))
     }
 }
 

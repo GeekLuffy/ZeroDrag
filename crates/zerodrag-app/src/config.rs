@@ -21,6 +21,8 @@ pub struct UserConfig {
     pub show_cursor_movement: bool,
     pub background_mode: bool,
     pub private_capture: bool,
+    pub permission_mode: zerodrag_core::PermissionMode,
+    pub excluded_apps: Vec<String>,
 }
 
 impl Default for UserConfig {
@@ -40,6 +42,8 @@ impl Default for UserConfig {
             show_cursor_movement: true,
             background_mode: false,
             private_capture: false,
+            permission_mode: zerodrag_core::PermissionMode::Auto,
+            excluded_apps: Vec::new(),
         }
     }
 }
@@ -79,6 +83,67 @@ pub fn default_config_path() -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(appdata).join("ZeroDrag").join("config.json"))
+}
+
+/// Returns `%APPDATA%\ZeroDrag\routines.json` when `APPDATA` is set and non-empty.
+pub fn default_routines_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    if appdata.is_empty() {
+        return None;
+    }
+    Some(
+        PathBuf::from(appdata)
+            .join("ZeroDrag")
+            .join("routines.json"),
+    )
+}
+
+pub fn load_routines_from(path: &Path) -> Vec<zerodrag_core::Routine> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_routines_to(path: &Path, routines: &[zerodrag_core::Routine]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create routines directory: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(routines)
+        .map_err(|e| format!("failed to serialize routines: {e}"))?;
+    std::fs::write(path, json).map_err(|e| format!("failed to write routines file: {e}"))
+}
+
+pub fn load_routines() -> Vec<zerodrag_core::Routine> {
+    match default_routines_path() {
+        Some(path) => load_routines_from(&path),
+        None => Vec::new(),
+    }
+}
+
+#[allow(dead_code)]
+pub fn save_routine(routine: zerodrag_core::Routine) -> Result<(), String> {
+    let Some(path) = default_routines_path() else {
+        return Err("APPDATA unavailable".to_string());
+    };
+    let mut routines = load_routines_from(&path);
+    routines.retain(|r| !(r.request == routine.request && r.target == routine.target));
+    routines.insert(0, routine);
+    routines.truncate(50);
+    save_routines_to(&path, &routines)
+}
+
+pub fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
+    let Some(path) = default_routines_path() else {
+        return Err("APPDATA unavailable".to_string());
+    };
+    let mut routines = load_routines_from(&path);
+    if index < routines.len() {
+        routines.remove(index);
+        save_routines_to(&path, &routines)?;
+    }
+    Ok(routines)
 }
 
 /// Loads `UserConfig` from `path`, falling back cleanly to `UserConfig::default()`
@@ -255,6 +320,8 @@ mod tests {
             show_cursor_movement: false,
             background_mode: true,
             private_capture: true,
+            permission_mode: zerodrag_core::PermissionMode::Turbo,
+            excluded_apps: vec!["1Password".to_string()],
         };
         cfg.custom_aliases
             .insert("notes".to_string(), "open notepad".to_string());
@@ -264,6 +331,25 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn save_and_load_routines_round_trips() {
+        let path = unique_temp_path("routines_round_trip");
+        let r = zerodrag_core::Routine {
+            request: "play lofi".into(),
+            target: "Spotify".into(),
+            steps: vec![zerodrag_core::RoutineStep {
+                action: zerodrag_core::RoutineAction::Click,
+                control_type: "Button".into(),
+                name: "Play".into(),
+                word_index: None,
+            }],
+        };
+        save_routines_to(&path, std::slice::from_ref(&r)).expect("save routines");
+        let loaded = load_routines_from(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded, vec![r]);
     }
 
     #[test]

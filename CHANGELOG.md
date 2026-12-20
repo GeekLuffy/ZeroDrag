@@ -2,6 +2,30 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.2.1] - 2026-12-20
+
+### Added
+- **Local Permissions Selector (`Request Review | Auto | Turbo`)**: Added atomic `PermissionMode` policy in `SafetyGate` and a radio selector in Settings → General (`Guide` always blocks, `Dry-Run` always previews/confirms, `Turbo` bypasses confirmations while keeping kill switch, privacy masking, user takeover, and loop guards active).
+- **Inline Dynamic Island Approvals**: Added **Allow / Deny** pill buttons to the always-on-top Dynamic Island (`420px` wide) with a 500 ms accidental-click settle guard on **Allow**, hover tooltip with risk tier and reason, and two-way sync with the main window approval card.
+- **Bottom-Right Update Toast & Changelog**: Added a floating `#updateToast` popup above the dock displaying GitHub release notes, **Update now** (SHA-256 verified in-place install), **Changelog** link, per-tag dismiss, and post-update restart notice.
+- **Wave 1 Quick Wins**: Wired `routines.json` persistence with `list_routines` / `delete_routine` / `run_routine` and a Saved Routines list (`Ctrl+4`); added native Core Audio `IAudioEndpointVolume` volume control and direct STA `FindFirst` UIA bounds lookup; added hot-reload settings per goal; added streaming in-process `sha2` updater (removing PowerShell `Get-FileHash`); added `--doctor` readiness CLI (`readiness.json`); added zero-key onboarding preview (`See it work first`, clickable `Ctrl+3`, reopenable in Settings); and added a **Privacy & Rules** settings tab (`excluded_apps`, `app_notes`, `custom_aliases`).
+
+### Fixes
+- **Accurate Abort Attribution & Esc Repeat Guard**: Added `AbortReason` (`DoubleEsc | StopRequested | BargeIn`) so UI Stop, tray Stop, and voice barge-in no longer falsely log `"double-Esc kill switch"`, and ignored Windows `Esc` key auto-repeat until `WM_KEYUP` / `WM_SYSKEYUP`.
+- **Approval Bounds Center Math**: Fixed `approve_pending_action` to compute `[left, top, right, bottom]` midpoint instead of `left + right / 2`, preventing off-target clicks when approving `#ID` actions.
+- **Excluded-App & Password Redaction Merging**: Updated `AgentLoop::set_excluded_rects` unconditionally every step and merged `pw_rects + excluded_rects` so closing an excluded app clears stale masks and password rects are never overwritten.
+- **Expanded Shell Risk Tiers**: Classified `pwsh`, `wt` / `wt.exe`, `wscript`, `cscript`, and `mshta` as `Tier3Critical` in `LaunchApp`.
+- **Core Bug Fixes**: Added Anthropic vision support (`complete_with_image`) with `PLANNER_TIMEOUT`, fixed `Background` mode `effective_mode` routing, synced `abort_flag` before each step, added UI IPC `try/catch` and `aria-label` / `aria-live` accessibility, and defaulted `ui/island.html` to `"Paused"`.
+
+## [1.2.0] - 2026-12-19
+
+### Added
+- **Audio & Voice Hardening**: Fixed 20 ms `FrameSlicer`, raised `AutoGain` floor (`0.002 -> 0.004`), steady-noise escape with silence-dip reset, 300 ms `BargeIn` pre-roll buffer, asymmetric `EarlyPauseDetector` (`250 ms` quiet pause, frozen post-speech noise floor EMA), transcript-gated `BargeIn`, `550 ms` hands-free endpointing, `-55 dBFS` silence trimming, and removed the blind `pcm_rx` buffer drain.
+- **STT & Live WS Reliability**: `NO_SPEECH` sentinel, non-speech tag stripping, 2-word filler filtering, proper-name spelling guidance, `inputTranscription.finished` defaulting to `false`, `thought: true` filtering in Live `modelTurn`, malformed `toolCall` guards, SSE trailing-line error forwarding, and WS close-code logging.
+- **Agent Loop Verification & Fast-Paths**: Frame-hash change tracking (`last_frame_hash`), cross-turn `<feedback>`, recoverable error retries, frame-gated repeat detection, one-shot `done` sanity guard, exact `@cx,cy` UIA click centers, Gmail sender/org search deep-link, idempotent `MediaAction::Stop` (`VK_MEDIA_STOP`), bare-domain URL allowlist + numeric `localhost:<port>` validation, `validate_open_url()`, deictic-only `[Previous action]` gating with 15 s TTL, secret-free routine replay (`routines.rs`), per-app notes, and local follow-up commands.
+- **Privacy, Controls & Auto-Update**: Private Capture foreground-window masking, Background mode click routing via `PostMessageW`, visible smooth cursor glide (`18x12 ms`, live config reload), volume/media keys, `ms-settings:` allowlist, and SHA-256 verified in-place self-updates with atomic rollback.
+- **Desktop UI Redesign**: Simplified titlebar (`Guide | Dry-Run | Drive`), prominent Command Control Bar (`Start` voice button + `Stop Task`), dismissible 3-step onboarding strip, hover tooltips, Surface Transparency slider (`70%-100%`), UI Scale (`90%`/`100%`/`110%`), 5 Accent Color swatches, polished single-source Light theme, refined Compact HUD alignment, log `Copy` button, and updated model presets.
+
 ## [1.1.0] - 2026-12-19
 
 ### Added

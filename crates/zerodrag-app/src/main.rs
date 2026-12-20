@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod doctor;
 mod live;
 mod mcp;
 mod planner;
@@ -37,6 +38,7 @@ enum RunMode {
     Gui,
     HeadlessDemo { goal: String },
     Mcp,
+    Doctor,
 }
 
 fn parse_args<I>(args: I) -> RunMode
@@ -47,6 +49,9 @@ where
     while let Some(arg) = iter.next() {
         if arg == "--mcp" {
             return RunMode::Mcp;
+        }
+        if arg == "--doctor" {
+            return RunMode::Doctor;
         }
         if arg == "--headless-demo" {
             let goal = iter
@@ -227,7 +232,35 @@ fn get_user_config() -> crate::config::UserConfig {
 #[tauri::command]
 fn save_user_config(config: crate::config::UserConfig) -> Result<(), String> {
     crate::config::set_auto_startup(config.auto_startup)?;
+    zerodrag_core::set_active_permission_mode(config.permission_mode);
     crate::config::save_user_config(&config)
+}
+
+#[tauri::command]
+fn list_routines() -> Vec<zerodrag_core::Routine> {
+    crate::config::load_routines()
+}
+
+#[tauri::command]
+fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
+    crate::config::delete_routine(index)
+}
+
+#[tauri::command]
+fn run_routine(index: usize, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let routines = crate::config::load_routines();
+    let routine = routines
+        .get(index)
+        .ok_or_else(|| format!("routine #{index} not found"))?;
+    let mode = state
+        .active_mode
+        .lock()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "Guide".to_string());
+    state
+        .goal_tx
+        .send((routine.request.clone(), mode))
+        .map_err(|e| format!("failed to queue routine: {e}"))
 }
 
 #[tauri::command]
@@ -238,13 +271,27 @@ fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), 
 
 #[tauri::command]
 fn abort_agent(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    state.safety_state.aborted.store(true, Ordering::SeqCst);
+    state
+        .safety_state
+        .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
     state.safety_state.set_driving(false);
     Ok(())
 }
 
+fn element_center(id: usize, bounds: [i32; 4]) -> Result<(i32, i32), String> {
+    let width = bounds[2] - bounds[0];
+    let height = bounds[3] - bounds[1];
+    if width <= 0 || height <= 0 {
+        return Err(format!("element #{id} has zero-area bounds {bounds:?}"));
+    }
+    Ok((bounds[0] + width / 2, bounds[1] + height / 2))
+}
+
 #[tauri::command]
-async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn approve_pending_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     let line = state
         .pending_action
         .lock()
@@ -253,16 +300,73 @@ async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(),
     let Some(line) = line else {
         return Ok(());
     };
+    let _ = app.emit(
+        "zerodrag://event",
+        &UiEvent::Status {
+            message: "Approved action.".to_string(),
+        },
+    );
     let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
-    let injector = WinInputInjector::new(Arc::clone(&state.safety_state));
-    injector.execute(&cmd).await
+    let user_cfg = config::load_user_config();
+    let mode = state
+        .active_mode
+        .lock()
+        .map(|g| runtime::parse_agent_mode(&g))
+        .unwrap_or(zerodrag_core::AgentMode::Drive);
+    let background = mode == zerodrag_core::AgentMode::Background
+        || (mode == zerodrag_core::AgentMode::Drive && user_cfg.background_mode);
+    let injector = WinInputInjector::new(Arc::clone(&state.safety_state))
+        .with_smooth_cursor(user_cfg.show_cursor_movement)
+        .with_background_mode(background);
+
+    match cmd {
+        zerodrag_core::ActionCommand::ClickElement { id } => {
+            let uia = zerodrag_win::uia::WinUiaProvider::new()
+                .map_err(|e| format!("UIA init failed: {e}"))?;
+            let elements = uia.snapshot_foreground().await?;
+            let el = id
+                .checked_sub(1)
+                .and_then(|idx| elements.get(idx))
+                .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
+            let (cx, cy) = element_center(id, el.bounds)?;
+            injector
+                .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
+                .await
+        }
+        zerodrag_core::ActionCommand::TypeElement { id, text } => {
+            let uia = zerodrag_win::uia::WinUiaProvider::new()
+                .map_err(|e| format!("UIA init failed: {e}"))?;
+            let elements = uia.snapshot_foreground().await?;
+            let el = id
+                .checked_sub(1)
+                .and_then(|idx| elements.get(idx))
+                .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
+            let (cx, cy) = element_center(id, el.bounds)?;
+            injector
+                .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
+                .await?;
+            injector
+                .execute(&zerodrag_core::ActionCommand::Type { text })
+                .await
+        }
+        other => injector.execute(&other).await,
+    }
 }
 
 #[tauri::command]
-fn reject_pending_action(state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn reject_pending_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     if let Ok(mut guard) = state.pending_action.lock() {
         *guard = None;
     }
+    let _ = app.emit(
+        "zerodrag://event",
+        &UiEvent::Status {
+            message: "Action cancelled.".to_string(),
+        },
+    );
     Ok(())
 }
 
@@ -422,7 +526,19 @@ fn main() {
     match parse_args(std::env::args()) {
         RunMode::HeadlessDemo { goal } => run_headless_demo(goal),
         RunMode::Mcp => run_mcp(),
+        RunMode::Doctor => run_doctor_cli(),
         RunMode::Gui => run_gui(),
+    }
+}
+
+fn run_doctor_cli() {
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("Failed to initialize Tokio runtime");
+        return;
+    };
+    let report = rt.block_on(doctor::run_doctor());
+    if let Ok(json) = serde_json::to_string_pretty(&report) {
+        println!("{json}");
     }
 }
 
@@ -529,6 +645,9 @@ fn run_gui() {
             get_bootstrap_state,
             get_user_config,
             save_user_config,
+            list_routines,
+            delete_routine,
+            run_routine,
             submit_goal,
             set_mode,
             toggle_voice,
@@ -637,7 +756,8 @@ fn run_gui() {
                         let next = !tray_voice_enabled.load(Ordering::SeqCst);
                         tray_voice_enabled.store(next, Ordering::SeqCst);
                         if !next {
-                            tray_safety_state.aborted.store(true, Ordering::SeqCst);
+                            tray_safety_state
+                                .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
                             tray_safety_state.set_driving(false);
                         } else {
                             tray_safety_state.reset();

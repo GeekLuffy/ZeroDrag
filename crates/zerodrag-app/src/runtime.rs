@@ -373,6 +373,7 @@ pub fn build_live_agent(
         consecutive_errors: 0,
         last_mutating_no_change: false,
         done_rejected_once: false,
+        excluded_rects: Vec::new(),
     })
 }
 
@@ -389,6 +390,7 @@ pub fn spawn_runtime_workers(
     Option<WasapiCaptureHandle>,
 ) {
     let user_cfg = crate::config::load_user_config();
+    zerodrag_core::set_active_permission_mode(user_cfg.permission_mode);
     let audio_cfg = AudioConfig {
         vad_rms_threshold: user_cfg.vad_rms_threshold,
         endpoint_silence_ms: 550,
@@ -396,10 +398,6 @@ pub fn spawn_runtime_workers(
         ..AudioConfig::default()
     };
     let post_action_cooldown_ms = user_cfg.post_action_cooldown_ms;
-    let max_agent_steps = user_cfg.max_agent_steps;
-    let step_delay_ms = user_cfg.step_delay_ms;
-    let fast_path_enabled = user_cfg.fast_path_enabled;
-    let custom_aliases = user_cfg.custom_aliases;
     let live_voice_enabled = user_cfg.live_voice_enabled;
     let live_model = user_cfg.live_model;
 
@@ -466,7 +464,8 @@ pub fn spawn_runtime_workers(
                                 speech_buf.clear();
                                 ptt_buf.clear();
                                 if voice_safety.agent_driving.load(Ordering::SeqCst) {
-                                    voice_safety.aborted.store(true, Ordering::SeqCst);
+                                    voice_safety
+                                        .abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
                                 }
                                 let _ = voice_ui_tx.send(UiEvent::Status {
                                     message: "PTT: listening (release Right Ctrl)...".to_string(),
@@ -644,7 +643,8 @@ pub fn spawn_runtime_workers(
                             Ok(goal) => {
                                 if pending_barge_in {
                                     pending_barge_in = false;
-                                    voice_safety.aborted.store(true, Ordering::SeqCst);
+                                    voice_safety
+                                        .abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
                                     let _ = voice_ui_tx.send(UiEvent::Status {
                                         message: "Barge-in: interrupted current action."
                                             .to_string(),
@@ -674,7 +674,12 @@ pub fn spawn_runtime_workers(
                 let mut last_local_cmd: Option<(zerodrag_core::ActionCommand, std::time::Instant)> =
                     None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
-                    let resolved = resolve_custom_alias(&raw_goal, &custom_aliases);
+                    let live_cfg = crate::config::load_user_config();
+                    zerodrag_core::set_active_permission_mode(live_cfg.permission_mode);
+                    let fast_path_enabled = live_cfg.fast_path_enabled;
+                    let max_agent_steps = live_cfg.max_agent_steps;
+                    let step_delay_ms = live_cfg.step_delay_ms;
+                    let resolved = resolve_custom_alias(&raw_goal, &live_cfg.custom_aliases);
                     let (goal_slice, quit_after) = split_trailing_quit_self(&resolved);
                     if quit_after && goal_slice.is_empty() {
                         append_log("INFO", "Quit requested by user command");
@@ -707,21 +712,27 @@ pub fn spawn_runtime_workers(
                     };
 
                     if let Some(plan) = local_plan {
-                        let live_cfg = crate::config::load_user_config();
+                        let effective_mode = if mode == AgentMode::Drive && live_cfg.background_mode
+                        {
+                            AgentMode::Background
+                        } else {
+                            mode
+                        };
                         let injector = WinInputInjector::new(Arc::clone(&worker_safety))
-                            .with_smooth_cursor(live_cfg.show_cursor_movement);
+                            .with_smooth_cursor(live_cfg.show_cursor_movement)
+                            .with_background_mode(effective_mode == AgentMode::Background);
                         let gate = SafetyGate;
                         let (steps, done_summary) = plan.into_steps();
                         let total_steps = steps.len();
                         let mut completed = true;
                         let mut fallback_to_planner = false;
 
-                        worker_safety.set_driving(mode == AgentMode::Drive);
+                        worker_safety.set_driving(effective_mode == AgentMode::Drive);
 
                         for (idx, step) in steps.into_iter().enumerate() {
                             if worker_safety.is_aborted() {
                                 let _ = ui_tx.send(UiEvent::Aborted {
-                                    message: "Aborted by Esc×2 kill switch.".to_string(),
+                                    message: worker_safety.abort_message().to_string(),
                                 });
                                 completed = false;
                                 break;
@@ -738,7 +749,11 @@ pub fn spawn_runtime_workers(
                                 completed = false;
                                 break;
                             }
-                            match gate.evaluate(mode, &step.command) {
+                            match gate.evaluate_with_permission(
+                                effective_mode,
+                                live_cfg.permission_mode,
+                                &step.command,
+                            ) {
                                 SafetyDecision::Allow => {
                                     match injector.execute(&step.command).await {
                                         Ok(()) => {
@@ -754,7 +769,7 @@ pub fn spawn_runtime_workers(
                                                     std::time::Instant::now(),
                                                 ));
                                             }
-                                            if mode == AgentMode::Drive {
+                                            if effective_mode == AgentMode::Drive {
                                                 last_action_ms
                                                     .store(now_epoch_ms(), Ordering::SeqCst);
                                             }
@@ -841,13 +856,13 @@ pub fn spawn_runtime_workers(
 
                     let base_goal = enrich_goal_with_context(&goal, last_context.as_ref());
                     let planner_goal = {
-                        let cfg = crate::config::load_user_config();
                         let fg_title = zerodrag_win::uia::enumerate_visible_windows()
                             .into_iter()
                             .find(|w| w.is_foreground)
                             .map(|w| w.title)
                             .unwrap_or_default();
-                        match crate::config::format_app_note_context(&cfg.app_notes, &fg_title) {
+                        match crate::config::format_app_note_context(&live_cfg.app_notes, &fg_title)
+                        {
                             Some(note) => format!("{base_goal}\n\n{note}"),
                             None => base_goal,
                         }
@@ -872,15 +887,36 @@ pub fn spawn_runtime_workers(
                         }
                     };
 
-                    worker_safety.set_driving(mode == AgentMode::Drive);
+                    worker_safety.set_driving(agent.mode == AgentMode::Drive);
 
                     for _ in 0..max_agent_steps {
                         if worker_safety.is_aborted() {
+                            agent.abort_flag.store(true, Ordering::SeqCst);
                             let _ = ui_tx.send(UiEvent::Aborted {
-                                message: "Aborted by Esc×2 kill switch.".to_string(),
+                                message: worker_safety.abort_message().to_string(),
                             });
                             break;
                         }
+                        agent
+                            .abort_flag
+                            .store(worker_safety.is_aborted(), Ordering::SeqCst);
+                        let excl_rects: Vec<[i32; 4]> = if live_cfg.excluded_apps.is_empty() {
+                            Vec::new()
+                        } else {
+                            zerodrag_win::uia::enumerate_visible_windows()
+                                .into_iter()
+                                .filter(|w| {
+                                    let t = w.title.to_ascii_lowercase();
+                                    let p = w.process_name.to_ascii_lowercase();
+                                    live_cfg.excluded_apps.iter().any(|app| {
+                                        let k = app.trim().to_ascii_lowercase();
+                                        !k.is_empty() && (t.contains(&k) || p.contains(&k))
+                                    })
+                                })
+                                .map(|w| w.bounds)
+                                .collect()
+                        };
+                        agent.set_excluded_rects(excl_rects);
                         let step_res = agent.run_step(&planner_goal).await;
                         while let Ok(ev) = event_rx.try_recv() {
                             match ev {
@@ -908,7 +944,7 @@ pub fn spawn_runtime_workers(
                                         last_context =
                                             Some((line.clone(), std::time::Instant::now()));
                                     }
-                                    if mode == AgentMode::Drive {
+                                    if agent.mode == AgentMode::Drive {
                                         last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
                                     }
                                     append_log("EXEC", &line);

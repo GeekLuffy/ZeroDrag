@@ -1966,3 +1966,216 @@ body.hud-mode .brand-menu {
   background: rgba(255, 255, 255, 0.96);
   border-color: rgba(15, 23, 42, 0.14);
 }
+
+/* Onboarding clickable step & Local Permissions selector */
+.onb-step-btn {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+
+.onb-step-btn:hover {
+  color: var(--accent-primary);
+  text-decoration-color: var(--accent-primary);
+}
+
+.perm-group {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
+.perm-option {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 14px;
+  border: none;
+  border-bottom: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.perm-option:last-child {
+  border-bottom: none;
+}
+
+.perm-option:hover {
+  background: var(--bg-hover);
+}
+
+.perm-option.active {
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
+}
+
+.perm-icon {
+  margin-top: 2px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.perm-option.active .perm-icon {
+  color: var(--accent-primary);
+}
+
+.perm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.perm-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.perm-pill {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+}
+
+.perm-desc {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.perm-check {
+  color: var(--accent-primary);
+  font-weight: 700;
+  font-size: 13px;
+  opacity: 0;
+  margin-top: 2px;
+}
+
+.perm-option.active .perm-check {
+  opacity: 1;
+}
+
+.setting-group-pad {
+  padding: 12px 14px;
+}
+
+.setting-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 68px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.setting-textarea:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.routine-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Bottom-right Update Toast Popup */
+.update-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 72px;
+  z-index: 90;
+  width: 288px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-os);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-toast-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.update-toast-head strong {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.update-toast-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8fd3bf;
+  box-shadow: 0 0 0 3px rgba(143, 211, 191, 0.22);
+  flex-shrink: 0;
+}
+
+.update-toast-close {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.update-toast-close:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.update-toast-notes {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.update-toast-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}

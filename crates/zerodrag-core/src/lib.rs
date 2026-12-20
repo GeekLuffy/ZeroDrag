@@ -10,7 +10,10 @@ pub use agent::{AgentEvent, AgentLoop, PlannerBackend};
 pub use dsl::{ActionCommand, DslError, MediaAction, SnapDirection, parse_action_line};
 pub use fast_path::{FastPathPlan, FastPathStep, format_action_command, try_resolve_local};
 pub use routines::{MAX_ROUTINE_STEPS, Routine, RoutineAction, RoutineRecorder, RoutineStep};
-pub use safety::{RiskTier, SafetyDecision, SafetyGate};
+pub use safety::{
+    PermissionMode, RiskTier, SafetyDecision, SafetyGate, active_permission_mode,
+    set_active_permission_mode,
+};
 pub use traits::{CapturedFrame, InputInjector, ScreenSource, UiElement, UiaProvider, WindowInfo};
 
 /// Operating mode of the ZeroDrag agent.

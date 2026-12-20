@@ -1,5 +1,37 @@
 use crate::{AgentMode, dsl::ActionCommand};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+static ACTIVE_PERMISSION_MODE: AtomicU8 = AtomicU8::new(1); // Auto
+
+pub fn set_active_permission_mode(mode: PermissionMode) {
+    let v = match mode {
+        PermissionMode::RequestReview => 0,
+        PermissionMode::Auto => 1,
+        PermissionMode::Turbo => 2,
+    };
+    ACTIVE_PERMISSION_MODE.store(v, Ordering::SeqCst);
+}
+
+pub fn active_permission_mode() -> PermissionMode {
+    match ACTIVE_PERMISSION_MODE.load(Ordering::SeqCst) {
+        0 => PermissionMode::RequestReview,
+        2 => PermissionMode::Turbo,
+        _ => PermissionMode::Auto,
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    /// Ask before sensitive (Tier 2/3) operations.
+    RequestReview,
+    /// Allow standard actions automatically; ask on critical (Tier 3) operations.
+    #[default]
+    Auto,
+    /// Run all commands without confirmation prompts (kill switch & password redaction remain active).
+    Turbo,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RiskTier {
@@ -26,6 +58,15 @@ pub struct SafetyGate;
 
 impl SafetyGate {
     pub fn evaluate(&self, mode: AgentMode, cmd: &ActionCommand) -> SafetyDecision {
+        self.evaluate_with_permission(mode, PermissionMode::RequestReview, cmd)
+    }
+
+    pub fn evaluate_with_permission(
+        &self,
+        mode: AgentMode,
+        permission: PermissionMode,
+        cmd: &ActionCommand,
+    ) -> SafetyDecision {
         if matches!(
             cmd,
             ActionCommand::AskUser { .. } | ActionCommand::Done { .. } | ActionCommand::Wait { .. }
@@ -48,11 +89,18 @@ impl SafetyGate {
             };
         }
 
-        match tier {
-            RiskTier::Tier0ReadOnly | RiskTier::Tier1Low => SafetyDecision::Allow,
-            RiskTier::Tier2High | RiskTier::Tier3Critical => {
-                SafetyDecision::RequireConfirm { tier, reason }
-            }
+        match permission {
+            PermissionMode::Turbo => SafetyDecision::Allow,
+            PermissionMode::Auto => match tier {
+                RiskTier::Tier3Critical => SafetyDecision::RequireConfirm { tier, reason },
+                _ => SafetyDecision::Allow,
+            },
+            PermissionMode::RequestReview => match tier {
+                RiskTier::Tier0ReadOnly | RiskTier::Tier1Low => SafetyDecision::Allow,
+                RiskTier::Tier2High | RiskTier::Tier3Critical => {
+                    SafetyDecision::RequireConfirm { tier, reason }
+                }
+            },
         }
     }
 }
@@ -127,7 +175,13 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         ActionCommand::LaunchApp { target } => {
             let lower = target.to_ascii_lowercase();
             if lower.contains("powershell")
+                || lower.contains("pwsh")
                 || lower.contains("cmd")
+                || lower.contains("wt.exe")
+                || lower.trim() == "wt"
+                || lower.contains("wscript")
+                || lower.contains("cscript")
+                || lower.contains("mshta")
                 || lower.contains("regedit")
                 || lower.contains("diskpart")
             {
@@ -331,5 +385,72 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn permission_modes_control_tier2_and_tier3_confirmations() {
+        let gate = SafetyGate;
+        let ps = ActionCommand::RunPowershellSafe {
+            script: "Get-Date".into(),
+        };
+        let destructive = ActionCommand::Type {
+            text: "Remove-Item -Recurse foo".into(),
+        };
+
+        assert!(matches!(
+            gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::RequestReview, &ps),
+            SafetyDecision::RequireConfirm { .. }
+        ));
+        assert_eq!(
+            gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Auto, &ps),
+            SafetyDecision::Allow
+        );
+        assert!(matches!(
+            gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Auto, &destructive),
+            SafetyDecision::RequireConfirm { .. }
+        ));
+        assert_eq!(
+            gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Turbo, &destructive),
+            SafetyDecision::Allow
+        );
+        assert!(matches!(
+            gate.evaluate_with_permission(AgentMode::Guide, PermissionMode::Turbo, &ps),
+            SafetyDecision::Block { .. }
+        ));
+        assert!(matches!(
+            gate.evaluate_with_permission(AgentMode::DryRun, PermissionMode::Turbo, &ps),
+            SafetyDecision::RequireConfirm { .. }
+        ));
+        assert_eq!(
+            gate.evaluate_with_permission(AgentMode::Background, PermissionMode::Auto, &ps),
+            SafetyDecision::Allow
+        );
+        assert!(matches!(
+            gate.evaluate_with_permission(
+                AgentMode::Background,
+                PermissionMode::RequestReview,
+                &ps
+            ),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier2High,
+                ..
+            }
+        ));
+        for shell in ["pwsh", "wt", "wt.exe", "wscript.exe", "cscript", "mshta"] {
+            let launch = ActionCommand::LaunchApp {
+                target: shell.into(),
+            };
+            assert!(matches!(
+                gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Auto, &launch),
+                SafetyDecision::RequireConfirm {
+                    tier: RiskTier::Tier3Critical,
+                    ..
+                }
+            ));
+            assert_eq!(
+                gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Turbo, &launch),
+                SafetyDecision::Allow
+            );
+        }
     }
 }

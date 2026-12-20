@@ -179,3 +179,34 @@ fn dynamic_island_and_tray_config_are_valid() {
         "zerodrag-app Cargo.toml must enable tauri tray-icon feature"
     );
 }
+
+#[test]
+fn version_matches_across_cargo_tauri_and_ui() {
+    let cargo = read_repo_file("Cargo.toml");
+    let tauri_raw = read_repo_file("crates/zerodrag-app/tauri.conf.json");
+    let html = read_repo_file("ui/index.html");
+    let changelog = read_repo_file("CHANGELOG.md");
+
+    let tauri: serde_json::Value =
+        serde_json::from_str(&tauri_raw).expect("tauri.conf.json must be valid JSON");
+    let ver = tauri["version"]
+        .as_str()
+        .expect("tauri.conf.json must define string version");
+
+    assert!(
+        cargo.contains(&format!("version = \"{ver}\"")),
+        "Cargo.toml workspace version must match tauri.conf.json ({ver})"
+    );
+    assert!(
+        html.contains(&format!("Version {ver}")),
+        "ui/index.html brand menu must show Version {ver}"
+    );
+    assert!(
+        html.contains(&format!(">v{ver}<")),
+        "ui/index.html update status must show v{ver}"
+    );
+    assert!(
+        changelog.contains(&format!("## [{ver}]")),
+        "CHANGELOG.md must contain section for {ver}"
+    );
+}

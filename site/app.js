@@ -729,7 +729,7 @@
                     <div class="gmr-row unread">
                       <span class="gmr-chk"></span><span class="gmr-star">&#9734;</span>
                       <span>GitHub</span>
-                      <span class="gmr-subj">[ZeroDrag] v1.2.0 release CI passed <em>&mdash; all checks green</em></span>
+                      <span class="gmr-subj">[ZeroDrag] v1.2.1 release CI passed <em>&mdash; all checks green</em></span>
                       <span class="gmr-time">8:48 AM</span>
                     </div>
                     <div class="gmr-row unread">

@@ -274,8 +274,11 @@ html[data-theme="light"] .zd-hw-ok {
 
 /* Hide decorative corner widgets cleanly below 1260px so headline copy stays uncluttered */
 @media (max-width: 1260px) {
-  .zd-hw {
-    display: none;
+  .zd-hero-accents,
+  .zd-hw,
+  .zd-hw.tr,
+  .zd-hw.br {
+    display: none !important;
   }
 }
 
