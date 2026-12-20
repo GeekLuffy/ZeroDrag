@@ -174,8 +174,10 @@ body {
 }
 
 .pill-voice:hover {
-  border-color: var(--accent-primary);
-  background: var(--bg-hover);
+  border-color: transparent;
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #101010);
+  filter: brightness(1.08);
 }
 
 .pill-voice:active {
@@ -627,7 +629,7 @@ input:focus {
 
 #stepStream .stream-item.latest {
   border-left-color: var(--accent-primary);
-  background: rgba(232, 184, 146, 0.08);
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
   color: var(--text-primary);
   font-weight: 500;
   padding: 9px 12px;
@@ -708,8 +710,8 @@ input:focus {
 }
 
 .provider-item.active {
-  border-color: rgba(232, 184, 146, 0.34);
-  background: rgba(232, 184, 146, 0.09);
+  border-color: color-mix(in srgb, var(--accent-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 11%, transparent);
 }
 
 .win-item {
@@ -845,7 +847,7 @@ input:focus {
 
 .dock-item.active {
   color: var(--accent-primary);
-  background: rgba(232, 184, 146, 0.15);
+  background: color-mix(in srgb, var(--accent-primary) 16%, transparent);
 }
 
 .dock-item.active::after {
@@ -860,17 +862,17 @@ input:focus {
 
 .dock-item-accent {
   background: var(--accent-primary);
-  color: #141210;
+  color: var(--accent-primary-ink, #141210);
 }
 
 .dock-item-accent:hover {
   background: var(--accent-primary);
-  color: #141210;
+  color: var(--accent-primary-ink, #141210);
   filter: brightness(1.06);
 }
 
 .dock-item-accent.active::after {
-  background: #141210;
+  background: var(--accent-primary-ink, #141210);
 }
 
 .dock-sep {
@@ -1005,28 +1007,29 @@ html[data-theme="light"],
 
 [data-theme="light"] input:focus {
   background: #ffffff;
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 18%, transparent);
 }
 
 [data-theme="light"] .pill-voice {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.14);
-  color: #0f172a;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  background: var(--accent-primary);
+  border-color: transparent;
+  color: var(--accent-primary-ink, #ffffff);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
 
 [data-theme="light"] .pill-voice:hover {
-  border-color: rgba(37, 99, 235, 0.5);
-  background: rgba(37, 99, 235, 0.04);
-  color: #1d4ed8;
+  border-color: transparent;
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #ffffff);
+  filter: brightness(1.08);
 }
 
 [data-theme="light"] .pill-voice.active {
-  background: #2563eb;
-  border-color: #2563eb;
+  background: #059669;
+  border-color: #059669;
   color: #ffffff;
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25), 0 0 0 3px rgba(37, 99, 235, 0.16);
+  box-shadow: 0 1px 2px rgba(5, 150, 105, 0.25), 0 0 0 3px rgba(5, 150, 105, 0.18);
 }
 
 [data-theme="light"] .pill-voice.active .voice-dot {
@@ -1050,17 +1053,17 @@ html[data-theme="light"],
 }
 
 [data-theme="light"] .dock-item.active {
-  background: rgba(37, 99, 235, 0.10);
-  color: #2563eb;
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  color: var(--accent-primary);
 }
 
 [data-theme="light"] .dock-item.active::after {
-  background: #2563eb;
+  background: var(--accent-primary);
 }
 
 [data-theme="light"] .dock-item-accent {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #ffffff);
 }
 
 [data-theme="light"] .dock-sep {
@@ -1084,9 +1087,9 @@ html[data-theme="light"],
 
 [data-theme="light"] .chip:hover,
 [data-theme="light"] .quick-row button:hover {
-  background: rgba(37, 99, 235, 0.06);
-  border-color: rgba(37, 99, 235, 0.40);
-  color: #2563eb;
+  background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+  border-color: color-mix(in srgb, var(--accent-primary) 42%, transparent);
+  color: var(--accent-primary);
 }
 
 [data-theme="light"] .pill {
@@ -1123,14 +1126,14 @@ html[data-theme="light"],
 }
 
 [data-theme="light"] .seg-btn.active {
-  background: #2563eb;
-  color: #ffffff;
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #ffffff);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--accent-primary) 28%, transparent);
 }
 
 [data-theme="light"] .filter-btn.active {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #ffffff);
 }
 
 [data-theme="light"] .uia-item,
@@ -1143,14 +1146,14 @@ html[data-theme="light"],
 }
 
 [data-theme="light"] #stepStream .stream-item.latest {
-  background: rgba(37, 99, 235, 0.07);
-  border-left-color: #2563eb;
+  background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
+  border-left-color: var(--accent-primary);
   color: #0f172a;
 }
 
 [data-theme="light"] .provider-item.active {
-  border-color: rgba(37, 99, 235, 0.35);
-  background: rgba(37, 99, 235, 0.07);
+  border-color: color-mix(in srgb, var(--accent-primary) 38%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 8%, transparent);
 }
 
 [data-theme="light"] .uia-id {
@@ -1158,7 +1161,7 @@ html[data-theme="light"],
 }
 
 [data-theme="light"] .uia-type {
-  color: #1d4ed8;
+  color: var(--accent-primary);
 }
 
 [data-theme="light"] .stream-item.action {
@@ -1517,7 +1520,9 @@ body.hud-mode .brand-menu-meta {
 }
 
 .pill-voice:hover {
+  background: var(--accent-primary);
   color: var(--accent-primary-ink, #101010);
+  border-color: transparent;
   filter: brightness(1.08);
   transform: translateY(-1px);
 }
@@ -1640,11 +1645,11 @@ body.hud-mode .brand-menu-meta {
 .accent-swatch[data-accent="emerald"] { background: #059669; }
 .accent-swatch[data-accent="violet"] { background: #7c3aed; }
 
-/* Accent overrides */
-[data-accent="blue"] { --accent-primary: #3b82f6; --accent-primary-ink: #ffffff; }
+/* Accent overrides (aligned with swatch colors for AA contrast) */
+[data-accent="blue"] { --accent-primary: #2563eb; --accent-primary-ink: #ffffff; }
 [data-accent="amber"] { --accent-primary: #f59e0b; --accent-primary-ink: #111827; }
 [data-accent="emerald"] { --accent-primary: #10b981; --accent-primary-ink: #052e16; }
-[data-accent="violet"] { --accent-primary: #8b5cf6; --accent-primary-ink: #ffffff; }
+[data-accent="violet"] { --accent-primary: #7c3aed; --accent-primary-ink: #ffffff; }
 
 /* Refined Compact HUD alignment, spacing & scaling */
 body.hud-mode [data-tip]::after,
