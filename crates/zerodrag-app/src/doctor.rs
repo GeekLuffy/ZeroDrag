@@ -29,7 +29,7 @@ pub fn default_readiness_path() -> Option<PathBuf> {
 
 fn probe_microphone_bounded() -> String {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("zerodrag-doctor-mic".into())
         .spawn(move || {
             let res = zerodrag_win::audio::WasapiCapture::open(
@@ -37,11 +37,17 @@ fn probe_microphone_bounded() -> String {
             )
             .map(|_| ());
             let _ = tx.send(res);
-        });
+        })
+    {
+        return format!("unavailable: failed to spawn probe thread: {err}");
+    }
     match rx.recv_timeout(Duration::from_secs(5)) {
         Ok(Ok(())) => "ok".to_string(),
         Ok(Err(e)) => format!("unavailable: {e}"),
-        Err(_) => "timed out (5s)".to_string(),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => "timed out (5s)".to_string(),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            "unavailable: probe thread disconnected".to_string()
+        }
     }
 }
 
@@ -67,7 +73,9 @@ pub async fn run_doctor() -> ReadinessReport {
         problems.push("No Gemini API key stored in Windows Credential Manager (Ctrl+3).".into());
     }
 
-    let mic_status = probe_microphone_bounded();
+    let mic_status = tokio::task::spawn_blocking(probe_microphone_bounded)
+        .await
+        .unwrap_or_else(|e| format!("unavailable: probe task failed: {e}"));
     if mic_status != "ok" {
         problems.push(format!("Microphone check: {mic_status}"));
     }
