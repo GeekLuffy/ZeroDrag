@@ -19,8 +19,8 @@
         "center": true,
         "maximized": false,
         "decorations": false,
-        "resizable": true,
-        "backgroundColor": "#07080c"
+        "transparent": true,
+        "resizable": true
       },
       {
         "label": "island",

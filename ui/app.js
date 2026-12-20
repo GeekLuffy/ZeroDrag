@@ -46,7 +46,8 @@
     else document.documentElement.setAttribute("data-accent", accent);
     const clampedOpacity = Number.isFinite(opacity) ? Math.min(100, Math.max(70, opacity)) : 100;
     document.documentElement.style.setProperty("--ui-opacity", (clampedOpacity / 100).toFixed(2));
-    document.documentElement.style.fontSize = `${(Number(scale) / 100 * 13).toFixed(2)}px`;
+    const scaleRatio = Math.min(1.25, Math.max(0.85, (Number(scale) || 100) / 100));
+    document.documentElement.style.setProperty("--ui-scale", scaleRatio.toFixed(2));
     const opInput = document.getElementById("cfgOpacity");
     const opVal = document.getElementById("opacityValue");
     if (opInput) opInput.value = String(clampedOpacity);
@@ -937,7 +938,8 @@
     document.querySelectorAll(".scale-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const s = btn.dataset.scale || "100";
-        document.documentElement.style.fontSize = `${(Number(s) / 100 * 13).toFixed(2)}px`;
+        const scaleRatio = Math.min(1.25, Math.max(0.85, (Number(s) || 100) / 100));
+        document.documentElement.style.setProperty("--ui-scale", scaleRatio.toFixed(2));
         localStorage.setItem("zd.scale", s);
         document.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
       });

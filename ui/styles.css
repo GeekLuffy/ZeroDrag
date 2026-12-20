@@ -48,12 +48,17 @@
   padding: 0;
 }
 
-html, body {
+html {
   height: 100%;
-  background: var(--bg-desktop);
+  font-size: 13px;
+  background: transparent;
+}
+
+body {
+  height: 100%;
+  background: transparent;
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 13px;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
   user-select: none;
@@ -62,7 +67,9 @@ html, body {
 .os-shell {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: calc(100vh / var(--ui-scale, 1));
+  zoom: var(--ui-scale, 1);
+  background: color-mix(in srgb, var(--bg-desktop) calc(var(--ui-opacity, 1) * 100%), transparent);
 }
 
 /* Titlebar */
@@ -962,11 +969,11 @@ input:focus {
 
 html[data-theme="light"],
 [data-theme="light"] body {
-  background: linear-gradient(160deg, #f6f8fb 0%, #eef3f9 52%, #e9eff6 100%);
+  background: transparent;
 }
 
 [data-theme="light"] .titlebar {
-  background: rgba(255, 255, 255, 0.86);
+  background: color-mix(in srgb, #ffffff calc(var(--ui-opacity, 1) * 86%), transparent);
   border-bottom: 1px solid rgba(15, 23, 42, 0.10);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
@@ -974,7 +981,7 @@ html[data-theme="light"],
 [data-theme="light"] .panel,
 [data-theme="light"] .settings-nav,
 [data-theme="light"] .settings-content {
-  background: rgba(255, 255, 255, 0.92);
+  background: color-mix(in srgb, #ffffff calc(var(--ui-opacity, 1) * 92%), transparent);
   border-color: rgba(15, 23, 42, 0.10);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 26px rgba(15, 23, 42, 0.06);
 }
@@ -984,7 +991,7 @@ html[data-theme="light"],
 }
 
 [data-theme="light"] .composer-card {
-  background: #ffffff;
+  background: color-mix(in srgb, #ffffff calc(var(--ui-opacity, 1) * 100%), transparent);
   border-color: rgba(15, 23, 42, 0.10);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 22px rgba(15, 23, 42, 0.05);
 }
@@ -1341,11 +1348,97 @@ body.hud-mode .brand-menu-meta {
 /* UI Polish: Tooltips, Onboarding, Prominent Start Button, Customization & HUD alignment */
 :root {
   --ui-opacity: 1;
+  --ui-scale: 1;
 }
 
 .os-shell {
-  opacity: var(--ui-opacity);
-  transition: opacity 0.16s ease;
+  transition: background-color 0.16s ease;
+}
+
+.titlebar,
+.panel,
+.settings-nav,
+.settings-content,
+.os-dock {
+  background: color-mix(in srgb, var(--bg-surface) calc(var(--ui-opacity, 1) * 100%), transparent);
+}
+
+.composer-card {
+  background: color-mix(in srgb, var(--bg-elevated) calc(var(--ui-opacity, 1) * 100%), transparent);
+}
+
+/* Visible Compact Density Overrides across all pages including Settings */
+[data-density="compact"] .titlebar {
+  height: 38px;
+}
+
+[data-density="compact"] .workspace-stage {
+  padding: 10px 12px 66px 12px;
+}
+
+[data-density="compact"] .command-grid,
+[data-density="compact"] .byok-grid,
+[data-density="compact"] .windows-grid {
+  gap: 10px;
+}
+
+[data-density="compact"] .panel {
+  padding: 10px;
+  gap: 8px;
+}
+
+[data-density="compact"] .composer-card {
+  padding: 9px;
+  gap: 7px;
+}
+
+[data-density="compact"] .stream-item,
+[data-density="compact"] .uia-item,
+[data-density="compact"] .win-item,
+[data-density="compact"] .provider-item {
+  padding: 6px 9px;
+}
+
+[data-density="compact"] .btn {
+  padding: 6px 11px;
+}
+
+[data-density="compact"] input[type="text"],
+[data-density="compact"] input[type="password"] {
+  padding: 6px 10px;
+}
+
+[data-density="compact"] .settings-shell {
+  gap: 8px;
+}
+
+[data-density="compact"] .settings-nav {
+  padding: 8px 6px;
+}
+
+[data-density="compact"] .settings-nav-item {
+  padding: 5px 8px;
+}
+
+[data-density="compact"] .settings-content {
+  padding: 14px 16px 10px;
+}
+
+[data-density="compact"] .settings-pane {
+  gap: 7px;
+}
+
+[data-density="compact"] .setting-row {
+  padding: 8px 11px;
+}
+
+[data-density="compact"] .os-dock {
+  padding: 5px 8px;
+}
+
+[data-density="compact"] .dock-item {
+  width: 36px;
+  height: 36px;
 }
 
 [data-tip] {
