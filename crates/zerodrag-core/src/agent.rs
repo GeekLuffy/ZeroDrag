@@ -60,6 +60,7 @@ where
     pub last_mutating_no_change: bool,
     pub done_rejected_once: bool,
     pub excluded_rects: Vec<[i32; 4]>,
+    pub last_fg_hwnd: Option<isize>,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -152,6 +153,7 @@ where
                 .events
                 .send(AgentEvent::Status("Paused: Secure Desktop active".into()))
                 .await;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             return Ok(true);
         }
 
@@ -159,14 +161,25 @@ where
         let (elements, windows) = if let Some(ref f) = frame {
             let (fresh_res, windows_res) =
                 tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
-            let fresh = fresh_res.unwrap_or_default();
-            let mut pw_rects: Vec<[i32; 4]> = fresh
-                .iter()
-                .filter(|el| el.is_password)
-                .map(|el| el.bounds)
-                .collect();
-            pw_rects.extend_from_slice(&self.excluded_rects);
-            self.screen.set_password_rects(pw_rects);
+            let fresh = match fresh_res {
+                Ok(elements) => {
+                    let mut pw_rects: Vec<[i32; 4]> = elements
+                        .iter()
+                        .filter(|el| el.is_password)
+                        .map(|el| el.bounds)
+                        .collect();
+                    pw_rects.extend_from_slice(&self.excluded_rects);
+                    self.screen.set_password_rects(pw_rects);
+                    elements
+                }
+                Err(err) => {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Error(format!("UIA snapshot failed: {err}")))
+                        .await;
+                    self.cached_elements.clone()
+                }
+            };
             self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
             (fresh, windows_res.unwrap_or_default())
         } else if !self.cached_elements.is_empty() {
@@ -185,27 +198,33 @@ where
             .zip(self.last_frame_hash)
             .map(|(a, b)| a != b)
             .unwrap_or(true);
-        if self.prev_frame_hash.is_some() {
+        if frame.is_some() && self.prev_frame_hash.is_some() {
             self.last_mutating_no_change = !frame_changed;
             if frame_changed {
                 self.done_rejected_once = false;
             }
-        } else {
+        } else if frame.is_some() {
             self.last_mutating_no_change = false;
         }
 
-        let fg_proc = windows
-            .iter()
-            .find(|w| w.is_foreground)
+        let fg_win = windows.iter().find(|w| w.is_foreground);
+        let cur_hwnd = fg_win.map(|w| w.hwnd).filter(|&h| h != 0);
+        let fg_proc = fg_win
             .map(|w| w.process_name.as_str())
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("desktop");
 
-        let same_foreground_window = self
-            .step_history
-            .last()
-            .and_then(|entry| Self::prev_step_proc(entry))
-            .is_some_and(|prev_proc| prev_proc == fg_proc);
+        let same_foreground_window = match (self.last_fg_hwnd, cur_hwnd) {
+            (Some(prev), Some(cur)) => prev == cur,
+            _ => self
+                .step_history
+                .last()
+                .and_then(|entry| Self::prev_step_proc(entry))
+                .is_some_and(|prev_proc| prev_proc == fg_proc),
+        };
+        if cur_hwnd.is_some() {
+            self.last_fg_hwnd = cur_hwnd;
+        }
 
         let ui_section = if same_foreground_window
             && let Some(delta) = uia_diff::compute_uia_delta(&prev_elements, &elements, 64)
@@ -327,7 +346,7 @@ where
         } else {
             false
         };
-        if is_oscillation {
+        if is_oscillation && (frame.is_none() || !frame_changed) {
             let _ = self
                 .events
                 .send(AgentEvent::Status(format!(
@@ -337,26 +356,39 @@ where
             return Ok(false);
         }
 
+        let repeat_exempt = matches!(
+            cmd,
+            crate::ActionCommand::Scroll { .. }
+                | crate::ActionCommand::Wait { .. }
+                | crate::ActionCommand::SetVolume { .. }
+        );
         if is_exact_repeat {
-            if !frame_changed {
+            if !frame_changed || !repeat_exempt {
                 self.repeat_streak += 1;
-                if self.repeat_streak >= 3 {
-                    let _ = self
-                        .events
-                        .send(AgentEvent::Status(format!(
-                            "Stopped: stuck repeating `{line}` with no screen change"
-                        )))
-                        .await;
+                let max_repeats = if !frame_changed { 3 } else { 2 };
+                if self.repeat_streak >= max_repeats {
+                    let msg = if !frame_changed {
+                        format!("Stopped: stuck repeating `{line}` with no screen change")
+                    } else {
+                        format!("Stopped: avoided repeating `{line}` multiple times in a row")
+                    };
+                    let _ = self.events.send(AgentEvent::Status(msg)).await;
                     return Ok(false);
                 }
-                self.push_feedback(format!(
-                    "Command `{line}` repeated with no visible screen change ({}/3). Try a different action.",
-                    self.repeat_streak
-                ));
+                self.push_feedback(if !frame_changed {
+                    format!(
+                        "Command `{line}` repeated with no visible screen change ({}/{max_repeats}). Try a different action.",
+                        self.repeat_streak
+                    )
+                } else {
+                    format!(
+                        "Command `{line}` already ran in the previous step. Do not repeat it (e.g. avoid duplicate Enter/downloads); verify state or emit done."
+                    )
+                });
                 let _ = self
                     .events
                     .send(AgentEvent::Status(format!(
-                        "Warning: `{line}` produced no screen change ({}/3)",
+                        "Warning: `{line}` repeated ({}/{max_repeats})",
                         self.repeat_streak
                     )))
                     .await;
@@ -488,7 +520,7 @@ where
         // to avoid re-snapshotting the entire UIA tree.
         let verified = match self
             .uia
-            .verify_element_bounds(&initial.name, &initial.control_type)
+            .verify_element_bounds(&initial.name, &initial.control_type, Some(initial.bounds))
             .await
         {
             Ok(Some(bounds)) => {
@@ -591,6 +623,7 @@ mod tests {
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
         };
 
         let cont = agent.run_step("test").await.unwrap();
@@ -693,6 +726,7 @@ mod tests {
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
         };
 
         assert!(agent.run_step("save file").await.unwrap());
@@ -764,6 +798,7 @@ mod tests {
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
         };
 
         assert!(agent.run_step("oscillate").await.unwrap());
@@ -840,6 +875,7 @@ mod tests {
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
         };
 
         assert!(agent.run_step("click target").await.unwrap());
@@ -907,6 +943,7 @@ mod tests {
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
         };
 
         assert!(agent.run_step("scroll down").await.unwrap());
@@ -954,6 +991,7 @@ mod tests {
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
         };
 
         assert!(agent.run_step("click button").await.unwrap());
@@ -1045,6 +1083,7 @@ mod tests {
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
         };
 
         assert!(agent.run_step("submit form").await.unwrap());

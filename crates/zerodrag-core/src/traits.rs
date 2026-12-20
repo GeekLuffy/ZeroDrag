@@ -47,6 +47,7 @@ pub trait UiaProvider: Send + Sync {
         &self,
         _name: &str,
         _control_type: &str,
+        _expected_bounds: Option<[i32; 4]>,
     ) -> Result<Option<[i32; 4]>, String> {
         Ok(None)
     }

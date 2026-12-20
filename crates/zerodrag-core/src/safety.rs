@@ -174,11 +174,17 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         }
         ActionCommand::LaunchApp { target } => {
             let lower = target.to_ascii_lowercase();
+            let base = lower
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(&lower)
+                .strip_suffix(".exe")
+                .unwrap_or(&lower)
+                .trim();
             if lower.contains("powershell")
                 || lower.contains("pwsh")
-                || lower.contains("cmd")
-                || lower.contains("wt.exe")
-                || lower.trim() == "wt"
+                || base == "cmd"
+                || base == "wt"
                 || lower.contains("wscript")
                 || lower.contains("cscript")
                 || lower.contains("mshta")

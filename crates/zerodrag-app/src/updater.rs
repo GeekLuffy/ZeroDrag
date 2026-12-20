@@ -24,7 +24,11 @@ pub struct UpdateStatus {
 
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     let clean = raw.trim().trim_start_matches(['v', 'V']);
-    let mut parts = clean.split('-').next()?.split('.');
+    // Ignore pre-release versions (e.g. -beta.1, -rc.1) so stable users aren't offered them.
+    if clean.contains('-') {
+        return None;
+    }
+    let mut parts = clean.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next().unwrap_or("0").parse().ok()?;
     let patch = parts.next().unwrap_or("0").parse().ok()?;
@@ -52,10 +56,14 @@ pub fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
     for line in contents.lines() {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?.trim();
-        let name = parts.next()?.trim().trim_start_matches('*');
+        let name = parts
+            .next()?
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
         if hash.len() == 64
             && hash.chars().all(|c| c.is_ascii_hexdigit())
-            && name.to_ascii_lowercase().ends_with(&target)
+            && name.eq_ignore_ascii_case(&target)
         {
             return Some(hash.to_ascii_uppercase());
         }
@@ -181,9 +189,15 @@ pub async fn download_and_install_update() -> Result<String, String> {
     std::fs::rename(&current_exe, &old_path)
         .map_err(|e| format!("cannot move current binary aside: {e}"))?;
     if let Err(e) = std::fs::rename(&new_path, &current_exe) {
-        let _ = std::fs::rename(&old_path, &current_exe);
+        let rollback_err = std::fs::rename(&old_path, &current_exe).err();
         let _ = std::fs::remove_file(&new_path);
-        return Err(format!("cannot install new binary: {e}"));
+        return match rollback_err {
+            Some(rb) => Err(format!(
+                "cannot install new binary ({e}); rollback from {} failed ({rb})",
+                old_path.display()
+            )),
+            None => Err(format!("cannot install new binary: {e}")),
+        };
     }
 
     Ok(format!("Updated to {tag}. Restart ZeroDrag to apply."))

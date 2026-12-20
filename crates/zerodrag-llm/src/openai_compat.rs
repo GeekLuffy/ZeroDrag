@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -193,6 +194,43 @@ pub fn parse_sse_line(
     Ok(events)
 }
 
+fn is_loopback_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let after_scheme = lower
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&lower);
+    let authority = after_scheme
+        .split(&['/', '?', '#'][..])
+        .next()
+        .unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn build_http_client(
+    base_url: &str,
+    api_key: Option<&str>,
+) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60));
+    if is_loopback_url(base_url) {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))
+}
+
 /// OpenAI-compatible SSE client supporting OpenAI, DeepSeek, Qwen, GLM, Kimi,
 /// OpenRouter, and local Ollama / LM Studio / vLLM endpoints.
 #[derive(Debug, Clone)]
@@ -228,9 +266,7 @@ impl OpenAiCompatClient {
             return Err(ProviderError::MissingKey(format!("{kind:?}")));
         }
 
-        let http = reqwest::Client::builder().build().map_err(|e| {
-            ProviderError::Transport(sanitize_error(&e.to_string(), normalized_key.as_deref()))
-        })?;
+        let http = build_http_client(base_url, normalized_key.as_deref())?;
 
         Ok(Self {
             http,
@@ -243,7 +279,13 @@ impl OpenAiCompatClient {
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
+        let was_loopback = is_loopback_url(&self.base_url);
         self.base_url = base_url.into().trim_end_matches('/').to_string();
+        if is_loopback_url(&self.base_url) != was_loopback
+            && let Ok(http) = build_http_client(&self.base_url, self.api_key.as_deref())
+        {
+            self.http = http;
+        }
         self
     }
 
@@ -372,7 +414,7 @@ impl ModelProvider for OpenAiCompatClient {
 
 struct SseEventStream<S> {
     inner: S,
-    buffer: String,
+    buffer: Vec<u8>,
     api_key: Option<String>,
     pending: VecDeque<Result<SseChunkEvent, ProviderError>>,
     finished: bool,
@@ -382,7 +424,7 @@ impl<S> SseEventStream<S> {
     fn new(inner: S, api_key: Option<String>) -> Self {
         Self {
             inner,
-            buffer: String::new(),
+            buffer: Vec::new(),
             api_key,
             pending: VecDeque::new(),
             finished: false,
@@ -407,11 +449,15 @@ impl<S> SseEventStream<S> {
 
     fn drain_complete_lines(&mut self) {
         while !self.finished {
-            let Some(pos) = self.buffer.find('\n') else {
+            let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') else {
                 break;
             };
-            let line = self.buffer[..pos].trim_end_matches('\r').to_string();
-            self.buffer.drain(..=pos);
+            let mut raw_line: Vec<u8> = self.buffer.drain(..=pos).collect();
+            raw_line.pop();
+            if raw_line.last() == Some(&b'\r') {
+                raw_line.pop();
+            }
+            let line = String::from_utf8_lossy(&raw_line);
             self.push_line(&line);
         }
     }
@@ -434,8 +480,7 @@ where
 
             match Pin::new(&mut self.inner).poll_next(cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
-                    let chunk = String::from_utf8_lossy(&bytes);
-                    self.buffer.push_str(&chunk);
+                    self.buffer.extend_from_slice(&bytes);
                     self.drain_complete_lines();
                 }
                 Poll::Ready(Some(Err(e))) => {
@@ -444,10 +489,15 @@ where
                     return Poll::Ready(Some(Err(ProviderError::Transport(msg))));
                 }
                 Poll::Ready(None) => {
-                    if !self.buffer.trim().is_empty() {
-                        let tail = std::mem::take(&mut self.buffer);
-                        let line = tail.trim_end_matches('\r');
-                        self.push_line(line);
+                    if !self.buffer.is_empty() {
+                        let mut tail = std::mem::take(&mut self.buffer);
+                        if tail.last() == Some(&b'\r') {
+                            tail.pop();
+                        }
+                        let line = String::from_utf8_lossy(&tail);
+                        if !line.trim().is_empty() {
+                            self.push_line(&line);
+                        }
                     }
                     self.finished = true;
                     if let Some(item) = self.pending.pop_front() {

@@ -2,6 +2,21 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.2.2] - 2026-12-20
+
+### Performance & Reliability
+- **Duplicate-Download & Repeat Guard**: Hardened `AgentLoop` consecutive-repeat cap so non-exempt commands (`press`, `click`, `invoke`, `open_url`) cannot spam even when animations change frame bytes; added browser-download completion rule in `SYSTEM_PROMPT`; lowered default `step_delay_ms` (`180 ms` -> `80 ms`).
+- **UIA Targeting Fix**: Fixed `verify_element_bounds` duplicate-name mismatch (e.g., multiple Spotify `"Play"` buttons) using `FindAll` + closest-bounds matching and corrected returned rects to `[left, top, right, bottom]`.
+- **Voice Pipeline Hardening**: Raised `endpoint_silence_ms` (`550 ms` -> `850 ms`), stopped premature commits on `EarlySignal::StartEarly`, decoupled STT into a dedicated bounded background worker, added stateful fractional-phase audio resampling, safe default-device reopening (open new before stopping old), `LIVE_SETUP_TIMEOUT` error + `disconnect()` on `LIVE_TRANSCRIPT_TIMEOUT`, incremental `InputTranscription` accumulation, unpaired `*` fix, and trailing-punctuation `"no_speech"` handling.
+- **Task Execution & Safety Fixes**: Checked `is_foreground` before `CloseWindow` `Alt+F4`, verified `SendInput` for trailing Enter, switched background clicks to `ScreenToClient`, fixed COM ref leak in `set_system_volume_percent`, moved `"pause spotify"` to `PlayPause`, guarded fast-paths against `" and "` multi-step clauses, tracked `last_fg_hwnd` for window deltas, preserved password redaction on UIA snapshot errors, gated oscillation on unchanged frame, and added `250 ms` sleep on `secure_desktop_active`.
+- **LLM, Workspace & Vault Hardening**: Added `10s` connect / `60s` request / `15s` WebSocket timeouts across all 3 LLM clients, `.no_proxy()` for loopback providers, raw-byte UTF-8 SSE line buffering, Anthropic EOF tail error forwarding, non-blocking `in_tx.try_send` in `GeminiLiveSession`, `.csv` extension + `2 MiB` cap + BOM stripping in `office_read_csv`, shared `OnceLock<reqwest::Client>`, `spawn_blocking` + spawn-error handling in `doctor.rs`, `write_volatile` secret zeroing in `vault.rs`, atomic `config.json` / `routines.json` writes, persist-before-mutate `save_user_config`, async `open_release_url`, exact `SHA256SUMS.txt` filename match, explicit updater rollback errors, pre-release skip in `parse_semver`, and basename shell matching.
+- **Build & Binary Optimization**: Narrowed `tokio` workspace features (dropping `"full"`), removed unused `tracing` dep from `zerodrag-app`, enabled `lto = true` and `panic = "abort"` in `[profile.release]`, and expanded `ui_regression.rs` coverage.
+
+### UI & Appearance Fixes
+- **Cursor / Background Mutual Exclusion**: Made `Show cursor movement` and `Background mode` mutually exclusive in UI and config normalization, short-circuited cursor glide within `2 px`, and aborted glide on `SendInput == 0`.
+- **UI Scale, Transparency & Density**: Switched UI Scale to CSS `zoom`, enabled true window transparency (`"transparent": true`) with `color-mix` surface alpha instead of fading text, and added full `[data-density="compact"]` overrides across all pages including Settings.
+- **Theme, Contrast & Polish**: Fixed Start button blackish hover, replaced hardcoded peach/blue overrides with `--accent-primary` / `--accent-primary-ink` tokens and AA-contrast swatches, moved dock and `#updateToast` outside `.os-shell` zoom, hid `#updateToast` in Compact HUD mode, hid `#approvalCard` on `error`/`aborted`, fixed `copyLogsBtn` rapid-click timer, replaced toast tag regex with `currentUpdateTag`, wrapped bare `invoke()` calls in `try/catch`, exited HUD on `Ctrl+1..5`, raised dark `--text-muted` to `#8b8b90`, added light-mode `.badge` / `.provider-item:hover` / `.settings-nav-item.active` overrides, fixed dark `.pill-voice.active .voice-dot`, and made `island.js` `Allow` retry-safe.
+
 ## [1.2.1] - 2026-12-20
 
 ### Added

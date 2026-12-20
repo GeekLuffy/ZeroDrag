@@ -33,7 +33,7 @@ impl Default for UserConfig {
             barge_in_speech_ms: 450,
             post_action_cooldown_ms: 650,
             max_agent_steps: 20,
-            step_delay_ms: 180,
+            step_delay_ms: 80,
             custom_aliases: BTreeMap::new(),
             app_notes: BTreeMap::new(),
             live_voice_enabled: false,
@@ -105,14 +105,37 @@ pub fn load_routines_from(path: &Path) -> Vec<zerodrag_core::Routine> {
     serde_json::from_str(&raw).unwrap_or_default()
 }
 
-pub fn save_routines_to(path: &Path, routines: &[zerodrag_core::Routine]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create routines directory: {e}"))?;
+fn atomic_write_file(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "config path has no parent directory".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
+    let tmp_name = format!(
+        ".{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("zerodrag")
+    );
+    let tmp_path = parent.join(tmp_name);
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("create temp file failed: {e}"))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("write temp file failed: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("sync temp file failed: {e}"))?;
     }
+    std::fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("atomic rename failed: {e}")
+    })
+}
+
+pub fn save_routines_to(path: &Path, routines: &[zerodrag_core::Routine]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(routines)
         .map_err(|e| format!("failed to serialize routines: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("failed to write routines file: {e}"))
+    atomic_write_file(path, &json)
 }
 
 pub fn load_routines() -> Vec<zerodrag_core::Routine> {
@@ -165,16 +188,16 @@ pub fn load_user_config() -> UserConfig {
 
 /// Persists `UserConfig` as pretty-printed JSON to `path`, creating parent directories as needed.
 pub fn save_config_to(path: &Path, cfg: &UserConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create config dir failed: {e}"))?;
-    }
     let mut normalized = cfg.clone();
     if normalized.live_model.trim().is_empty() {
         normalized.live_model = UserConfig::default().live_model;
     }
+    if normalized.background_mode {
+        normalized.show_cursor_movement = false;
+    }
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| format!("serialize config failed: {e}"))?;
-    std::fs::write(path, json).map_err(|e| format!("write config failed: {e}"))
+    atomic_write_file(path, &json)
 }
 
 /// Saves `UserConfig` to `default_config_path()`.
@@ -247,7 +270,7 @@ mod tests {
         assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.max_agent_steps, 20);
-        assert_eq!(cfg.step_delay_ms, 180);
+        assert_eq!(cfg.step_delay_ms, 80);
         assert!(cfg.custom_aliases.is_empty());
         assert!(!cfg.live_voice_enabled);
         assert_eq!(cfg.live_model, "gemini-live-duplex-1");
@@ -278,7 +301,7 @@ mod tests {
         assert!((cfg.vad_rms_threshold - 0.025).abs() < f32::EPSILON);
         assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
-        assert_eq!(cfg.step_delay_ms, 180);
+        assert_eq!(cfg.step_delay_ms, 80);
         assert!(!cfg.live_voice_enabled);
         assert_eq!(cfg.live_model, "gemini-live-duplex-1");
     }

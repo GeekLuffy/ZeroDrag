@@ -82,7 +82,15 @@ pub fn read_secret(provider_id: &str, profile_id: &str) -> Result<String, VaultE
         impl Drop for CredGuard {
             fn drop(&mut self) {
                 if !self.0.is_null() {
-                    unsafe { CredFree(self.0.cast()) };
+                    unsafe {
+                        let cred = &*self.0;
+                        if !cred.CredentialBlob.is_null() && cred.CredentialBlobSize > 0 {
+                            for i in 0..cred.CredentialBlobSize as usize {
+                                std::ptr::write_volatile(cred.CredentialBlob.add(i), 0);
+                            }
+                        }
+                        CredFree(self.0.cast());
+                    }
                 }
             }
         }
@@ -113,8 +121,18 @@ pub fn read_secret(provider_id: &str, profile_id: &str) -> Result<String, VaultE
         let slice = unsafe {
             std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
         };
-        String::from_utf8(slice.to_vec())
-            .map_err(|e| VaultError::Os(format!("invalid UTF-8 in credential blob: {e}")))
+        let raw = slice.to_vec();
+        match String::from_utf8(raw) {
+            Ok(s) => Ok(s),
+            Err(e) => {
+                let msg = format!("invalid UTF-8 in credential blob: {e}");
+                let mut bad_bytes = e.into_bytes();
+                for byte in &mut bad_bytes {
+                    unsafe { std::ptr::write_volatile(byte, 0) };
+                }
+                Err(VaultError::Os(msg))
+            }
+        }
     }
 
     #[cfg(not(windows))]

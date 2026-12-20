@@ -468,13 +468,13 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 target: "ms-settings:batterysaver".into(),
             }));
         }
-        "play pause" | "play/pause" | "pause" | "pause music" | "resume" => {
+        "play pause" | "play/pause" | "pause" | "pause music" | "pause spotify" | "resume" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::PlayPause,
             }));
         }
-        "stop music" | "stop the music" | "stop spotify" | "pause spotify" | "stop song"
-        | "stop the song" | "stop playing" | "stop playback" | "stop audio" | "stop track" => {
+        "stop music" | "stop the music" | "stop spotify" | "stop song" | "stop the song"
+        | "stop playing" | "stop playback" | "stop audio" | "stop track" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::Stop,
             }));
@@ -561,6 +561,10 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         .or_else(|| strip_prefix_ci(trimmed, &lower, "search email for "))
         .or_else(|| strip_prefix_ci(trimmed, &lower, "search mail for "))
         && !query.is_empty()
+        && !query.to_ascii_lowercase().contains(" and ")
+        && !VISUAL_OR_AMBIGUOUS_CUES
+            .iter()
+            .any(|cue| contains_cue(&query.to_ascii_lowercase(), cue))
     {
         return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
             url: format!(
@@ -581,6 +585,10 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
     // YouTube search: "search youtube for <q>"
     if let Some(query) = strip_prefix_ci(trimmed, &lower, "search youtube for ")
         && !query.is_empty()
+        && !query.to_ascii_lowercase().contains(" and ")
+        && !VISUAL_OR_AMBIGUOUS_CUES
+            .iter()
+            .any(|cue| contains_cue(&query.to_ascii_lowercase(), cue))
     {
         return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
             url: format!(
@@ -1600,7 +1608,7 @@ mod tests {
         assert_eq!(
             try_resolve_local("pause spotify"),
             Some(FastPathPlan::Single(ActionCommand::MediaKey {
-                action: MediaAction::Stop,
+                action: MediaAction::PlayPause,
             }))
         );
     }

@@ -26,7 +26,7 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.2.1</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.2.2</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
@@ -321,7 +321,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">Show cursor movement</div>
-                    <div class="setting-desc">Smoothly glide the pointer to targets before clicking in Drive mode.</div>
+                    <div class="setting-desc">Smoothly glide the pointer to targets before clicking (turns off Background mode).</div>
                   </div>
                   <label class="switch">
                     <input id="cfgShowCursorMovement" type="checkbox" />
@@ -332,7 +332,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">Background mode</div>
-                    <div class="setting-desc">Send clicks in Drive mode without moving your physical mouse pointer.</div>
+                    <div class="setting-desc">Send clicks without moving your physical mouse pointer (turns off cursor glide).</div>
                   </div>
                   <label class="switch">
                     <input id="cfgBackgroundMode" type="checkbox" />
@@ -417,7 +417,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.2.1</div>
+                    <div id="updateStatusText" class="setting-desc">v1.2.2</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
@@ -629,68 +629,68 @@
         </div>
       </section>
     </main>
-
-    <!-- Floating Pill Icon Dock with Raised-Cosine Magnification -->
-    <nav class="os-dock-wrap" aria-label="Workspace Dock">
-      <div id="osDock" class="os-dock">
-        <button class="dock-item active" type="button" data-page="command" data-shortcut="Ctrl+1" data-label="Command (Ctrl+1)" aria-label="Command">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="7" height="7" rx="1.6"/>
-            <rect x="14" y="3" width="7" height="7" rx="1.6"/>
-            <rect x="3" y="14" width="7" height="7" rx="1.6"/>
-            <rect x="14" y="14" width="7" height="7" rx="1.6"/>
-          </svg>
-        </button>
-        <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Logs">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M18 20V10"/>
-            <path d="M12 20V4"/>
-            <path d="M6 20v-6"/>
-          </svg>
-        </button>
-        <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="BYOK">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="8" cy="15" r="4"/>
-            <path d="M11 12l9-9"/>
-            <path d="M17 6l3 3"/>
-            <path d="M15 8l2 2"/>
-          </svg>
-        </button>
-        <button class="dock-item" type="button" data-page="windows" data-shortcut="Ctrl+4" data-label="Windows (Ctrl+4)" aria-label="Windows">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          </svg>
-        </button>
-        <button class="dock-item" type="button" data-page="settings" data-shortcut="Ctrl+5" data-label="Settings (Ctrl+5)" aria-label="Settings">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </button>
-        <span class="dock-sep" aria-hidden="true"></span>
-        <button id="hudToggleBtn" class="dock-item dock-item-accent" type="button" data-label="Compact HUD (Ctrl+H)" aria-label="Toggle Compact HUD">
-          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="3" y="5" width="18" height="14" rx="4"/>
-            <circle cx="12" cy="12" r="2.2"/>
-          </svg>
-        </button>
-      </div>
-    </nav>
-
-    <!-- Bottom-right Update Toast Popup -->
-    <aside id="updateToast" class="update-toast hidden" role="status" aria-live="polite" aria-label="Update available">
-      <div class="update-toast-head">
-        <span class="update-toast-dot" aria-hidden="true"></span>
-        <strong id="updateToastTitle">Update available</strong>
-        <button id="updateToastClose" type="button" class="update-toast-close" aria-label="Dismiss update notification">×</button>
-      </div>
-      <p id="updateToastNotes" class="update-toast-notes">A new version of ZeroDrag is ready to install.</p>
-      <div class="update-toast-actions">
-        <button id="updateToastInstallBtn" type="button" class="btn btn-xs btn-primary">Update now</button>
-        <button id="updateToastChangelogBtn" type="button" class="btn btn-xs btn-ghost">Changelog</button>
-      </div>
-    </aside>
   </div>
+
+  <!-- Floating Pill Icon Dock with Raised-Cosine Magnification -->
+  <nav class="os-dock-wrap" aria-label="Workspace Dock">
+    <div id="osDock" class="os-dock">
+      <button class="dock-item active" type="button" data-page="command" data-shortcut="Ctrl+1" data-label="Command (Ctrl+1)" aria-label="Command">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1.6"/>
+          <rect x="14" y="3" width="7" height="7" rx="1.6"/>
+          <rect x="3" y="14" width="7" height="7" rx="1.6"/>
+          <rect x="14" y="14" width="7" height="7" rx="1.6"/>
+        </svg>
+      </button>
+      <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Logs">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 20V10"/>
+          <path d="M12 20V4"/>
+          <path d="M6 20v-6"/>
+        </svg>
+      </button>
+      <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="BYOK">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="15" r="4"/>
+          <path d="M11 12l9-9"/>
+          <path d="M17 6l3 3"/>
+          <path d="M15 8l2 2"/>
+        </svg>
+      </button>
+      <button class="dock-item" type="button" data-page="windows" data-shortcut="Ctrl+4" data-label="Windows (Ctrl+4)" aria-label="Windows">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+      </button>
+      <button class="dock-item" type="button" data-page="settings" data-shortcut="Ctrl+5" data-label="Settings (Ctrl+5)" aria-label="Settings">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+      </button>
+      <span class="dock-sep" aria-hidden="true"></span>
+      <button id="hudToggleBtn" class="dock-item dock-item-accent" type="button" data-label="Compact HUD (Ctrl+H)" aria-label="Toggle Compact HUD">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="14" rx="4"/>
+          <circle cx="12" cy="12" r="2.2"/>
+        </svg>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Bottom-right Update Toast Popup -->
+  <aside id="updateToast" class="update-toast hidden" role="status" aria-live="polite" aria-label="Update available">
+    <div class="update-toast-head">
+      <span class="update-toast-dot" aria-hidden="true"></span>
+      <strong id="updateToastTitle">Update available</strong>
+      <button id="updateToastClose" type="button" class="update-toast-close" aria-label="Dismiss update notification">×</button>
+    </div>
+    <p id="updateToastNotes" class="update-toast-notes">A new version of ZeroDrag is ready to install.</p>
+    <div class="update-toast-actions">
+      <button id="updateToastInstallBtn" type="button" class="btn btn-xs btn-primary">Update now</button>
+      <button id="updateToastChangelogBtn" type="button" class="btn btn-xs btn-ghost">Changelog</button>
+    </div>
+  </aside>
 
   <script src="app.js"></script>
 </body>

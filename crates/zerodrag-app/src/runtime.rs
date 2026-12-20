@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{RwLock, mpsc};
 use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, InputInjector, SafetyDecision, SafetyGate};
 use zerodrag_win::audio::{
-    AudioConfig, EarlyPauseDetector, EarlySignal, FrameSlicer, NoiseGateVad, VadEvent, VoiceState,
+    AudioConfig, EarlyPauseDetector, FrameSlicer, NoiseGateVad, VadEvent, VoiceState,
     WasapiCapture, WasapiCaptureHandle,
 };
 use zerodrag_win::capture::DxgiScreenCapture;
@@ -374,6 +374,7 @@ pub fn build_live_agent(
         last_mutating_no_change: false,
         done_rejected_once: false,
         excluded_rects: Vec::new(),
+        last_fg_hwnd: None,
     })
 }
 
@@ -393,7 +394,7 @@ pub fn spawn_runtime_workers(
     zerodrag_core::set_active_permission_mode(user_cfg.permission_mode);
     let audio_cfg = AudioConfig {
         vad_rms_threshold: user_cfg.vad_rms_threshold,
-        endpoint_silence_ms: 550,
+        endpoint_silence_ms: 850,
         barge_in_speech_ms: user_cfg.barge_in_speech_ms,
         ..AudioConfig::default()
     };
@@ -448,6 +449,89 @@ pub fn spawn_runtime_workers(
                     let mut pending_barge_in = false;
                     let mut ptt_buf: Vec<i16> = Vec::new();
                     let mut ptt_active = false;
+
+                    let (stt_tx, mut stt_rx) = mpsc::channel::<(Vec<i16>, bool)>(2);
+                    let stt_ui_tx = voice_ui_tx.clone();
+                    let stt_goal_tx = voice_goal_tx.clone();
+                    let stt_mode = Arc::clone(&active_mode);
+                    let stt_planner_config = Arc::clone(&voice_planner_config);
+                    let stt_safety = Arc::clone(&voice_safety);
+                    tokio::spawn(async move {
+                        while let Some((utterance, was_barge_in)) = stt_rx.recv().await {
+                            let Ok(key) = vault::read_secret("gemini", "default") else {
+                                let _ = stt_ui_tx.send(UiEvent::Status {
+                                    message:
+                                        "Heard speech — paste & verify a Gemini API key first."
+                                            .to_string(),
+                                });
+                                continue;
+                            };
+                            let _ = stt_ui_tx.send(UiEvent::Status {
+                                message: "Transcribing voice command...".to_string(),
+                            });
+                            let model = {
+                                let cfg = stt_planner_config.read().await;
+                                if cfg.provider == zerodrag_llm::ProviderKind::Gemini
+                                    && !cfg.model.trim().is_empty()
+                                {
+                                    cfg.model.clone()
+                                } else {
+                                    zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
+                                }
+                            };
+                            let transcribe_res = if live_voice_enabled {
+                                match live_session.transcribe(&key, &live_model, &utterance).await {
+                                    Ok(t) => Ok(t),
+                                    Err(live_err) => {
+                                        append_log(
+                                            "WARN",
+                                            &format!("Live WS fallback to REST: {live_err}"),
+                                        );
+                                        crate::planner::transcribe_pcm16_with_model(
+                                            &key, &model, &utterance,
+                                        )
+                                        .await
+                                    }
+                                }
+                            } else {
+                                crate::planner::transcribe_pcm16_with_model(
+                                    &key, &model, &utterance,
+                                )
+                                .await
+                            };
+                            match transcribe_res {
+                                Ok(goal) if is_noise_transcript(&goal) => {
+                                    let _ = stt_ui_tx.send(UiEvent::Status {
+                                        message: "Listening...".to_string(),
+                                    });
+                                }
+                                Ok(goal) => {
+                                    if was_barge_in {
+                                        stt_safety.abort_with(
+                                            zerodrag_win::hooks::AbortReason::BargeIn,
+                                        );
+                                        let _ = stt_ui_tx.send(UiEvent::Status {
+                                            message: "Barge-in: interrupted current action."
+                                                .to_string(),
+                                        });
+                                    }
+                                    let _ = stt_ui_tx.send(UiEvent::Status {
+                                        message: format!("Heard: \"{goal}\""),
+                                    });
+                                    let mode = stt_mode
+                                        .lock()
+                                        .map(|m| m.clone())
+                                        .unwrap_or_else(|_| "Guide".to_string());
+                                    let _ = stt_goal_tx.send((goal, mode));
+                                }
+                                Err(err) => {
+                                    let _ = stt_ui_tx.send(UiEvent::Status {
+                                        message: format!("Voice skipped: {err}"),
+                                    });
+                                }
+                            }
+                        }
+                    });
 
                     while let Some(samples) = pcm_rx.recv().await {
                         let ptt_held = voice_safety.is_ptt_held();
@@ -507,7 +591,7 @@ pub fn spawn_runtime_workers(
                                 last != 0
                                     && now_epoch_ms().saturating_sub(last) < post_action_cooldown_ms
                             };
-                            for frame in slicer.push(&samples) {
+                            'frames: for frame in slicer.push(&samples) {
                                 for ev in vad.process_frame(&frame, vstate) {
                                     match ev {
                                         VadEvent::SpeechStart => {
@@ -566,27 +650,13 @@ pub fn spawn_runtime_workers(
                                             }
                                             pending_utterance = Some(trimmed.to_vec());
                                             speech_buf.clear();
+                                            slicer.clear();
+                                            break 'frames;
                                         }
                                     }
                                 }
-                                if early_detector.feed(&frame) == EarlySignal::StartEarly
-                                    && in_speech
-                                    && pending_utterance.is_none()
-                                    && let Some(trimmed) = trim_and_check_speech(&speech_buf)
-                                        .filter(|t| {
-                                            has_enough_speech_energy(t, audio_cfg.vad_rms_threshold)
-                                        })
-                                        .map(|t| t.to_vec())
-                                {
-                                    pending_utterance = Some(trimmed);
-                                    speech_buf.clear();
-                                    vad.reset();
-                                    in_speech = false;
-                                    early_detector.reset();
-                                    append_log(
-                                        "INFO",
-                                        "Early pause detected (250ms); dispatching utterance",
-                                    );
+                                if in_speech && !in_post_action_cooldown() {
+                                    let _ = early_detector.feed(&frame);
                                 }
                             }
                         }
@@ -594,77 +664,10 @@ pub fn spawn_runtime_workers(
                         let Some(utterance) = pending_utterance else {
                             continue;
                         };
-                        let Ok(key) = vault::read_secret("gemini", "default") else {
-                            pending_barge_in = false;
-                            let _ = voice_ui_tx.send(UiEvent::Status {
-                                message: "Heard speech — paste & verify a Gemini API key first."
-                                    .to_string(),
-                            });
-                            continue;
-                        };
-                        let _ = voice_ui_tx.send(UiEvent::Status {
-                            message: "Transcribing voice command...".to_string(),
-                        });
-                        let model = {
-                            let cfg = voice_planner_config.read().await;
-                            if cfg.provider == zerodrag_llm::ProviderKind::Gemini
-                                && !cfg.model.trim().is_empty()
-                            {
-                                cfg.model.clone()
-                            } else {
-                                zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
-                            }
-                        };
-                        let transcribe_res = if live_voice_enabled {
-                            match live_session.transcribe(&key, &live_model, &utterance).await {
-                                Ok(t) => Ok(t),
-                                Err(live_err) => {
-                                    append_log(
-                                        "WARN",
-                                        &format!("Live WS fallback to REST: {live_err}"),
-                                    );
-                                    crate::planner::transcribe_pcm16_with_model(
-                                        &key, &model, &utterance,
-                                    )
-                                    .await
-                                }
-                            }
-                        } else {
-                            crate::planner::transcribe_pcm16_with_model(&key, &model, &utterance)
-                                .await
-                        };
-                        match transcribe_res {
-                            Ok(goal) if is_noise_transcript(&goal) => {
-                                pending_barge_in = false;
-                                let _ = voice_ui_tx.send(UiEvent::Status {
-                                    message: "Listening...".to_string(),
-                                });
-                            }
-                            Ok(goal) => {
-                                if pending_barge_in {
-                                    pending_barge_in = false;
-                                    voice_safety
-                                        .abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
-                                    let _ = voice_ui_tx.send(UiEvent::Status {
-                                        message: "Barge-in: interrupted current action."
-                                            .to_string(),
-                                    });
-                                }
-                                let _ = voice_ui_tx.send(UiEvent::Status {
-                                    message: format!("Heard: \"{goal}\""),
-                                });
-                                let mode = active_mode
-                                    .lock()
-                                    .map(|m| m.clone())
-                                    .unwrap_or_else(|_| "Guide".to_string());
-                                let _ = voice_goal_tx.send((goal, mode));
-                            }
-                            Err(err) => {
-                                pending_barge_in = false;
-                                let _ = voice_ui_tx.send(UiEvent::Status {
-                                    message: format!("Voice skipped: {err}"),
-                                });
-                            }
+                        let was_barge_in = pending_barge_in;
+                        pending_barge_in = false;
+                        if stt_tx.try_send((utterance, was_barge_in)).is_err() {
+                            append_log("WARN", "Transcription queue full; dropped stale utterance");
                         }
                     }
                 });

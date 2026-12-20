@@ -1,3 +1,5 @@
+use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -8,6 +10,7 @@ use zerodrag_win::vault;
 const GOOGLE_VAULT_PROVIDER: &str = "google_workspace";
 const GOOGLE_VAULT_PROFILE: &str = "oauth_access_token";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_CSV_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CSV_ROWS: usize = 200;
 const MAX_ERROR_BODY_LEN: usize = 500;
 
@@ -28,11 +31,16 @@ pub fn read_google_oauth_token() -> Result<String, String> {
     }
 }
 
-fn build_http_client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+fn http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let built = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .build()
-        .map_err(|err| format!("Failed to initialize HTTP client: {err}"))
+        .map_err(|err| format!("Failed to initialize HTTP client: {err}"))?;
+    Ok(CLIENT.get_or_init(|| built))
 }
 
 fn percent_encode_path_segment(input: &str) -> String {
@@ -103,11 +111,31 @@ pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
     if trimmed.is_empty() {
         return Err("CSV path must not be empty.".into());
     }
-    let content = std::fs::read_to_string(trimmed)
+    let file_path = Path::new(trimmed);
+    let is_csv = file_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"));
+    if !is_csv {
+        return Err(format!("Only .csv files are supported (got '{trimmed}')."));
+    }
+    let meta = std::fs::metadata(file_path)
+        .map_err(|err| format!("Failed to read CSV file '{trimmed}': {err}"))?;
+    if meta.len() > MAX_CSV_BYTES {
+        return Err(format!(
+            "CSV file '{trimmed}' exceeds maximum size of {MAX_CSV_BYTES} bytes ({} bytes).",
+            meta.len()
+        ));
+    }
+    let content = std::fs::read_to_string(file_path)
         .map_err(|err| format!("Failed to read CSV file '{trimmed}': {err}"))?;
 
     let limit = max_rows.min(MAX_CSV_ROWS);
-    let mut lines = content.lines().filter(|l| !l.trim().is_empty());
+    let mut lines = content
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(&content)
+        .lines()
+        .filter(|l| !l.trim().is_empty());
     let Some(header_line) = lines.next() else {
         return Ok(json!({
             "headers": [],
@@ -157,7 +185,7 @@ async fn send_json_request(req: reqwest::RequestBuilder, label: &str) -> Result<
 /// Lists Gmail threads for the authenticated user (read-only).
 pub async fn gmail_list_threads(max_results: u32) -> Result<Value, String> {
     let token = read_google_oauth_token()?;
-    let client = build_http_client()?;
+    let client = http_client()?;
     let capped = max_results.clamp(1, 100);
     let url = format!("https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={capped}");
     send_json_request(client.get(url).bearer_auth(token), "gmail_list_threads").await
@@ -170,7 +198,7 @@ pub async fn gmail_get_message(message_id: &str) -> Result<Value, String> {
         return Err("message_id must not be empty.".into());
     }
     let token = read_google_oauth_token()?;
-    let client = build_http_client()?;
+    let client = http_client()?;
     let encoded_id = percent_encode_path_segment(id);
     let url = format!(
         "https://gmail.googleapis.com/gmail/v1/users/me/messages/{encoded_id}?format=metadata"
@@ -184,7 +212,7 @@ pub async fn gmail_create_draft(to: &str, subject: &str, body: &str) -> Result<V
         return Err("Recipient 'to' must not be empty.".into());
     }
     let token = read_google_oauth_token()?;
-    let client = build_http_client()?;
+    let client = http_client()?;
     let raw = build_gmail_draft_raw(to, subject, body);
     let payload = json!({
         "message": {
@@ -209,7 +237,7 @@ pub async fn sheets_read_range(spreadsheet_id: &str, range: &str) -> Result<Valu
         return Err("spreadsheet_id and range must not be empty.".into());
     }
     let token = read_google_oauth_token()?;
-    let client = build_http_client()?;
+    let client = http_client()?;
     let encoded_id = percent_encode_path_segment(id);
     let encoded_range = percent_encode_path_segment(rng);
     let url = format!(
@@ -230,7 +258,7 @@ pub async fn sheets_update_range(
         return Err("spreadsheet_id and range must not be empty.".into());
     }
     let token = read_google_oauth_token()?;
-    let client = build_http_client()?;
+    let client = http_client()?;
     let encoded_id = percent_encode_path_segment(id);
     let encoded_range = percent_encode_path_segment(rng);
     let url = format!(

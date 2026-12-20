@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -212,6 +213,8 @@ impl AnthropicClient {
         }
 
         let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
             .build()
             .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
 
@@ -416,7 +419,7 @@ pub fn parse_anthropic_sse_line(
 
 struct SseLineStream<S> {
     inner: S,
-    buffer: String,
+    buffer: Vec<u8>,
     api_key: String,
     pending: VecDeque<Result<String, ProviderError>>,
     finished: bool,
@@ -426,7 +429,7 @@ impl<S> SseLineStream<S> {
     fn new(inner: S, api_key: String) -> Self {
         Self {
             inner,
-            buffer: String::new(),
+            buffer: Vec::new(),
             api_key,
             pending: VecDeque::new(),
             finished: false,
@@ -434,9 +437,13 @@ impl<S> SseLineStream<S> {
     }
 
     fn drain_complete_lines(&mut self) {
-        while let Some(pos) = self.buffer.find('\n') {
-            let line = self.buffer[..pos].trim_end_matches('\r').to_string();
-            self.buffer.drain(..=pos);
+        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
+            let mut raw_line: Vec<u8> = self.buffer.drain(..=pos).collect();
+            raw_line.pop();
+            if raw_line.last() == Some(&b'\r') {
+                raw_line.pop();
+            }
+            let line = String::from_utf8_lossy(&raw_line);
             match parse_anthropic_sse_line(&line, &self.api_key) {
                 Ok(Some(AnthropicSseEvent::TextDelta(text))) if !text.is_empty() => {
                     self.pending.push_back(Ok(text));
@@ -471,8 +478,7 @@ where
 
             match Pin::new(&mut self.inner).poll_next(cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
-                    let chunk = String::from_utf8_lossy(&bytes);
-                    self.buffer.push_str(&chunk);
+                    self.buffer.extend_from_slice(&bytes);
                     self.drain_complete_lines();
                 }
                 Poll::Ready(Some(Err(e))) => {
@@ -481,14 +487,24 @@ where
                     return Poll::Ready(Some(Err(ProviderError::Transport(err_msg))));
                 }
                 Poll::Ready(None) => {
-                    if !self.buffer.trim().is_empty() {
-                        let tail = std::mem::take(&mut self.buffer);
-                        let line = tail.trim_end_matches('\r');
-                        if let Ok(Some(AnthropicSseEvent::TextDelta(text))) =
-                            parse_anthropic_sse_line(line, &self.api_key)
-                            && !text.is_empty()
-                        {
-                            self.pending.push_back(Ok(text));
+                    if !self.buffer.is_empty() {
+                        let mut tail = std::mem::take(&mut self.buffer);
+                        if tail.last() == Some(&b'\r') {
+                            tail.pop();
+                        }
+                        let line = String::from_utf8_lossy(&tail);
+                        if !line.trim().is_empty() {
+                            match parse_anthropic_sse_line(&line, &self.api_key) {
+                                Ok(Some(AnthropicSseEvent::TextDelta(text)))
+                                    if !text.is_empty() =>
+                                {
+                                    self.pending.push_back(Ok(text));
+                                }
+                                Ok(_) => {}
+                                Err(e) => {
+                                    self.pending.push_back(Err(e));
+                                }
+                            }
                         }
                     }
                     self.finished = true;

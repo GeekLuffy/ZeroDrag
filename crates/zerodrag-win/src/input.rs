@@ -316,8 +316,10 @@ impl InputInjector for WinInputInjector {
                                 },
                             },
                         ];
-                        unsafe {
-                            SendInput(&enter_seq, std::mem::size_of::<INPUT>() as i32);
+                        let sent =
+                            unsafe { SendInput(&enter_seq, std::mem::size_of::<INPUT>() as i32) };
+                        if sent == 0 {
+                            return Err("SendInput failed for trailing Enter".into());
                         }
                     }
                     Ok(())
@@ -377,7 +379,9 @@ impl InputInjector for WinInputInjector {
                         use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
                         let mut start = POINT::default();
-                        if unsafe { GetCursorPos(&mut start) }.is_ok() {
+                        if unsafe { GetCursorPos(&mut start) }.is_ok()
+                            && ((start.x - *x).abs() > 2 || (start.y - *y).abs() > 2)
+                        {
                             const STEPS: i32 = 18;
                             for step in 1..STEPS {
                                 self.ensure_safe()?;
@@ -387,8 +391,10 @@ impl InputInjector for WinInputInjector {
                                 let iy = start.y + ((*y - start.y) as f64 * eased).round() as i32;
                                 let (inx, iny) = normalize_virtual_coord(ix, iy, vx, vy, vw, vh);
                                 let mv = [make_mouse_at(inx, iny, MOUSEEVENTF_MOVE)];
-                                unsafe {
-                                    let _ = SendInput(&mv, std::mem::size_of::<INPUT>() as i32);
+                                let sent =
+                                    unsafe { SendInput(&mv, std::mem::size_of::<INPUT>() as i32) };
+                                if sent == 0 {
+                                    break;
                                 }
                                 tokio::time::sleep(Duration::from_millis(12)).await;
                             }
@@ -488,7 +494,10 @@ impl InputInjector for WinInputInjector {
                 crate::uia::focus_window_by_query(title).map(|_| ())
             }
             ActionCommand::CloseWindow { title } => {
-                crate::uia::focus_window_by_query(title).map(|_| ())?;
+                let info = crate::uia::focus_window_by_query(title)?;
+                if !info.is_foreground {
+                    return Err(format!("could not focus \"{title}\" before closing"));
+                }
                 self.send_vk_combo(&[0x12, 0x73]).await // VK_MENU + VK_F4
             }
             ActionCommand::InvokeElement { name } => {
@@ -611,11 +620,21 @@ fn set_system_volume_percent(percent: u8) -> Result<(), String> {
         IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
     };
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
 
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _guard = ComGuard(hr.is_ok());
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator failed: {e}"))?;
@@ -759,12 +778,13 @@ pub fn pack_lparam(x: i32, y: i32) -> isize {
 pub fn post_click_at_screen_point(screen_x: i32, screen_y: i32) -> Result<(), String> {
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::{LPARAM, POINT, RECT, WPARAM};
+        use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+        use windows::Win32::Graphics::Gdi::ScreenToClient;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowRect, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
+            PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
         };
 
-        let pt = POINT {
+        let mut pt = POINT {
             x: screen_x,
             y: screen_y,
         };
@@ -775,9 +795,10 @@ pub fn post_click_at_screen_point(screen_x: i32, screen_y: i32) -> Result<(), St
                     "WindowFromPoint returned null at ({screen_x}, {screen_y})"
                 ));
             }
-            let mut rect = RECT::default();
-            GetWindowRect(hwnd, &mut rect).map_err(|e| format!("GetWindowRect failed: {e}"))?;
-            let lparam = LPARAM(pack_lparam(screen_x - rect.left, screen_y - rect.top));
+            if !ScreenToClient(hwnd, &mut pt).as_bool() {
+                return Err("ScreenToClient failed".into());
+            }
+            let lparam = LPARAM(pack_lparam(pt.x, pt.y));
             const MK_LBUTTON: usize = 0x0001;
             PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(MK_LBUTTON), lparam)
                 .map_err(|e| format!("PostMessageW(WM_LBUTTONDOWN) failed: {e}"))?;

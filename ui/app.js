@@ -46,7 +46,8 @@
     else document.documentElement.setAttribute("data-accent", accent);
     const clampedOpacity = Number.isFinite(opacity) ? Math.min(100, Math.max(70, opacity)) : 100;
     document.documentElement.style.setProperty("--ui-opacity", (clampedOpacity / 100).toFixed(2));
-    document.documentElement.style.fontSize = `${(Number(scale) / 100 * 13).toFixed(2)}px`;
+    const scaleRatio = Math.min(1.25, Math.max(0.85, (Number(scale) || 100) / 100));
+    document.documentElement.style.setProperty("--ui-scale", scaleRatio.toFixed(2));
     const opInput = document.getElementById("cfgOpacity");
     const opVal = document.getElementById("opacityValue");
     if (opInput) opInput.value = String(clampedOpacity);
@@ -246,8 +247,12 @@
         : `<div class="empty-state">No visible windows enumerated.</div>`;
       container.querySelectorAll(".focus-win-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
-          await invoke("focus_window", { query: btn.dataset.title });
-          refreshWindows();
+          try {
+            await invoke("focus_window", { query: btn.dataset.title });
+            refreshWindows();
+          } catch (e) {
+            appendLog("error", `Focus window failed: ${e}`);
+          }
         });
       });
     } catch (e) {
@@ -423,7 +428,9 @@
     });
     document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
     window.addEventListener("keydown", (e) => {
-      if (e.ctrlKey && e.key >= "1" && e.key <= "5") {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key >= "1" && e.key <= "5") {
+        e.preventDefault();
+        if (hudActive) setHudMode(false);
         const map = { "1": "command", "2": "logs", "3": "byok", "4": "windows", "5": "settings" };
         switchPage(map[e.key]);
       }
@@ -474,20 +481,36 @@
       if (!goal || !invoke) return;
       input.value = "";
       appendLog("info", `Goal: ${goal}`);
-      await invoke("submit_goal", { goal });
+      try {
+        await invoke("submit_goal", { goal });
+      } catch (err) {
+        appendLog("error", `Submit goal failed: ${err}`);
+      }
     });
 
     document.getElementById("stopAgentBtn").addEventListener("click", async () => {
       appendLog("abort", "Stop requested from UI");
       setStatus("Stopping...");
-      if (invoke) await invoke("abort_agent");
+      if (invoke) {
+        try {
+          await invoke("abort_agent");
+        } catch (err) {
+          appendLog("error", `Abort failed: ${err}`);
+        }
+      }
     });
 
     document.querySelectorAll(".chip[data-goal]").forEach((c) => {
       c.addEventListener("click", async () => {
         const goal = c.dataset.goal;
         appendLog("info", `Goal: ${goal}`);
-        if (invoke) await invoke("submit_goal", { goal });
+        if (invoke) {
+          try {
+            await invoke("submit_goal", { goal });
+          } catch (err) {
+            appendLog("error", `Submit goal failed: ${err}`);
+          }
+        }
       });
     });
 
@@ -529,24 +552,31 @@
         renderStreams();
       });
     });
+    let copyTimer = null;
     document.getElementById("copyLogsBtn").addEventListener("click", async () => {
       const btn = document.getElementById("copyLogsBtn");
       const text = document.getElementById("logStream").innerText.trim();
       if (!text) return;
+      clearTimeout(copyTimer);
       try {
         await navigator.clipboard.writeText(text);
-        const prev = btn.textContent;
         btn.textContent = "Copied ✓";
-        setTimeout(() => { btn.textContent = prev; }, 1400);
+        copyTimer = setTimeout(() => { btn.textContent = "Copy"; }, 1400);
       } catch {
         btn.textContent = "Failed";
-        setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+        copyTimer = setTimeout(() => { btn.textContent = "Copy"; }, 1400);
       }
     });
     document.getElementById("clearLogsBtn").addEventListener("click", async () => {
       state.logs = [];
       renderStreams();
-      if (invoke) await invoke("clear_logs");
+      if (invoke) {
+        try {
+          await invoke("clear_logs");
+        } catch (err) {
+          appendLog("error", `Clear logs failed: ${err}`);
+        }
+      }
     });
 
     // BYOK & Router actions
@@ -635,6 +665,7 @@
 
     // GitHub Releases update checker + bottom-right update toast
     let latestReleaseUrl = "";
+    let currentUpdateTag = "";
     let dismissedUpdateTag = "";
     const updateStatusText = document.getElementById("updateStatusText");
     const checkUpdateBtn = document.getElementById("checkUpdateBtn");
@@ -700,6 +731,7 @@
           openUpdateBtn.classList.toggle("hidden", !res.update_available);
         }
         if (res.update_available) {
+          currentUpdateTag = res.latest_version || "";
           appendLog("info", `ZeroDrag update available: ${res.latest_version}`);
           if (res.latest_version !== dismissedUpdateTag || manual) {
             if (updateToastTitle) updateToastTitle.textContent = `Update available · ${res.latest_version}`;
@@ -717,8 +749,7 @@
     openUpdateBtn?.addEventListener("click", performUpdateInstall);
     updateToastInstallBtn?.addEventListener("click", performUpdateInstall);
     updateToastClose?.addEventListener("click", () => {
-      const m = (updateToastTitle?.textContent || "").match(/v[\d.]+/);
-      if (m) dismissedUpdateTag = m[0];
+      dismissedUpdateTag = currentUpdateTag;
       updateToast?.classList.add("hidden");
     });
     updateToastChangelogBtn?.addEventListener("click", async () => {
@@ -871,6 +902,17 @@
       }
     }
 
+    cfgShowCursorMovement?.addEventListener("change", () => {
+      if (cfgShowCursorMovement.checked && cfgBackgroundMode) {
+        cfgBackgroundMode.checked = false;
+      }
+    });
+    cfgBackgroundMode?.addEventListener("change", () => {
+      if (cfgBackgroundMode.checked && cfgShowCursorMovement) {
+        cfgShowCursorMovement.checked = false;
+      }
+    });
+
     [
       cfgFastPathEnabled,
       cfgLiveVoiceEnabled,
@@ -926,7 +968,8 @@
     document.querySelectorAll(".scale-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const s = btn.dataset.scale || "100";
-        document.documentElement.style.fontSize = `${(Number(s) / 100 * 13).toFixed(2)}px`;
+        const scaleRatio = Math.min(1.25, Math.max(0.85, (Number(s) || 100) / 100));
+        document.documentElement.style.setProperty("--ui-scale", scaleRatio.toFixed(2));
         localStorage.setItem("zd.scale", s);
         document.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b === btn));
       });
@@ -983,9 +1026,11 @@
           appendLog("action", `Executed: ${p.line}`);
           refreshUia();
         } else if (p.kind === "error") {
+          document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Error";
           appendLog("error", p.message);
         } else if (p.kind === "aborted") {
+          document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Aborted";
           appendLog("error", `ABORTED: ${p.message}`);
         } else if (p.kind === "confirm") {

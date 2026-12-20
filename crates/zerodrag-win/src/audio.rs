@@ -427,6 +427,50 @@ fn compute_rms_i16(samples: &[i16]) -> f32 {
     (sum_sq / samples.len() as f64).sqrt() as f32
 }
 
+/// Stateful linear resampler preserving fractional phase and boundary sample across packets.
+#[derive(Debug, Default, Clone)]
+pub struct ResamplerState {
+    phase: f64,
+    last_sample: Option<f32>,
+}
+
+impl ResamplerState {
+    pub fn process(&mut self, samples: &[f32], src_rate: u32, dst_rate: u32) -> Vec<i16> {
+        if samples.is_empty() || src_rate == 0 || dst_rate == 0 {
+            return Vec::new();
+        }
+        if src_rate == dst_rate {
+            self.phase = 0.0;
+            self.last_sample = samples.last().copied();
+            return samples
+                .iter()
+                .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+                .collect();
+        }
+        let ratio = f64::from(src_rate) / f64::from(dst_rate);
+        let est = ((samples.len() as f64) / ratio).ceil() as usize + 1;
+        let mut out = Vec::with_capacity(est);
+        let mut pos = self.phase;
+        let len_f = samples.len() as f64;
+        while pos < len_f {
+            let idx = pos.floor() as isize;
+            let frac = (pos - idx as f64) as f32;
+            let s0 = if idx < 0 {
+                self.last_sample.unwrap_or(samples[0])
+            } else {
+                samples[idx as usize]
+            };
+            let s1 = samples.get((idx + 1) as usize).copied().unwrap_or(s0);
+            let interp = s0 + (s1 - s0) * frac;
+            out.push((interp.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+            pos += ratio;
+        }
+        self.phase = pos - len_f;
+        self.last_sample = samples.last().copied();
+        out
+    }
+}
+
 /// Linearly resamples mono `f32` samples from `src_rate` Hz to `dst_rate` Hz and quantizes to PCM-16.
 pub fn downsample_mono_f32_to_pcm16(samples: &[f32], src_rate: u32, dst_rate: u32) -> Vec<i16> {
     if samples.is_empty() || src_rate == 0 || dst_rate == 0 {
@@ -559,6 +603,7 @@ pub struct WasapiCapture {
     config: AudioConfig,
     src_sample_rate: u32,
     auto_gain: AutoGain,
+    resampler: ResamplerState,
     #[cfg(windows)]
     inner: windows_impl::WasapiInner,
 }
@@ -575,6 +620,7 @@ impl WasapiCapture {
                 config,
                 src_sample_rate,
                 auto_gain: AutoGain::default(),
+                resampler: ResamplerState::default(),
                 inner,
             })
         }
@@ -626,8 +672,8 @@ impl WasapiCapture {
                                 new_device = ?latest_id,
                                 "Default capture endpoint changed; switching WASAPI stream"
                             );
-                            capture.stop();
                             if let Ok(new_cap) = Self::open(config.clone()) {
+                                capture.stop();
                                 capture = new_cap;
                                 continue;
                             }
@@ -732,11 +778,9 @@ impl WasapiCapture {
         {
             let mut mono_f32 = self.inner.read_available_mono_f32()?;
             self.auto_gain.process_in_place(&mut mono_f32);
-            Ok(downsample_mono_f32_to_pcm16(
-                &mono_f32,
-                self.src_sample_rate,
-                self.config.sample_rate_hz,
-            ))
+            Ok(self
+                .resampler
+                .process(&mono_f32, self.src_sample_rate, self.config.sample_rate_hz))
         }
         #[cfg(not(windows))]
         {

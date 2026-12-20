@@ -210,3 +210,104 @@ fn version_matches_across_cargo_tauri_and_ui() {
         "CHANGELOG.md must contain section for {ver}"
     );
 }
+
+#[test]
+fn update_toast_and_island_confirm_are_wired() {
+    let html = read_repo_file("ui/index.html");
+    let css = read_repo_file("ui/styles.css");
+    let app_js = read_repo_file("ui/app.js");
+    let island_html = read_repo_file("ui/island.html");
+    let island_js = read_repo_file("ui/island.js");
+    let conf_raw = read_repo_file("crates/zerodrag-app/tauri.conf.json");
+    let conf: serde_json::Value =
+        serde_json::from_str(&conf_raw).expect("tauri.conf.json must be valid JSON");
+
+    // Toast markup, HUD suppression, and update command hooks.
+    assert!(html.contains("id=\"updateToast\""));
+    assert!(html.contains("role=\"status\""));
+    assert!(css.contains("body.hud-mode .update-toast"));
+    assert!(app_js.contains("currentUpdateTag"));
+    for cmd in ["check_for_update", "install_update", "open_release_url"] {
+        assert!(
+            app_js.contains(&format!("\"{cmd}\"")),
+            "ui/app.js should invoke {cmd}"
+        );
+    }
+
+    // Island window flags & inline Allow/Deny controls.
+    let island = conf["app"]["windows"]
+        .as_array()
+        .expect("windows must be array")
+        .iter()
+        .find(|w| w["label"].as_str() == Some("island"))
+        .expect("island window missing");
+    assert_eq!(island["url"].as_str(), Some("island.html"));
+    assert_eq!(island["decorations"].as_bool(), Some(false));
+    assert_eq!(island["transparent"].as_bool(), Some(true));
+    assert!(island_html.contains("logo.svg") && island_html.contains("island.js"));
+    assert!(island_js.contains("APPROVE_SETTLE_MS"));
+    for ev in ["confirm", "status", "executed", "error", "aborted"] {
+        assert!(
+            island_js.contains(&format!("\"{ev}\"")),
+            "ui/island.js should handle event kind {ev}"
+        );
+    }
+}
+
+#[test]
+fn settings_permissions_routines_and_privacy_are_wired() {
+    let html = read_repo_file("ui/index.html");
+    let css = read_repo_file("ui/styles.css");
+
+    assert!(html.contains("id=\"permissionModeGroup\""));
+    assert!(html.contains("role=\"radiogroup\""));
+    for perm in ["request_review", "auto", "turbo"] {
+        assert!(
+            html.contains(&format!("data-perm=\"{perm}\"")),
+            "missing permission option {perm}"
+        );
+    }
+    assert!(html.contains("id=\"routineList\"") && html.contains("id=\"refreshRoutinesBtn\""));
+    assert!(css.contains(".routine-list"));
+    assert!(html.contains("data-settings-tab=\"privacy\""));
+    assert!(html.contains("data-settings-pane=\"privacy\""));
+    for id in [
+        "cfgPrivateCapture",
+        "cfgExcludedApps",
+        "cfgAppNotes",
+        "cfgCustomAliases",
+    ] {
+        assert!(html.contains(&format!("id=\"{id}\"")), "missing #{id}");
+    }
+}
+
+#[test]
+fn every_invoke_command_is_registered_in_main() {
+    let main_rs = read_repo_file("crates/zerodrag-app/src/main.rs");
+    let app_js = read_repo_file("ui/app.js");
+    let island_js = read_repo_file("ui/island.js");
+
+    let start = main_rs
+        .find("tauri::generate_handler![")
+        .expect("missing tauri::generate_handler! in main.rs");
+    let rest = &main_rs[start + "tauri::generate_handler![".len()..];
+    let end = rest.find(']').expect("unterminated generate_handler!");
+    let handlers: BTreeSet<String> = rest[..end]
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut invokes = extract_quoted_args(&app_js, "invoke(");
+    invokes.extend(extract_quoted_args(&island_js, "invoke("));
+    assert!(!invokes.is_empty(), "expected invoke() calls in UI JS");
+
+    let missing: Vec<String> = invokes
+        .into_iter()
+        .filter(|cmd| !handlers.contains(cmd))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "UI invokes unregistered Tauri commands: {missing:?}"
+    );
+}

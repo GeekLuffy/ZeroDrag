@@ -30,6 +30,7 @@
     try {
       await invoke("approve_pending_action");
     } catch (e) {
+      setConfirmMode(true);
       text.textContent = `Approve failed: ${e}`;
       dot.className = "dot error";
     }
@@ -77,6 +78,6 @@
         dot.className = "dot active";
         setConfirmMode(true);
       }
-    });
+    }).catch(() => {});
   }
 })();
