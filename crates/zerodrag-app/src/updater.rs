@@ -19,6 +19,7 @@ pub struct UpdateStatus {
     pub update_available: bool,
     pub release_url: String,
     pub message: String,
+    pub release_notes: Option<String>,
 }
 
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -202,6 +203,7 @@ pub async fn check_github_releases() -> UpdateStatus {
                 update_available: false,
                 release_url: RELEASES_FALLBACK_URL.to_string(),
                 message: format!("Update check client error: {e}"),
+                release_notes: None,
             };
         }
     };
@@ -220,6 +222,7 @@ pub async fn check_github_releases() -> UpdateStatus {
                 update_available: false,
                 release_url: RELEASES_FALLBACK_URL.to_string(),
                 message: "Offline or GitHub unreachable".to_string(),
+                release_notes: None,
             };
         }
     };
@@ -231,6 +234,7 @@ pub async fn check_github_releases() -> UpdateStatus {
             update_available: false,
             release_url: RELEASES_FALLBACK_URL.to_string(),
             message: format!("v{CURRENT_VERSION} (no releases published yet)"),
+            release_notes: None,
         };
     }
 
@@ -241,6 +245,7 @@ pub async fn check_github_releases() -> UpdateStatus {
             update_available: false,
             release_url: RELEASES_FALLBACK_URL.to_string(),
             message: format!("GitHub check returned HTTP {}", resp.status().as_u16()),
+            release_notes: None,
         };
     }
 
@@ -253,6 +258,7 @@ pub async fn check_github_releases() -> UpdateStatus {
                 update_available: false,
                 release_url: RELEASES_FALLBACK_URL.to_string(),
                 message: format!("Invalid release response: {e}"),
+                release_notes: None,
             };
         }
     };
@@ -271,6 +277,7 @@ pub async fn check_github_releases() -> UpdateStatus {
             update_available: false,
             release_url: html_url,
             message: format!("v{CURRENT_VERSION} (up to date)"),
+            release_notes: None,
         };
     }
 
@@ -281,12 +288,26 @@ pub async fn check_github_releases() -> UpdateStatus {
         format!("v{CURRENT_VERSION} (up to date)")
     };
 
+    let release_notes = body["body"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let truncated: String = s.chars().take(360).collect();
+            if s.chars().count() > 360 {
+                format!("{truncated}...")
+            } else {
+                truncated
+            }
+        });
+
     UpdateStatus {
         current_version: CURRENT_VERSION.to_string(),
         latest_version: Some(tag),
         update_available: available,
         release_url: html_url,
         message,
+        release_notes,
     }
 }
 

@@ -633,11 +633,58 @@
       if (e.key === "Escape") closeBrandMenu();
     });
 
-    // GitHub Releases update checker
+    // GitHub Releases update checker + bottom-right update toast
     let latestReleaseUrl = "";
+    let dismissedUpdateTag = "";
     const updateStatusText = document.getElementById("updateStatusText");
     const checkUpdateBtn = document.getElementById("checkUpdateBtn");
     const openUpdateBtn = document.getElementById("openUpdateBtn");
+    const updateToast = document.getElementById("updateToast");
+    const updateToastTitle = document.getElementById("updateToastTitle");
+    const updateToastNotes = document.getElementById("updateToastNotes");
+    const updateToastClose = document.getElementById("updateToastClose");
+    const updateToastInstallBtn = document.getElementById("updateToastInstallBtn");
+    const updateToastChangelogBtn = document.getElementById("updateToastChangelogBtn");
+
+    function formatShortNotes(raw) {
+      const cleaned = String(raw || "")
+        .replace(/[#*`]/g, "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(" · ");
+      if (!cleaned) return "A new version of ZeroDrag is ready to install.";
+      return cleaned.length > 150 ? `${cleaned.slice(0, 147)}...` : cleaned;
+    }
+
+    async function performUpdateInstall() {
+      if (!invoke) return;
+      if (openUpdateBtn) openUpdateBtn.disabled = true;
+      if (updateToastInstallBtn) updateToastInstallBtn.disabled = true;
+      if (updateStatusText) updateStatusText.textContent = "Downloading & verifying SHA-256...";
+      if (updateToastNotes) updateToastNotes.textContent = "Downloading & verifying SHA-256...";
+      try {
+        const msg = await invoke("install_update");
+        if (updateStatusText) updateStatusText.textContent = msg;
+        if (updateToastTitle) updateToastTitle.textContent = "Update ready";
+        if (updateToastNotes) updateToastNotes.textContent = msg;
+        appendLog("info", msg);
+        openUpdateBtn?.classList.add("hidden");
+        updateToastInstallBtn?.classList.add("hidden");
+        updateToast?.classList.remove("hidden");
+      } catch (e) {
+        if (updateStatusText) updateStatusText.textContent = "Auto-update failed — opening release page";
+        if (updateToastNotes) updateToastNotes.textContent = "Auto-update failed — opening release page.";
+        appendLog("error", `Auto-update failed: ${e}`);
+        if (latestReleaseUrl) {
+          try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
+        }
+      } finally {
+        if (openUpdateBtn) openUpdateBtn.disabled = false;
+        if (updateToastInstallBtn) updateToastInstallBtn.disabled = false;
+      }
+    }
 
     async function runUpdateCheck(manual = false) {
       if (!invoke || !updateStatusText) return;
@@ -654,6 +701,12 @@
         }
         if (res.update_available) {
           appendLog("info", `ZeroDrag update available: ${res.latest_version}`);
+          if (res.latest_version !== dismissedUpdateTag || manual) {
+            if (updateToastTitle) updateToastTitle.textContent = `Update available · ${res.latest_version}`;
+            if (updateToastNotes) updateToastNotes.textContent = formatShortNotes(res.release_notes);
+            updateToastInstallBtn?.classList.remove("hidden");
+            updateToast?.classList.remove("hidden");
+          }
         }
       } catch (e) {
         if (manual) updateStatusText.textContent = `Check failed`;
@@ -661,24 +714,16 @@
     }
 
     checkUpdateBtn?.addEventListener("click", () => runUpdateCheck(true));
-    openUpdateBtn?.addEventListener("click", async () => {
-      if (!invoke) return;
-      openUpdateBtn.disabled = true;
-      updateStatusText.textContent = "Downloading & verifying SHA-256...";
-      try {
-        const msg = await invoke("install_update");
-        updateStatusText.textContent = msg;
-        appendLog("info", msg);
-        openUpdateBtn.classList.add("hidden");
-      } catch (e) {
-        updateStatusText.textContent = `Auto-update failed — opening release page`;
-        appendLog("error", `Auto-update failed: ${e}`);
-        if (latestReleaseUrl) {
-          try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
-        }
-      } finally {
-        openUpdateBtn.disabled = false;
-      }
+    openUpdateBtn?.addEventListener("click", performUpdateInstall);
+    updateToastInstallBtn?.addEventListener("click", performUpdateInstall);
+    updateToastClose?.addEventListener("click", () => {
+      const m = (updateToastTitle?.textContent || "").match(/v[\d.]+/);
+      if (m) dismissedUpdateTag = m[0];
+      updateToast?.classList.add("hidden");
+    });
+    updateToastChangelogBtn?.addEventListener("click", async () => {
+      if (!invoke || !latestReleaseUrl) return;
+      try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
     });
 
     // Dedicated Settings page with sidebar tabs + auto-save (preserves all unexposed UserConfig fields)

@@ -676,6 +676,20 @@
         </button>
       </div>
     </nav>
+
+    <!-- Bottom-right Update Toast Popup -->
+    <aside id="updateToast" class="update-toast hidden" role="status" aria-live="polite" aria-label="Update available">
+      <div class="update-toast-head">
+        <span class="update-toast-dot" aria-hidden="true"></span>
+        <strong id="updateToastTitle">Update available</strong>
+        <button id="updateToastClose" type="button" class="update-toast-close" aria-label="Dismiss update notification">×</button>
+      </div>
+      <p id="updateToastNotes" class="update-toast-notes">A new version of ZeroDrag is ready to install.</p>
+      <div class="update-toast-actions">
+        <button id="updateToastInstallBtn" type="button" class="btn btn-xs btn-primary">Update now</button>
+        <button id="updateToastChangelogBtn" type="button" class="btn btn-xs btn-ghost">Changelog</button>
+      </div>
+    </aside>
   </div>
 
   <script src="app.js"></script>
