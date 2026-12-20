@@ -930,6 +930,9 @@
         if (!p) return;
         if (p.kind === "status") {
           document.getElementById("statusText").textContent = p.message;
+          if (p.message === "Approved action." || p.message === "Action cancelled.") {
+            document.getElementById("approvalCard").classList.add("hidden");
+          }
           appendLog("info", p.message);
         } else if (p.kind === "executed") {
           appendLog("action", `Executed: ${p.line}`);

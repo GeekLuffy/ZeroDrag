@@ -288,7 +288,10 @@ fn element_center(id: usize, bounds: [i32; 4]) -> Result<(i32, i32), String> {
 }
 
 #[tauri::command]
-async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(), String> {
+async fn approve_pending_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     let line = state
         .pending_action
         .lock()
@@ -297,6 +300,12 @@ async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(),
     let Some(line) = line else {
         return Ok(());
     };
+    let _ = app.emit(
+        "zerodrag://event",
+        &UiEvent::Status {
+            message: "Approved action.".to_string(),
+        },
+    );
     let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
     let user_cfg = config::load_user_config();
     let mode = state
@@ -345,10 +354,19 @@ async fn approve_pending_action(state: tauri::State<'_, AppState>) -> Result<(),
 }
 
 #[tauri::command]
-fn reject_pending_action(state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn reject_pending_action(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
     if let Ok(mut guard) = state.pending_action.lock() {
         *guard = None;
     }
+    let _ = app.emit(
+        "zerodrag://event",
+        &UiEvent::Status {
+            message: "Action cancelled.".to_string(),
+        },
+    );
     Ok(())
 }
 
