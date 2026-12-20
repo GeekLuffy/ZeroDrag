@@ -289,9 +289,34 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 combo: "ctrl+shift+tab".into(),
             }));
         }
+        "reopen tab" | "reopen closed tab" | "reopen last tab" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+shift+t".into(),
+            }));
+        }
         "refresh" | "refresh page" | "reload" | "reload page" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "f5".into(),
+            }));
+        }
+        "hard refresh" | "hard reload" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "ctrl+shift+r".into(),
+            }));
+        }
+        "fullscreen" | "full screen" | "toggle fullscreen" | "toggle full screen" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "f11".into(),
+            }));
+        }
+        "page up" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "pageup".into(),
+            }));
+        }
+        "page down" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "pagedown".into(),
             }));
         }
         "go back" => {
@@ -418,6 +443,16 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 combo: "win+v".into(),
             }));
         }
+        "task view" | "open task view" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+tab".into(),
+            }));
+        }
+        "quick settings" | "open quick settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::Press {
+                combo: "win+a".into(),
+            }));
+        }
         "take screenshot" | "take a screenshot" | "screenshot" | "snip" | "open snipping tool" => {
             return Some(FastPathPlan::Single(ActionCommand::Press {
                 combo: "win+shift+s".into(),
@@ -468,6 +503,51 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 target: "ms-settings:batterysaver".into(),
             }));
         }
+        "open storage settings" | "storage settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:storagesense".into(),
+            }));
+        }
+        "open notification settings" | "notification settings" | "notifications settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:notifications".into(),
+            }));
+        }
+        "open privacy settings" | "privacy settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:privacy".into(),
+            }));
+        }
+        "open date and time settings" | "date and time settings" | "time settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:dateandtime".into(),
+            }));
+        }
+        "open personalization settings" | "personalization settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:personalization".into(),
+            }));
+        }
+        "open default apps" | "default apps" | "default apps settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:defaultapps".into(),
+            }));
+        }
+        "open vpn settings" | "vpn settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:network-vpn".into(),
+            }));
+        }
+        "open printer settings" | "printer settings" | "printers settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:printers".into(),
+            }));
+        }
+        "open about settings" | "about pc" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:about".into(),
+            }));
+        }
         "play pause" | "play/pause" | "pause" | "pause music" | "pause spotify" | "resume" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::PlayPause,
@@ -479,22 +559,23 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 action: MediaAction::Stop,
             }));
         }
-        "next track" | "skip song" => {
+        "next track" | "next song" | "skip song" | "skip track" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::Next,
             }));
         }
-        "previous track" | "prev track" => {
+        "previous track" | "prev track" | "previous song" | "prev song" | "last song"
+        | "last track" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::Prev,
             }));
         }
-        "snap left" => {
+        "snap left" | "snap window left" => {
             return Some(FastPathPlan::Single(ActionCommand::WindowSnap {
                 direction: SnapDirection::Left,
             }));
         }
-        "snap right" => {
+        "snap right" | "snap window right" => {
             return Some(FastPathPlan::Single(ActionCommand::WindowSnap {
                 direction: SnapDirection::Right,
             }));
@@ -1641,5 +1722,148 @@ mod tests {
             }))
         );
         assert_eq!(try_resolve_local("open localhost:abc"), None);
+    }
+
+    #[test]
+    fn resolves_expanded_settings_deep_links() {
+        let cases = [
+            ("open storage settings", "ms-settings:storagesense"),
+            ("storage settings", "ms-settings:storagesense"),
+            ("open notification settings", "ms-settings:notifications"),
+            ("notifications settings", "ms-settings:notifications"),
+            ("open privacy settings", "ms-settings:privacy"),
+            ("privacy settings.", "ms-settings:privacy"),
+            ("open date and time settings", "ms-settings:dateandtime"),
+            ("time settings", "ms-settings:dateandtime"),
+            (
+                "open personalization settings",
+                "ms-settings:personalization",
+            ),
+            ("default apps", "ms-settings:defaultapps"),
+            ("please open default apps", "ms-settings:defaultapps"),
+            ("open vpn settings", "ms-settings:network-vpn"),
+            ("vpn settings", "ms-settings:network-vpn"),
+            ("open printer settings", "ms-settings:printers"),
+            ("printers settings", "ms-settings:printers"),
+            ("open about settings", "ms-settings:about"),
+            ("about pc", "ms-settings:about"),
+        ];
+
+        for (input, target) in cases {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                    target: target.into(),
+                })),
+                "unexpected resolution for {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolves_expanded_browser_system_media_and_snap_commands() {
+        let press_cases = [
+            ("reopen tab", "ctrl+shift+t"),
+            ("reopen closed tab", "ctrl+shift+t"),
+            ("Reopen last tab.", "ctrl+shift+t"),
+            ("hard refresh", "ctrl+shift+r"),
+            ("hard reload", "ctrl+shift+r"),
+            ("fullscreen", "f11"),
+            ("toggle full screen", "f11"),
+            ("page up", "pageup"),
+            ("page down", "pagedown"),
+            ("task view", "win+tab"),
+            ("open task view", "win+tab"),
+            ("quick settings", "win+a"),
+            ("open quick settings", "win+a"),
+        ];
+        for (input, combo) in press_cases {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::Press {
+                    combo: combo.into(),
+                })),
+                "unexpected press resolution for {input:?}"
+            );
+        }
+
+        for input in ["next song", "skip track"] {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                    action: MediaAction::Next,
+                })),
+                "unexpected next media resolution for {input:?}"
+            );
+        }
+
+        for input in ["previous song", "prev song", "last song", "last track"] {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::MediaKey {
+                    action: MediaAction::Prev,
+                })),
+                "unexpected prev media resolution for {input:?}"
+            );
+        }
+
+        assert_eq!(
+            try_resolve_local("snap window left"),
+            Some(FastPathPlan::Single(ActionCommand::WindowSnap {
+                direction: SnapDirection::Left,
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("snap window right"),
+            Some(FastPathPlan::Single(ActionCommand::WindowSnap {
+                direction: SnapDirection::Right,
+            }))
+        );
+
+        let compound = try_resolve_local("snap window left, then reopen closed tab").unwrap();
+        assert_eq!(
+            compound,
+            FastPathPlan::Sequence {
+                steps: vec![
+                    FastPathStep {
+                        command: ActionCommand::WindowSnap {
+                            direction: SnapDirection::Left,
+                        },
+                        delay_ms: 300,
+                    },
+                    FastPathStep {
+                        command: ActionCommand::Press {
+                            combo: "ctrl+shift+t".into(),
+                        },
+                        delay_ms: 0,
+                    },
+                ],
+                done_summary:
+                    "Executed (local): window_snap \"left\"; Executed (local): press ctrl+shift+t"
+                        .into(),
+            }
+        );
+    }
+
+    #[test]
+    fn guards_ambiguous_variants_of_expanded_commands() {
+        let non_matches = [
+            "open the privacy policy",
+            "click next song",
+            "storage settings?",
+            "reopen closed tab?",
+            "check vpn status",
+            "show me the printers on screen",
+            "fullscreen video on youtube",
+            "snap window left and write a note",
+            "find default apps in the menu",
+        ];
+        for input in non_matches {
+            assert_eq!(
+                try_resolve_local(input),
+                None,
+                "expected None for ambiguous phrase {input:?}"
+            );
+        }
     }
 }
