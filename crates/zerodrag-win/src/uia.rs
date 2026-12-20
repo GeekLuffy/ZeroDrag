@@ -27,6 +27,7 @@ enum UiaCommand {
     SnapshotForeground(oneshot::Sender<Result<Vec<UiElement>, String>>),
     FindElementBounds {
         name: String,
+        expected_bounds: Option<[i32; 4]>,
         reply: oneshot::Sender<Result<Option<[i32; 4]>, String>>,
     },
 }
@@ -103,6 +104,7 @@ impl UiaProvider for WinUiaProvider {
         &self,
         name: &str,
         _control_type: &str,
+        expected_bounds: Option<[i32; 4]>,
     ) -> Result<Option<[i32; 4]>, String> {
         let trimmed = name.trim();
         if trimmed.is_empty() || trimmed == "[REDACTED]" {
@@ -112,6 +114,7 @@ impl UiaProvider for WinUiaProvider {
         self.tx
             .send(UiaCommand::FindElementBounds {
                 name: trimmed.to_string(),
+                expected_bounds,
                 reply: reply_tx,
             })
             .map_err(|_| "UIA STA thread is no longer running".to_string())?;
@@ -494,8 +497,12 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
                     let res = capture_foreground_tree(&automation, &cache_req);
                     let _ = reply.send(res);
                 }
-                UiaCommand::FindElementBounds { name, reply } => {
-                    let res = find_foreground_element_bounds(&automation, &name);
+                UiaCommand::FindElementBounds {
+                    name,
+                    expected_bounds,
+                    reply,
+                } => {
+                    let res = find_foreground_element_bounds(&automation, &name, expected_bounds);
                     let _ = reply.send(res);
                 }
             }
@@ -505,10 +512,27 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
     }
 }
 
+fn pick_closest_bounds(
+    candidates: &[[i32; 4]],
+    expected_bounds: Option<[i32; 4]>,
+) -> Option<[i32; 4]> {
+    let mut valid = candidates
+        .iter()
+        .copied()
+        .filter(|b| b[2] > b[0] && b[3] > b[1]);
+    match expected_bounds {
+        Some(exp) => valid.min_by_key(|b| {
+            (b[0] - exp[0]).unsigned_abs() as u64 + (b[1] - exp[1]).unsigned_abs() as u64
+        }),
+        None => valid.next(),
+    }
+}
+
 #[cfg(windows)]
 fn find_foreground_element_bounds(
     automation: &windows::Win32::UI::Accessibility::IUIAutomation,
     name: &str,
+    expected_bounds: Option<[i32; 4]>,
 ) -> Result<Option<[i32; 4]>, String> {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{TreeScope_Subtree, UIA_NamePropertyId};
@@ -526,20 +550,22 @@ fn find_foreground_element_bounds(
         let cond = automation
             .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))
             .map_err(|e| format!("CreatePropertyCondition failed: {e}"))?;
-        let found = match root.FindFirst(TreeScope_Subtree, &cond) {
-            Ok(el) => el,
+        let array = match root.FindAll(TreeScope_Subtree, &cond) {
+            Ok(arr) => arr,
             Err(_) => return Ok(None),
         };
-        let rect = match found.CurrentBoundingRectangle() {
-            Ok(r) => r,
-            Err(_) => return Ok(None),
-        };
-        let w = rect.right - rect.left;
-        let h = rect.bottom - rect.top;
-        if w <= 0 || h <= 0 {
-            return Ok(None);
+        let len = array.Length().unwrap_or(0);
+        let mut candidates = Vec::new();
+        for i in 0..len {
+            if let Ok(el) = array.GetElement(i)
+                && let Ok(rect) = el.CurrentBoundingRectangle()
+                && rect.right > rect.left
+                && rect.bottom > rect.top
+            {
+                candidates.push([rect.left, rect.top, rect.right, rect.bottom]);
+            }
         }
-        Ok(Some([rect.left, rect.top, w, h]))
+        Ok(pick_closest_bounds(&candidates, expected_bounds))
     }
 }
 
@@ -726,5 +752,23 @@ mod tests {
     fn invoke_element_by_name_rejects_empty_query() {
         assert!(invoke_element_by_name("").is_err());
         assert!(invoke_element_by_name("   ").is_err());
+    }
+
+    #[test]
+    fn pick_closest_bounds_handles_duplicates_and_ignores_zero_area() {
+        let candidates = [
+            [700, 1400, 740, 1440], // bottom bar "Play"
+            [197, 226, 197, 226],   // zero-area bogus rect
+            [200, 230, 240, 270],   // actual search-result "Play" (shifted by 3,4 px)
+        ];
+        let expected = [197, 226, 237, 266];
+        assert_eq!(
+            pick_closest_bounds(&candidates, Some(expected)),
+            Some([200, 230, 240, 270])
+        );
+        assert_eq!(
+            pick_closest_bounds(&[[10, 10, 10, 20]], Some(expected)),
+            None
+        );
     }
 }
