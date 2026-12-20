@@ -62,16 +62,23 @@ impl PersistentLiveSession {
         .map_err(|_| "Gemini Live connect timed out".to_string())??;
 
         // Wait briefly for SetupComplete before streaming audio.
+        let mut setup_complete = false;
         let setup_deadline = tokio::time::Instant::now() + LIVE_SETUP_TIMEOUT;
         while tokio::time::Instant::now() < setup_deadline {
             let remaining = setup_deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(remaining, session.next_event()).await {
-                Ok(Some(Ok(LiveServerEvent::SetupComplete))) => break,
+                Ok(Some(Ok(LiveServerEvent::SetupComplete))) => {
+                    setup_complete = true;
+                    break;
+                }
                 Ok(Some(Err(e))) => return Err(e),
                 Ok(None) => return Err("Gemini Live closed before setupComplete".to_string()),
                 Err(_) => break,
                 _ => continue,
             }
+        }
+        if !setup_complete {
+            return Err("Gemini Live setup timed out".to_string());
         }
 
         self.session = Some(session);
@@ -120,7 +127,13 @@ impl PersistentLiveSession {
             };
             match event {
                 Ok(Some(Ok(LiveServerEvent::InputTranscription { text, finished }))) => {
-                    transcript = text;
+                    if !text.is_empty() {
+                        if text.starts_with(&transcript) || transcript.is_empty() {
+                            transcript = text;
+                        } else {
+                            transcript.push_str(&text);
+                        }
+                    }
                     if finished && !transcript.trim().is_empty() {
                         return Ok(crate::planner::normalize_transcript(&transcript));
                     }
@@ -138,7 +151,10 @@ impl PersistentLiveSession {
                     self.disconnect();
                     break;
                 }
-                Err(_) => break,
+                Err(_) => {
+                    self.disconnect();
+                    break;
+                }
                 _ => continue,
             }
         }

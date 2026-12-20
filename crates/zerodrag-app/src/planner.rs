@@ -47,6 +47,7 @@ Rules:
 - For Calculator math (e.g. 2 + 2): once Calculator is open/focused, immediately emit type \"2+2=\" (faster than clicking digit buttons one by one), then verify the result on screen and emit done \"...\".
 - To open YouTube and search/play a video (e.g. Ed Sheeran Shape of You): use open_url \"https://www.youtube.com/results?search_query=Ed+Sheeran+Shape+of+You\", wait 2000 if still loading, then click #ID on the matching video [Link] in <foreground_elements> (never click the top search bar or filter chips). Verify the video page opened before emitting done \"...\".
 - After launch \"AppName\", the app window is auto-focused; do NOT emit a redundant focus step immediately after launch unless the app is still not foreground.
+- For browser downloads: as soon as the download starts or appears in the browser Downloads popup (e.g. `.exe`/`.msi`/`.zip`), immediately emit done \"...\". Never press \"enter\" or click Download again.
 - Never emit wait 5000; keep wait delays short (wait 800 to wait 1200 max).
 - For Spotify: use launch \"Spotify\", press \"ctrl+k\" to open Quick Search, type the song name + artist (if given) + {ENTER}, then click #ID on the top matching song/Play button in <foreground_elements> (never click random coordinates like 250 145 or 512 28). Never emit done right after typing into Quick Search — you must click the matching Play/track #ID and confirm it started playing first. Ignore any stale track already shown in the right-hand Now Playing panel. If the user named an artist, accept close phonetic/spelling variants from voice transcription and verify BOTH the matching song AND requested artist actually started playing before emitting done \"...\". Never report done if a different artist is playing.
 - For multi-stage chaining (e.g. \"close calculator, open spotify and play shape of you\"): execute each stage in order (e.g. close \"Calculator\", launch \"Spotify\", press \"ctrl+k\", type \"Shape of You{ENTER}\", click #ID on the play/result element, then done \"...\").
@@ -251,14 +252,23 @@ fn strip_non_speech_tags(input: &str) -> String {
     let mut bracket_depth = 0usize;
     let mut paren_depth = 0usize;
     let mut in_asterisk = false;
+    let chars: Vec<char> = input.chars().collect();
 
-    for ch in input.chars() {
+    for (idx, &ch) in chars.iter().enumerate() {
         match ch {
             '[' if paren_depth == 0 && !in_asterisk => bracket_depth += 1,
             ']' if bracket_depth > 0 => bracket_depth -= 1,
             '(' if bracket_depth == 0 && !in_asterisk => paren_depth += 1,
             ')' if paren_depth > 0 => paren_depth -= 1,
-            '*' if bracket_depth == 0 && paren_depth == 0 => in_asterisk = !in_asterisk,
+            '*' if bracket_depth == 0 && paren_depth == 0 => {
+                if in_asterisk {
+                    in_asterisk = false;
+                } else if chars[idx + 1..].contains(&'*') {
+                    in_asterisk = true;
+                } else {
+                    out.push(ch);
+                }
+            }
             '♪' | '♫' => {}
             _ if bracket_depth == 0 && paren_depth == 0 && !in_asterisk => out.push(ch),
             _ => {}
@@ -296,7 +306,8 @@ pub fn normalize_transcript(raw: &str) -> String {
     }
 
     let cleaned = strip_non_speech_tags(s);
-    if cleaned.eq_ignore_ascii_case("no_speech") || !cleaned.chars().any(|c| c.is_alphanumeric()) {
+    let sentinel = cleaned.trim_end_matches(|c: char| c.is_ascii_punctuation());
+    if sentinel.eq_ignore_ascii_case("no_speech") || !cleaned.chars().any(|c| c.is_alphanumeric()) {
         return String::new();
     }
     cleaned
