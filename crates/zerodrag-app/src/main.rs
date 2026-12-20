@@ -231,9 +231,9 @@ fn get_user_config() -> crate::config::UserConfig {
 
 #[tauri::command]
 fn save_user_config(config: crate::config::UserConfig) -> Result<(), String> {
-    crate::config::set_auto_startup(config.auto_startup)?;
+    crate::config::save_user_config(&config)?;
     zerodrag_core::set_active_permission_mode(config.permission_mode);
-    crate::config::save_user_config(&config)
+    crate::config::set_auto_startup(config.auto_startup)
 }
 
 #[tauri::command]
@@ -270,11 +270,20 @@ fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), 
 }
 
 #[tauri::command]
-fn abort_agent(state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn abort_agent(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut guard) = state.pending_action.lock() {
+        *guard = None;
+    }
     state
         .safety_state
         .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
     state.safety_state.set_driving(false);
+    let _ = app.emit(
+        "zerodrag://event",
+        &UiEvent::Status {
+            message: "Action cancelled.".to_string(),
+        },
+    );
     Ok(())
 }
 
@@ -313,6 +322,9 @@ async fn approve_pending_action(
         .lock()
         .map(|g| runtime::parse_agent_mode(&g))
         .unwrap_or(zerodrag_core::AgentMode::Drive);
+    if mode == zerodrag_core::AgentMode::Guide {
+        return Err("Guide mode never injects OS input".to_string());
+    }
     let background = mode == zerodrag_core::AgentMode::Background
         || (mode == zerodrag_core::AgentMode::Drive && user_cfg.background_mode);
     let injector = WinInputInjector::new(Arc::clone(&state.safety_state))
@@ -463,17 +475,13 @@ async fn install_update() -> Result<String, String> {
 }
 
 #[tauri::command]
-fn open_release_url(url: String) -> Result<(), String> {
+async fn open_release_url(url: String) -> Result<(), String> {
     if !updater::is_allowed_release_url(&url) {
         return Err("blocked non-ZeroDrag release URL".to_string());
     }
     let injector = WinInputInjector::new(SafetyHookState::new());
     let cmd = zerodrag_core::ActionCommand::OpenUrl { url };
-    let rt = tokio::runtime::Handle::try_current();
-    match rt {
-        Ok(handle) => tokio::task::block_in_place(|| handle.block_on(injector.execute(&cmd))),
-        Err(_) => Err("Tokio runtime unavailable".to_string()),
-    }
+    injector.execute(&cmd).await
 }
 
 #[tauri::command]
