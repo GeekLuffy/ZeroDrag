@@ -275,20 +275,41 @@
     }
   }
 
+  function updateOnboardingProgress() {
+    const modeDone = localStorage.getItem("zd.onb.mode") === "1";
+    const keyDone = (state.providers || []).some((p) => Boolean(p.has_key));
+    const demoDone = localStorage.getItem("zd.onb.demo") === "1";
+    const count = (modeDone ? 1 : 0) + (keyDone ? 1 : 0) + (demoDone ? 1 : 0);
+
+    const tileMode = document.getElementById("onbTileMode");
+    const tileKey = document.getElementById("onbTileKey");
+    const tileDemo = document.getElementById("onbTileDemo");
+    if (tileMode) tileMode.classList.toggle("done", modeDone);
+    if (tileKey) tileKey.classList.toggle("done", keyDone);
+    if (tileDemo) tileDemo.classList.toggle("done", demoDone);
+
+    const badge = document.getElementById("onbProgressBadge");
+    if (badge) {
+      badge.textContent = count === 3 ? "All set ✓" : `${count} / 3 ready`;
+      badge.classList.toggle("done", count === 3);
+    }
+  }
+
   function syncOnboardingApiKeyState() {
     const btn = document.getElementById("onbApiKeyBtn");
     if (!btn) return;
     const hasKey = (state.providers || []).some((p) => Boolean(p.has_key));
     btn.classList.toggle("done", hasKey);
     if (hasKey) {
-      btn.innerHTML = "<b>2</b> ✓ API key added (Ctrl+3)";
+      btn.textContent = "✓ API key added";
       btn.style.color = "var(--accent-emerald)";
       btn.setAttribute("aria-label", "API key added");
     } else {
-      btn.innerHTML = "<b>2</b> Add API key (Ctrl+3)";
+      btn.textContent = "Add API key (Ctrl+3)";
       btn.style.color = "";
       btn.removeAttribute("aria-label");
     }
+    updateOnboardingProgress();
   }
 
   function appendLog(kind, text) {
@@ -1312,8 +1333,24 @@
       onboardingCard?.classList.remove("hidden");
       switchPage("command");
     });
+    document.querySelectorAll(".onb-mode-pick").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const picked = btn.dataset.mode;
+        if (!picked) return;
+        state.mode = picked;
+        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === picked));
+        localStorage.setItem("zd.onb.mode", "1");
+        updateOnboardingProgress();
+        if (invoke) {
+          try { await invoke("set_mode", { mode: picked }); }
+          catch (err) { appendLog("error", `Mode change failed: ${err}`); }
+        }
+      });
+    });
     document.getElementById("tryDemoBtn")?.addEventListener("click", async () => {
       const demoGoal = "what time is it";
+      localStorage.setItem("zd.onb.demo", "1");
+      updateOnboardingProgress();
       appendLog("info", `Dry-run demo: "${demoGoal}"`);
       const status = document.getElementById("statusText");
       if (!invoke) {
@@ -1378,6 +1415,12 @@
           if (updateStatusText) updateStatusText.textContent = `v${boot.app_version}`;
         }
         syncOnboardingApiKeyState();
+        const isFirstRun = localStorage.getItem("zd.onboarded") !== "1";
+        const hasAnyKey = (state.providers || []).some((p) => Boolean(p.has_key));
+        if (isFirstRun && !hasAnyKey && state.mode === "Drive") {
+          state.mode = "DryRun";
+          try { await invoke("set_mode", { mode: "DryRun" }); } catch (_) {}
+        }
         document.getElementById("diskLogPath").textContent = boot.log_path;
         document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));

@@ -55,18 +55,48 @@
       <section id="page-command" class="page active" aria-label="Command Workspace">
         <div class="command-grid">
           <div class="panel panel-main">
-            <!-- Friendly First-Run Onboarding (dismissible) -->
-            <div id="onboardingCard" class="onboarding-card">
-              <div class="onb-steps">
-                <span class="onb-step"><b>1</b> Pick mode above</span>
-                <span class="onb-sep" aria-hidden="true">→</span>
-                <button id="onbApiKeyBtn" type="button" class="onb-step onb-step-btn"><b>2</b> Add API key (Ctrl+3)</button>
-                <span class="onb-sep" aria-hidden="true">→</span>
-                <span class="onb-step"><b>3</b> Press Start or hold <kbd>RCtrl</kbd></span>
-              </div>
-              <div class="row-actions">
-                <button id="tryDemoBtn" type="button" class="btn btn-xs btn-primary">See it work first</button>
+            <!-- Interactive 3-Step First-Run Onboarding (dismissible, reopenable in Settings) -->
+            <div id="onboardingCard" class="onboarding-card onb-v2" role="region" aria-label="Quick Start Guide">
+              <div class="onb-top">
+                <div class="onb-heading">
+                  <span class="onb-badge" id="onbProgressBadge">0 / 3 ready</span>
+                  <strong>Welcome to ZeroDrag</strong>
+                  <span class="onb-sub">Set up in 30 seconds — or jump right into local free commands.</span>
+                </div>
                 <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Got it</button>
+              </div>
+              <div class="onb-grid">
+                <div class="onb-tile" id="onbTileMode">
+                  <div class="onb-tile-num">1</div>
+                  <div class="onb-tile-body">
+                    <div class="onb-tile-title">Choose a safe mode</div>
+                    <div class="onb-tile-desc">Start in <b>Dry-Run</b> to preview actions, or <b>Drive</b> when ready.</div>
+                    <div class="onb-tile-actions">
+                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="DryRun">Dry-Run</button>
+                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="Drive">Drive</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="onb-tile" id="onbTileKey">
+                  <div class="onb-tile-num">2</div>
+                  <div class="onb-tile-body">
+                    <div class="onb-tile-title">Connect AI (optional)</div>
+                    <div class="onb-tile-desc">Add Gemini, OpenAI, or Ollama for full screen control.</div>
+                    <div class="onb-tile-actions">
+                      <button id="onbApiKeyBtn" type="button" class="btn btn-xs btn-ghost onb-step onb-step-btn">Add API key (Ctrl+3)</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="onb-tile" id="onbTileDemo">
+                  <div class="onb-tile-num">3</div>
+                  <div class="onb-tile-body">
+                    <div class="onb-tile-title">Try your first command</div>
+                    <div class="onb-tile-desc">Test a safe preview or hold <kbd>RCtrl</kbd> to speak.</div>
+                    <div class="onb-tile-actions">
+                      <button id="tryDemoBtn" type="button" class="btn btn-xs btn-primary">See it work first</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
