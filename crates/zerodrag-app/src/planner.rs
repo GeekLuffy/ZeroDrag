@@ -306,6 +306,18 @@ fn is_transient_transcription_error(msg: &str) -> bool {
         || lower.contains("timed out")
 }
 
+fn is_image_url_rejected_400(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    let is_400 = lower.contains("400") || lower.contains("bad request");
+    let mentions_image = lower.contains("image_url")
+        || lower.contains("image")
+        || lower.contains("vision")
+        || lower.contains("multimodal")
+        || lower.contains("expected string")
+        || lower.contains("must be a string");
+    is_400 && mentions_image
+}
+
 pub fn friendly_api_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("429") || lower.contains("too many requests") || lower.contains("quota") {
@@ -658,8 +670,27 @@ impl PlannerBackend for MultiProviderPlanner {
                     &cfg.model,
                     cfg.base_url.as_deref(),
                 )?;
-                let full_prompt = format!("{system_prompt}\n\n{user_prompt}");
-                tokio::time::timeout(PLANNER_TIMEOUT, client.complete_line(&full_prompt))
+                let fut = async {
+                    if let Some(f) = frame
+                        && !f.jpeg_bytes.is_empty()
+                    {
+                        match client
+                            .complete_line_with_image(&system_prompt, &user_prompt, &f.jpeg_bytes)
+                            .await
+                        {
+                            Ok(text) => Ok(text),
+                            Err(err) if is_image_url_rejected_400(&err.to_string()) => {
+                                let full_prompt = format!("{system_prompt}\n\n{user_prompt}");
+                                client.complete_line(&full_prompt).await
+                            }
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        let full_prompt = format!("{system_prompt}\n\n{user_prompt}");
+                        client.complete_line(&full_prompt).await
+                    }
+                };
+                tokio::time::timeout(PLANNER_TIMEOUT, fut)
                     .await
                     .map_err(|_| "Planner request timed out".to_string())?
                     .map_err(|e| friendly_api_error(&e.to_string()))?

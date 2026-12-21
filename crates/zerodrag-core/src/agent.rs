@@ -81,13 +81,48 @@ where
     P: PlannerBackend,
     I: InputInjector,
 {
-    fn fnv1a_64(bytes: &[u8]) -> u64 {
+    fn pack_frame_signature(hwnd: Option<isize>, elements: &[UiElement], jpeg_len: usize) -> u64 {
         let mut hash: u64 = 0xcbf29ce484222325;
-        for &b in bytes {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x100000001b3);
+        let feed_bytes = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x100000001b3);
+            }
+        };
+        feed_bytes(&mut hash, &hwnd.unwrap_or(0).to_le_bytes());
+        feed_bytes(&mut hash, &(elements.len() as u32).to_le_bytes());
+        for el in elements {
+            feed_bytes(&mut hash, el.name.as_bytes());
+            feed_bytes(&mut hash, &[0]);
+            feed_bytes(&mut hash, el.control_type.as_bytes());
+            feed_bytes(&mut hash, &[0]);
+            for coord in el.bounds {
+                feed_bytes(&mut hash, &coord.to_le_bytes());
+            }
+            feed_bytes(
+                &mut hash,
+                &[u8::from(el.is_enabled), u8::from(el.is_password)],
+            );
         }
-        hash
+        let ctx_hash32 = ((hash >> 32) ^ hash) as u32;
+        let len32 = u32::try_from(jpeg_len).unwrap_or(u32::MAX);
+        (u64::from(ctx_hash32) << 32) | u64::from(len32)
+    }
+
+    fn frame_signature_changed(prev: u64, cur: u64) -> bool {
+        if (prev >> 32) != (cur >> 32) {
+            return true;
+        }
+        let prev_len = prev as u32 as u64;
+        let cur_len = cur as u32 as u64;
+        if prev_len == 0 && cur_len == 0 {
+            return false;
+        }
+        let max_len = prev_len.max(cur_len);
+        let diff = prev_len.abs_diff(cur_len);
+        // Ignore sub-1.5% JPEG size jitter (e.g. blinking cursors/clock ticks)
+        // when the foreground HWND and UIA snapshot are unchanged.
+        diff.saturating_mul(1000) > max_len.saturating_mul(15)
     }
 
     fn raw_step_line(entry: &str) -> &str {
@@ -211,7 +246,18 @@ where
             return Ok(true);
         }
 
-        let elements = if let Some(ref f) = frame {
+        let fg_win = windows.iter().find(|w| w.is_foreground);
+        let cur_hwnd = fg_win.map(|w| w.hwnd).filter(|&h| h != 0);
+        let fg_proc = fg_win
+            .map(|w| w.process_name.as_str())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or("desktop");
+
+        if cur_hwnd.is_some() {
+            self.last_fg_hwnd = cur_hwnd;
+        }
+
+        let elements = if frame.is_some() {
             let fresh_res = match prefetched_fresh {
                 Some(res) => res,
                 None => {
@@ -221,7 +267,7 @@ where
                     res
                 }
             };
-            let fresh = match fresh_res {
+            match fresh_res {
                 Ok(elements) => {
                     let mut pw_rects: Vec<[i32; 4]> = elements
                         .iter()
@@ -239,9 +285,7 @@ where
                         .await;
                     self.cached_elements.clone()
                 }
-            };
-            self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
-            fresh
+            }
         } else if !self.cached_elements.is_empty() {
             self.cached_elements.clone()
         } else {
@@ -249,10 +293,17 @@ where
                 .unwrap_or_else(|| Ok(Vec::new()))
                 .unwrap_or_default()
         };
+        if let Some(ref f) = frame {
+            self.last_frame_hash = Some(Self::pack_frame_signature(
+                cur_hwnd,
+                &elements,
+                f.jpeg_bytes.len(),
+            ));
+        }
         let frame_changed = self
             .prev_frame_hash
             .zip(self.last_frame_hash)
-            .map(|(a, b)| a != b)
+            .map(|(a, b)| Self::frame_signature_changed(a, b))
             .unwrap_or(true);
         if frame.is_some() && self.prev_frame_hash.is_some() {
             self.last_mutating_no_change = !frame_changed;
@@ -261,17 +312,6 @@ where
             }
         } else if frame.is_some() {
             self.last_mutating_no_change = false;
-        }
-
-        let fg_win = windows.iter().find(|w| w.is_foreground);
-        let cur_hwnd = fg_win.map(|w| w.hwnd).filter(|&h| h != 0);
-        let fg_proc = fg_win
-            .map(|w| w.process_name.as_str())
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or("desktop");
-
-        if cur_hwnd.is_some() {
-            self.last_fg_hwnd = cur_hwnd;
         }
 
         // Always send ranked <foreground_elements> on stateless turns so unchanged #IDs remain visible.
@@ -1171,13 +1211,13 @@ mod tests {
                     Some(CapturedFrame {
                         width: 100,
                         height: 100,
-                        jpeg_bytes: bytes::Bytes::from_static(b"frame-1"),
+                        jpeg_bytes: bytes::Bytes::from(vec![0u8; 100]),
                         secure_desktop_active: false,
                     }),
                     Some(CapturedFrame {
                         width: 100,
                         height: 100,
-                        jpeg_bytes: bytes::Bytes::from_static(b"frame-2"),
+                        jpeg_bytes: bytes::Bytes::from(vec![0u8; 140]),
                         secure_desktop_active: false,
                     }),
                 ]),
@@ -1358,5 +1398,76 @@ mod tests {
         assert_eq!(summaries.len(), 3);
         assert!(summaries[2].contains("<feedback>"));
         assert!(summaries[2].contains("Last action produced no visible change."));
+    }
+
+    #[test]
+    fn ignores_tiny_jpeg_jitter_with_identical_hwnd_and_uia() {
+        let elements = vec![UiElement {
+            name: "Submit".to_string(),
+            control_type: "Button".to_string(),
+            bounds: [10, 150, 110, 190],
+            is_enabled: true,
+            is_password: false,
+        }];
+        let sig_a =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &elements,
+                10_000,
+            );
+        // 0.5% JPEG byte jitter with identical HWND and UIA stays unchanged.
+        let sig_jitter =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &elements,
+                10_050,
+            );
+        assert!(
+            !AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a, sig_jitter
+            )
+        );
+
+        // >1.5% JPEG size delta counts as changed.
+        let sig_resized =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &elements,
+                10_300,
+            );
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a,
+                sig_resized
+            )
+        );
+
+        // HWND change counts as changed even with identical JPEG length and UIA.
+        let sig_hwnd =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(99),
+                &elements,
+                10_000,
+            );
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a, sig_hwnd
+            )
+        );
+
+        // UIA change counts as changed even with identical HWND and JPEG length.
+        let mut changed_elements = elements;
+        changed_elements[0].name = "Saved".to_string();
+        let sig_uia =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &changed_elements,
+                10_000,
+            );
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a, sig_uia
+            )
+        );
     }
 }

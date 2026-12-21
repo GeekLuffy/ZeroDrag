@@ -4,6 +4,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -309,10 +310,7 @@ impl OpenAiCompatClient {
         format!("{}/chat/completions", self.base_url)
     }
 
-    pub fn build_chat_request(
-        &self,
-        payload: &ChatCompletionRequest,
-    ) -> Result<reqwest::Request, ProviderError> {
+    fn build_headers(&self) -> Result<HeaderMap, ProviderError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
@@ -332,6 +330,14 @@ impl OpenAiCompatClient {
             headers.insert(header_name, header_val);
         }
 
+        Ok(headers)
+    }
+
+    pub fn build_chat_request(
+        &self,
+        payload: &ChatCompletionRequest,
+    ) -> Result<reqwest::Request, ProviderError> {
+        let headers = self.build_headers()?;
         self.http
             .post(self.chat_endpoint_url())
             .headers(headers)
@@ -342,14 +348,67 @@ impl OpenAiCompatClient {
             })
     }
 
-    pub async fn stream_chat(
+    fn build_multimodal_payload(
         &self,
-        payload: &ChatCompletionRequest,
+        system_prompt: &str,
+        user_prompt: &str,
+        jpeg_bytes: &[u8],
+    ) -> serde_json::Value {
+        let mut messages = Vec::with_capacity(2);
+        if !system_prompt.is_empty() {
+            messages.push(serde_json::json!({
+                "role": "system",
+                "content": system_prompt,
+            }));
+        }
+
+        let user_content = if jpeg_bytes.is_empty() {
+            serde_json::Value::String(user_prompt.to_string())
+        } else {
+            let data_url = format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg_bytes));
+            serde_json::json!([
+                {
+                    "type": "text",
+                    "text": user_prompt,
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": data_url,
+                    },
+                },
+            ])
+        };
+
+        messages.push(serde_json::json!({
+            "role": "user",
+            "content": user_content,
+        }));
+
+        serde_json::json!({
+            "model": self.model,
+            "messages": messages,
+            "stream": true,
+        })
+    }
+
+    async fn stream_json_request<T: Serialize + ?Sized>(
+        &self,
+        payload: &T,
     ) -> Result<
         Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
         ProviderError,
     > {
-        let request = self.build_chat_request(payload)?;
+        let headers = self.build_headers()?;
+        let request = self
+            .http
+            .post(self.chat_endpoint_url())
+            .headers(headers)
+            .json(payload)
+            .build()
+            .map_err(|e| {
+                ProviderError::Transport(sanitize_error(&e.to_string(), self.api_key.as_deref()))
+            })?;
         let api_key = self.api_key.clone();
 
         let response = self.http.execute(request).await.map_err(|e| {
@@ -373,6 +432,40 @@ impl OpenAiCompatClient {
             response.bytes_stream(),
             api_key,
         )))
+    }
+
+    pub async fn stream_chat(
+        &self,
+        payload: &ChatCompletionRequest,
+    ) -> Result<
+        Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
+        ProviderError,
+    > {
+        self.stream_json_request(payload).await
+    }
+
+    /// Streams a chat completion with an optional JPEG screenshot encoded using
+    /// OpenAI's multimodal `content` array format, falling back to plain text
+    /// content when `jpeg_bytes` is empty.
+    pub async fn complete_line_with_image(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        jpeg_bytes: &[u8],
+    ) -> Result<String, ProviderError> {
+        let payload = self.build_multimodal_payload(system_prompt, user_prompt, jpeg_bytes);
+        let mut stream = self.stream_json_request(&payload).await?;
+        let mut content = String::new();
+
+        while let Some(item) = stream.next().await {
+            match item? {
+                SseChunkEvent::ContentDelta(text) => content.push_str(&text),
+                SseChunkEvent::ReasoningDelta(_) => {}
+                SseChunkEvent::Done => break,
+            }
+        }
+
+        Ok(content.trim().to_string())
     }
 
     /// Streams a chat completion and returns the assembled assistant `ChatMessage`,
@@ -657,5 +750,31 @@ mod tests {
         let clean = sanitize_error(&raw, Some(secret));
         assert!(!clean.contains(secret));
         assert!(clean.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn serializes_multimodal_image_payload_and_empty_fallback() {
+        let client = OpenAiCompatClient::new(ProviderKind::Ollama, None, "llava").unwrap();
+        let img = b"\xff\xd8\xff\xe0test";
+        let payload = client.build_multimodal_payload("sys prompt", "what is this?", img);
+        assert_eq!(payload["model"], "llava");
+        assert_eq!(payload["stream"], true);
+        assert_eq!(payload["messages"][0]["role"], "system");
+        assert_eq!(payload["messages"][0]["content"], "sys prompt");
+        assert_eq!(payload["messages"][1]["role"], "user");
+        let content = payload["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "what is this?");
+        assert_eq!(content[1]["type"], "image_url");
+        let url = content[1]["image_url"]["url"].as_str().unwrap();
+        assert_eq!(
+            url,
+            format!("data:image/jpeg;base64,{}", BASE64.encode(img))
+        );
+
+        let text_only = client.build_multimodal_payload("", "plain text", &[]);
+        assert_eq!(text_only["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(text_only["messages"][0]["content"], "plain text");
     }
 }
