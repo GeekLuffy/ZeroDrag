@@ -2,6 +2,27 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.3.0] - 2026-12-22
+
+### Grounding, Performance & Vision
+- **Stateless Element Grounding & Fail-Closed Bounds**: Always sends ranked `<foreground_elements>` on every planner step (including when `next_frame` returns `None`), fixes `"Link"` to `"Hyperlink"` interactive ranking in `agent.rs` and `SYSTEM_PROMPT`, adds a downscaled-frame coordinate note when `width > 1280`, matches `control_type` (case-insensitive) in `verify_element_bounds`, and fails closed in `resolve_verified_center` instead of clicking stale coordinates.
+- **OpenAI-Compatible Vision & Jitter-Resistant Frame Signatures**: Added `OpenAiCompatClient::complete_line_with_image` using multimodal `image_url` payloads with automatic text-only fallback on HTTP 400 rejection for non-vision local models; switched `AgentLoop` frame-change signatures to HWND + UIA hash + quantized JPEG byte-size buckets so blinking cursors and clock ticks do not bypass loop/done checks.
+- **Lower Latency & Pooled Clients**: Runs screen capture concurrently with UIA via `tokio::join!`, pools `AnthropicClient` and `OpenAiCompatClient` instances across steps, splits app-specific guides out of the unconditional `SYSTEM_PROMPT`, routes `invoke_element_by_name` onto a shared persistent UIA STA thread, and logs per-step `TIMING` (`capture_ms`, `uia_ms`, `llm_ms`, `exec_ms`).
+
+### Voice & Audio
+- **Live WS Protocol Fixes**: Switched default Live WS `response_modalities` to `["TEXT"]`, added `audioStreamEnd: true` after final PCM16 chunks, preserved sibling `interrupted`/`modelTurn` events alongside `inputTranscription`, avoided silent drops of critical events on full channels, drained stale queued events before each turn, and added overlap-safe `merge_transcript_chunk`.
+- **Input Quality & Hot-Reload**: Added ~160 ms listening pre-roll ring buffer, full `reset()` on barge-in `SpeechEnd`, 24-bit PCM WASAPI mix-format decoding, punctuation-trimmed custom alias matching before the noise filter, hot-reloaded `live_voice_enabled` / `live_model`, UI status reset on rejected speech, 30s mic buffer cap, and configurable `endpoint_silence_ms` (`300..=2500`).
+
+### Security & Reliability
+- **Hardened Updater**: Enforced strict HTTPS + GitHub host allowlist (`github.com`, `objects.githubusercontent.com`, `github-releases.githubusercontent.com`) including redirects, fail-closed `SHA256SUMS.txt` validation, and a `100 MiB` streaming download cap.
+- **Safety Gate, DSL & Approval Pinning**: Raised `CloseWindow` to `Tier2High`, fixed shadowed basename extraction in `LaunchApp`, added word-boundary PowerShell checks for LOLBins and encoded/download-exec patterns (`-enc`, `-encodedcommand`, `iex`, `invoke-expression`, `downloadstring`, `downloadfile`, `frombase64string`) without false positives, unescaped `\"`/`\\` in `dsl::unquote`, and verified `ConfirmTarget` (`hwnd`, `name`, `control_type`, `bounds`) on `approve_pending_action`.
+- **Abort Generation & MCP Safety**: Added monotonic `abort_gen` in `SafetyHookState` so queued goals cannot swallow mid-flight aborts; introduced `McpContext` with shared `SafetyHookState`, `HookHandle` in `run_mcp()`, active mode from config, and MCP audit logs.
+
+### Added, UI & Release Automation
+- **Routines & Doctor**: Wired `RoutineRecorder` + `config::save_routine` into successful runs, exposed `save_routine`, added an inline "New Routine" form and expandable step preview on `Ctrl+4`, and added a 20-token `stream_generate` API ping (`gemini_ping_status`) to `--doctor`.
+- **Logs, Onboarding & Settings**: Added `tail_logs` / `open_log_dir`, race-free `clear_disk_log()`, ms-epoch timestamps, `info`/`abort` filter chips, substring search, Refresh/Open Folder buttons, `app_version` in `BootstrapStateDto`, `voiceEnabled: false` init fix, dynamic onboarding API key checkmark, real `DryRun` `#tryDemoBtn`, Voice Advanced timing controls (`endpoint_silence_ms`, `barge_in_speech_ms`, `post_action_cooldown_ms`, `step_delay_ms`), and Privacy & Rules malformed-line warnings.
+- **Packaging & CI**: Enabled NSIS bundling (`bundle.active: true`, `downloadBootstrapper`) in `tauri.conf.json`, added `node --check ui/app.js ui/island.js` to `ci.yml`, and added tag-triggered `.github/workflows/release.yml` to build and publish `zerodrag.exe` + `SHA256SUMS.txt`.
+
 ## [1.2.3] - 2026-12-21
 
 ### Performance & Build
