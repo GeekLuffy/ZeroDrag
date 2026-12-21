@@ -58,9 +58,9 @@ pub fn compute_uia_delta(
     let mut prev_matched = vec![false; prev_vis.len()];
     let mut curr_matched = vec![false; curr_vis.len()];
 
-    let mut modified: Vec<String> = Vec::new();
-    let mut added: Vec<String> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
+    let mut modified: Vec<(usize, &UiElement)> = Vec::new();
+    let mut added: Vec<(usize, &UiElement)> = Vec::new();
+    let mut removed: Vec<&str> = Vec::new();
 
     // Pass 1: exact original index match with same (control_type, name).
     for (c_pos, (c_idx, c_el)) in curr_vis.iter().enumerate() {
@@ -70,7 +70,7 @@ pub fn compute_uia_delta(
                 prev_matched[p_pos] = true;
                 curr_matched[c_pos] = true;
                 if p_el.bounds != c_el.bounds || p_el.is_enabled != c_el.is_enabled {
-                    modified.push(format!("~ {}", format_element_line(c_idx + 1, c_el)));
+                    modified.push((*c_idx + 1, c_el));
                 }
             }
         }
@@ -97,16 +97,16 @@ pub fn compute_uia_delta(
             curr_matched[c_pos] = true;
             let (_, p_el) = prev_vis[p_pos];
             if p_el.bounds != c_el.bounds || p_el.is_enabled != c_el.is_enabled {
-                modified.push(format!("~ {}", format_element_line(c_idx + 1, c_el)));
+                modified.push((*c_idx + 1, c_el));
             }
         } else {
-            added.push(format!("+ {}", format_element_line(c_idx + 1, c_el)));
+            added.push((*c_idx + 1, c_el));
         }
     }
 
     for (p_pos, (_, p_el)) in prev_vis.iter().enumerate() {
         if !prev_matched[p_pos] {
-            removed.push(format!("- \"{}\"", p_el.name));
+            removed.push(p_el.name.as_str());
         }
     }
 
@@ -122,9 +122,23 @@ pub fn compute_uia_delta(
 
     let mut lines = Vec::with_capacity(changed.min(max_items) + 1);
     let mut omitted = 0usize;
-    for line in added.into_iter().chain(modified).chain(removed) {
+    for (id, el) in added {
         if lines.len() < max_items {
-            lines.push(line);
+            lines.push(format!("+ {}", format_element_line(id, el)));
+        } else {
+            omitted += 1;
+        }
+    }
+    for (id, el) in modified {
+        if lines.len() < max_items {
+            lines.push(format!("~ {}", format_element_line(id, el)));
+        } else {
+            omitted += 1;
+        }
+    }
+    for name in removed {
+        if lines.len() < max_items {
+            lines.push(format!("- \"{name}\""));
         } else {
             omitted += 1;
         }

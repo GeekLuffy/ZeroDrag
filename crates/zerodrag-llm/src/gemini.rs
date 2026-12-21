@@ -223,6 +223,8 @@ pub struct GenerationConfig {
 struct StreamGenerateContentResponse {
     #[serde(default)]
     candidates: Vec<Candidate>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -598,6 +600,15 @@ pub fn parse_gemini_sse_line(line: &str, api_key: &str) -> Result<Option<String>
     let parsed: StreamGenerateContentResponse = serde_json::from_str(json_str)
         .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
 
+    if let Some(err_val) = parsed.error {
+        let msg = err_val
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| err_val.to_string());
+        return Err(ProviderError::Transport(sanitize_error(&msg, api_key)));
+    }
+
     let mut combined = String::new();
     for candidate in parsed.candidates {
         if let Some(content) = candidate.content {
@@ -757,13 +768,18 @@ pub fn parse_live_server_event(
     }
 
     if let Some(sc) = value.get("serverContent") {
+        let turn_complete = sc
+            .get("turnComplete")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if let Some(tr) = sc.get("inputTranscription")
             && let Some(text) = tr.get("text").and_then(|t| t.as_str())
         {
             let finished = tr
                 .get("finished")
                 .and_then(|f| f.as_bool())
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || turn_complete;
             return Ok(LiveServerEvent::InputTranscription {
                 text: text.to_string(),
                 finished,
@@ -774,14 +790,10 @@ pub fn parse_live_server_event(
         {
             return Ok(LiveServerEvent::InputTranscription {
                 text: text.to_string(),
-                finished: false,
+                finished: turn_complete,
             });
         }
 
-        let turn_complete = sc
-            .get("turnComplete")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
         let interrupted = sc
             .get("interrupted")
             .and_then(|v| v.as_bool())

@@ -8,9 +8,16 @@ members = [
     "crates/zerodrag-app",
     "crates/zerodrag-test-fixture",
 ]
+default-members = [
+    "crates/zerodrag-core",
+    "crates/zerodrag-llm",
+    "crates/zerodrag-win",
+    "crates/zerodrag-app",
+    "crates/zerodrag-test-fixture",
+]
 
 [workspace.package]
-version = "1.2.2"
+version = "1.2.3"
 edition = "2024"
 license = "MIT"
 

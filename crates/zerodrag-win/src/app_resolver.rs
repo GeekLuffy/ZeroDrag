@@ -44,11 +44,12 @@ where
 }
 
 fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
-    let appdata = std::env::var("APPDATA").unwrap_or_default();
-    let localappdata = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    let programfiles = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let appdata = || std::env::var("APPDATA").unwrap_or_default();
+    let localappdata = || std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let programfiles =
+        || std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
     let programfiles_x86 =
-        std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
+        || std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
 
     match lower {
         "calculator" | "calc" | "calc.exe" => Some(vec!["calc.exe".into()]),
@@ -60,38 +61,41 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
         "task manager" | "taskmgr" | "taskmgr.exe" => Some(vec!["taskmgr.exe".into()]),
         "snipping tool" | "snip" | "snippingtool" => Some(vec!["snippingtool.exe".into()]),
         "steam" | "steam.exe" => Some(vec![
-            format!(r"{programfiles_x86}\Steam\steam.exe"),
-            format!(r"{programfiles}\Steam\steam.exe"),
+            format!(r"{}\Steam\steam.exe", programfiles_x86()),
+            format!(r"{}\Steam\steam.exe", programfiles()),
             "steam://".into(),
         ]),
         "spotify" | "spotify.exe" => Some(vec![
-            format!(r"{appdata}\Spotify\Spotify.exe"),
+            format!(r"{}\Spotify\Spotify.exe", appdata()),
             "spotify:".into(),
         ]),
         "telegram" | "telegram desktop" | "telegram.exe" => Some(vec![
-            format!(r"{appdata}\Telegram Desktop\Telegram.exe"),
+            format!(r"{}\Telegram Desktop\Telegram.exe", appdata()),
             "tg:".into(),
         ]),
         "discord" | "discord.exe" => Some(vec![
-            format!(r"{localappdata}\Discord\Update.exe"),
+            format!(r"{}\Discord\Update.exe", localappdata()),
             "discord:".into(),
         ]),
         "whatsapp" | "whatsapp.exe" => Some(vec!["whatsapp:".into()]),
         "chrome" | "google chrome" | "chrome.exe" => Some(vec![
             "chrome.exe".into(),
-            format!(r"{programfiles}\Google\Chrome\Application\chrome.exe"),
+            format!(r"{}\Google\Chrome\Application\chrome.exe", programfiles()),
         ]),
         "edge" | "microsoft edge" | "msedge" | "msedge.exe" => Some(vec!["msedge.exe".into()]),
         "firefox" | "mozilla firefox" | "firefox.exe" => Some(vec![
             "firefox.exe".into(),
-            format!(r"{programfiles}\Mozilla Firefox\firefox.exe"),
+            format!(r"{}\Mozilla Firefox\firefox.exe", programfiles()),
         ]),
         "brave" | "brave.exe" => Some(vec![
             "brave.exe".into(),
-            format!(r"{programfiles}\BraveSoftware\Brave-Browser\Application\brave.exe"),
+            format!(
+                r"{}\BraveSoftware\Brave-Browser\Application\brave.exe",
+                programfiles()
+            ),
         ]),
         "code" | "vscode" | "vs code" | "visual studio code" => Some(vec![
-            format!(r"{localappdata}\Programs\Microsoft VS Code\Code.exe"),
+            format!(r"{}\Programs\Microsoft VS Code\Code.exe", localappdata()),
             "code".into(),
         ]),
         _ => None,

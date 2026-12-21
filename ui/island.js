@@ -8,6 +8,7 @@
   const denyBtn = document.getElementById("islandDenyBtn");
   const APPROVE_SETTLE_MS = 500;
   let confirmShownAt = 0;
+  let pendingActionId = null;
 
   function setConfirmMode(active) {
     allowBtn?.classList.toggle("hidden", !active);
@@ -16,6 +17,7 @@
     if (active) {
       confirmShownAt = Date.now();
     } else {
+      pendingActionId = null;
       text.title = "";
     }
   }
@@ -24,12 +26,14 @@
     if (!invoke) return;
     // Ignore clicks in the first 500ms so an in-flight click cannot approve accidentally.
     if (Date.now() - confirmShownAt < APPROVE_SETTLE_MS) return;
+    const actionId = pendingActionId;
     setConfirmMode(false);
     text.textContent = "Approved";
     dot.className = "dot active";
     try {
-      await invoke("approve_pending_action");
+      await invoke("approve_pending_action", { actionId });
     } catch (e) {
+      pendingActionId = actionId;
       setConfirmMode(true);
       text.textContent = `Approve failed: ${e}`;
       dot.className = "dot error";
@@ -38,11 +42,12 @@
 
   denyBtn?.addEventListener("click", async () => {
     if (!invoke) return;
+    const actionId = pendingActionId;
     setConfirmMode(false);
     text.textContent = "Cancelled";
     dot.className = "dot";
     try {
-      await invoke("reject_pending_action");
+      await invoke("reject_pending_action", { actionId });
     } catch (_) {}
   });
 
@@ -73,6 +78,7 @@
         text.textContent = p.message || "Error";
         dot.className = "dot error";
       } else if (p.kind === "confirm") {
+        pendingActionId = typeof p.action_id === "number" ? p.action_id : null;
         text.textContent = `Allow ${p.line}?`;
         text.title = `${p.tier || "Confirm"}: ${p.reason || ""}\n${p.line || ""}`.trim();
         dot.className = "dot active";

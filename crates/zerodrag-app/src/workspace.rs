@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use zerodrag_win::vault;
 
@@ -68,16 +68,22 @@ fn sanitize_header(value: &str) -> String {
 pub fn build_gmail_draft_raw(to: &str, subject: &str, body: &str) -> String {
     let to_clean = sanitize_header(to);
     let subject_clean = sanitize_header(subject);
+    let subject_header = if subject_clean.is_ascii() {
+        subject_clean
+    } else {
+        format!("=?UTF-8?B?{}?=", STANDARD.encode(subject_clean.as_bytes()))
+    };
     let mime = format!(
-        "To: {to_clean}\r\nSubject: {subject_clean}\r\nContent-Type: text/plain; charset=utf-8\r\nMIME-Version: 1.0\r\n\r\n{body}"
+        "To: {to_clean}\r\nSubject: {subject_header}\r\nContent-Type: text/plain; charset=utf-8\r\nMIME-Version: 1.0\r\n\r\n{body}"
     );
     URL_SAFE_NO_PAD.encode(mime.as_bytes())
 }
 
-fn parse_csv_line(line: &str) -> Vec<String> {
+fn parse_csv_records(input: &str) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
     let mut fields = Vec::new();
     let mut current = String::new();
-    let mut chars = line.chars().peekable();
+    let mut chars = input.chars().peekable();
     let mut in_quotes = false;
 
     while let Some(ch) = chars.next() {
@@ -96,12 +102,27 @@ fn parse_csv_line(line: &str) -> Vec<String> {
             in_quotes = true;
         } else if ch == ',' {
             fields.push(std::mem::take(&mut current));
+        } else if ch == '\r' || ch == '\n' {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            if !fields.is_empty() || !current.trim().is_empty() {
+                fields.push(std::mem::take(&mut current));
+                records.push(std::mem::take(&mut fields));
+            } else {
+                current.clear();
+            }
         } else {
             current.push(ch);
         }
     }
-    fields.push(current);
-    fields
+
+    if !fields.is_empty() || !current.trim().is_empty() {
+        fields.push(current);
+        records.push(fields);
+    }
+
+    records
 }
 
 /// Safe local headless CSV reader returning `{ headers, rows, truncated }`.
@@ -131,12 +152,9 @@ pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
         .map_err(|err| format!("Failed to read CSV file '{trimmed}': {err}"))?;
 
     let limit = max_rows.min(MAX_CSV_ROWS);
-    let mut lines = content
-        .strip_prefix('\u{FEFF}')
-        .unwrap_or(&content)
-        .lines()
-        .filter(|l| !l.trim().is_empty());
-    let Some(header_line) = lines.next() else {
+    let stripped = content.strip_prefix('\u{FEFF}').unwrap_or(&content);
+    let mut records = parse_csv_records(stripped).into_iter();
+    let Some(headers) = records.next() else {
         return Ok(json!({
             "headers": [],
             "rows": [],
@@ -144,16 +162,15 @@ pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
         }));
     };
 
-    let headers = parse_csv_line(header_line);
     let mut rows = Vec::new();
     let mut truncated = false;
 
-    for line in lines {
+    for record in records {
         if rows.len() >= limit {
             truncated = true;
             break;
         }
-        rows.push(parse_csv_line(line));
+        rows.push(record);
     }
 
     Ok(json!({
@@ -246,7 +263,7 @@ pub async fn sheets_read_range(spreadsheet_id: &str, range: &str) -> Result<Valu
     send_json_request(client.get(url).bearer_auth(token), "sheets_read_range").await
 }
 
-/// Updates values in a Google Sheets A1 range with `valueInputOption=USER_ENTERED`.
+/// Updates values in a Google Sheets A1 range with `valueInputOption=RAW`.
 pub async fn sheets_update_range(
     spreadsheet_id: &str,
     range: &str,
@@ -262,7 +279,7 @@ pub async fn sheets_update_range(
     let encoded_id = percent_encode_path_segment(id);
     let encoded_range = percent_encode_path_segment(rng);
     let url = format!(
-        "https://sheets.googleapis.com/v4/spreadsheets/{encoded_id}/values/{encoded_range}?valueInputOption=USER_ENTERED"
+        "https://sheets.googleapis.com/v4/spreadsheets/{encoded_id}/values/{encoded_range}?valueInputOption=RAW"
     );
     let payload = json!({ "values": values });
     send_json_request(

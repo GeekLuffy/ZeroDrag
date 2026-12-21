@@ -529,17 +529,22 @@
     });
     document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
     document.getElementById("refreshRoutinesBtn")?.addEventListener("click", refreshRoutines);
+    let pendingActionId = null;
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
+      const actionId = pendingActionId;
+      pendingActionId = null;
       document.getElementById("approvalCard").classList.add("hidden");
       if (invoke) {
-        try { await invoke("approve_pending_action"); }
+        try { await invoke("approve_pending_action", { actionId }); }
         catch (e) { appendLog("error", `Approve failed: ${e}`); }
       }
     });
     document.getElementById("rejectActionBtn").addEventListener("click", async () => {
+      const actionId = pendingActionId;
+      pendingActionId = null;
       document.getElementById("approvalCard").classList.add("hidden");
       if (invoke) {
-        try { await invoke("reject_pending_action"); }
+        try { await invoke("reject_pending_action", { actionId }); }
         catch (e) { appendLog("error", `Reject failed: ${e}`); }
       }
     });
@@ -1019,6 +1024,7 @@
         if (p.kind === "status") {
           document.getElementById("statusText").textContent = p.message;
           if (p.message === "Approved action." || p.message === "Action cancelled.") {
+            pendingActionId = null;
             document.getElementById("approvalCard").classList.add("hidden");
           }
           appendLog("info", p.message);
@@ -1026,14 +1032,17 @@
           appendLog("action", `Executed: ${p.line}`);
           refreshUia();
         } else if (p.kind === "error") {
+          pendingActionId = null;
           document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Error";
           appendLog("error", p.message);
         } else if (p.kind === "aborted") {
+          pendingActionId = null;
           document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Aborted";
           appendLog("error", `ABORTED: ${p.message}`);
         } else if (p.kind === "confirm") {
+          pendingActionId = typeof p.action_id === "number" ? p.action_id : null;
           document.getElementById("approvalCommand").textContent = p.line;
           document.getElementById("approvalReason").textContent = p.reason;
           document.getElementById("approvalRiskBadge").textContent = p.tier;
