@@ -138,6 +138,8 @@ pub enum SseChunkEvent {
 struct ChatCompletionChunk {
     #[serde(default)]
     choices: Vec<ChunkChoice>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,6 +176,15 @@ pub fn parse_sse_line(
 
     let chunk: ChatCompletionChunk = serde_json::from_str(payload)
         .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
+
+    if let Some(err_val) = chunk.error {
+        let msg = err_val
+            .get("message")
+            .and_then(|m| m.as_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| err_val.to_string());
+        return Err(ProviderError::Transport(sanitize_error(&msg, api_key)));
+    }
 
     let mut events = Vec::new();
     for choice in chunk.choices {
