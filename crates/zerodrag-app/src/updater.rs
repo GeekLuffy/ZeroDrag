@@ -10,6 +10,12 @@ pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/GeekLuffy/ZeroDrag/releases/latest";
 pub const RELEASES_URL_PREFIX: &str = "https://github.com/GeekLuffy/ZeroDrag/";
 pub const DOWNLOAD_URL_PREFIX: &str = "https://github.com/GeekLuffy/ZeroDrag/releases/download/";
+const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
+    "github.com",
+    "objects.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
+pub const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 const RELEASES_FALLBACK_URL: &str = "https://github.com/GeekLuffy/ZeroDrag/releases";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -46,21 +52,70 @@ pub fn is_allowed_release_url(url: &str) -> bool {
     url.trim().starts_with(RELEASES_URL_PREFIX)
 }
 
+fn extract_https_host(url: &str) -> Option<&str> {
+    if url
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let rest = url
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .and_then(|_| url.get(8..))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let host = match authority.split_once(':') {
+        Some((h, "443")) => h,
+        Some(_) => return None,
+        None => authority,
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(host)
+}
+
 pub fn is_allowed_download_url(url: &str) -> bool {
-    url.trim().starts_with(DOWNLOAD_URL_PREFIX)
+    let trimmed = url.trim();
+    let Some(host) = extract_https_host(trimmed) else {
+        return false;
+    };
+    if !ALLOWED_DOWNLOAD_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+    {
+        return false;
+    }
+    if host.eq_ignore_ascii_case("github.com") {
+        return trimmed.starts_with(DOWNLOAD_URL_PREFIX);
+    }
+    true
 }
 
 /// Parses a `SHA256SUMS.txt` line like `<64-hex>  zerodrag.exe` for the target filename.
 pub fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
+    if contents.trim().is_empty() {
+        return None;
+    }
     let target = filename.to_ascii_lowercase();
     for line in contents.lines() {
-        let mut parts = line.split_whitespace();
-        let hash = parts.next()?.trim();
-        let name = parts
-            .next()?
-            .trim()
-            .trim_start_matches('*')
-            .trim_start_matches("./");
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some(name) = parts
+            .next()
+            .map(|n| n.trim().trim_start_matches('*').trim_start_matches("./"))
+        else {
+            continue;
+        };
         if hash.len() == 64
             && hash.chars().all(|c| c.is_ascii_hexdigit())
             && name.eq_ignore_ascii_case(&target)
@@ -127,16 +182,23 @@ pub async fn download_and_install_update() -> Result<String, String> {
     let exe_url = exe_url.ok_or_else(|| "release missing zerodrag.exe asset".to_string())?;
     let sums_url = sums_url.ok_or_else(|| "release missing SHA256SUMS.txt asset".to_string())?;
 
-    let sums_text = client
+    let sums_resp = client
         .get(&sums_url)
         .send()
         .await
         .map_err(|e| format!("checksum download failed: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("checksum HTTP error: {e}"))?
+        .map_err(|e| format!("checksum HTTP error: {e}"))?;
+    if !is_allowed_download_url(sums_resp.url().as_str()) {
+        return Err("checksum redirect target is not allowed".to_string());
+    }
+    let sums_text = sums_resp
         .text()
         .await
         .map_err(|e| format!("checksum read failed: {e}"))?;
+    if sums_text.trim().is_empty() {
+        return Err("SHA256SUMS.txt is empty — update aborted".to_string());
+    }
     let expected_hash = parse_sha256sums(&sums_text, "zerodrag.exe")
         .ok_or_else(|| "SHA256SUMS.txt has no valid hash for zerodrag.exe".to_string())?;
 
@@ -145,17 +207,28 @@ pub async fn download_and_install_update() -> Result<String, String> {
     let new_path = current_exe.with_extension("exe.new");
     let old_path = current_exe.with_extension("exe.old");
 
-    let mut stream = client
+    let exe_resp = client
         .get(&exe_url)
         .send()
         .await
         .map_err(|e| format!("binary download failed: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("binary HTTP error: {e}"))?
-        .bytes_stream();
+        .map_err(|e| format!("binary HTTP error: {e}"))?;
+    if !is_allowed_download_url(exe_resp.url().as_str()) {
+        return Err("binary redirect target is not allowed".to_string());
+    }
+    if let Some(len) = exe_resp.content_length()
+        && len > MAX_UPDATE_DOWNLOAD_BYTES
+    {
+        return Err(format!(
+            "update binary exceeds maximum allowed size ({MAX_UPDATE_DOWNLOAD_BYTES} bytes)"
+        ));
+    }
+    let mut stream = exe_resp.bytes_stream();
 
     let mut file = std::fs::File::create(&new_path).map_err(|e| format!("write failed: {e}"))?;
     let mut hasher = Sha256::new();
+    let mut total_bytes: u64 = 0;
     while let Some(chunk) = stream.next().await {
         let bytes = match chunk {
             Ok(b) => b,
@@ -163,6 +236,16 @@ pub async fn download_and_install_update() -> Result<String, String> {
                 drop(file);
                 let _ = std::fs::remove_file(&new_path);
                 return Err(format!("binary stream error: {e}"));
+            }
+        };
+        total_bytes = match total_bytes.checked_add(bytes.len() as u64) {
+            Some(n) if n <= MAX_UPDATE_DOWNLOAD_BYTES => n,
+            _ => {
+                drop(file);
+                let _ = std::fs::remove_file(&new_path);
+                return Err(format!(
+                    "update binary exceeds maximum allowed size ({MAX_UPDATE_DOWNLOAD_BYTES} bytes)"
+                ));
             }
         };
         if let Err(e) = file.write_all(&bytes) {
@@ -365,6 +448,53 @@ mod tests {
         assert_eq!(
             parse_sha256sums("deadbeef  zerodrag.exe\n", "zerodrag.exe"),
             None
+        );
+    }
+
+    #[test]
+    fn enforces_strict_https_allowlist_for_download_urls() {
+        assert!(is_allowed_download_url(
+            "https://github.com/GeekLuffy/ZeroDrag/releases/download/v1.3.0/zerodrag.exe"
+        ));
+        assert!(is_allowed_download_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-123/zerodrag.exe"
+        ));
+        assert!(is_allowed_download_url(
+            "https://github-releases.githubusercontent.com/123/zerodrag.exe"
+        ));
+        assert!(is_allowed_download_url(
+            "https://objects.githubusercontent.com:443/123/zerodrag.exe"
+        ));
+
+        for bad in [
+            "http://github.com/GeekLuffy/ZeroDrag/releases/download/v1.3.0/zerodrag.exe",
+            "http://objects.githubusercontent.com/123/zerodrag.exe",
+            "https://evil.example/zerodrag.exe",
+            "https://github.com@evil.example/zerodrag.exe",
+            "https://github.com.evil.example/GeekLuffy/ZeroDrag/releases/download/v1.3.0/zerodrag.exe",
+            "https://objects.githubusercontent.com:8443/123/zerodrag.exe",
+            "https://github.com/other/repo/releases/download/v1.3.0/zerodrag.exe",
+            "https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.3.0",
+        ] {
+            assert!(!is_allowed_download_url(bad), "expected reject for `{bad}`");
+        }
+    }
+
+    #[test]
+    fn sha256sums_fails_closed_and_skips_blank_or_comment_lines() {
+        assert_eq!(parse_sha256sums("", "zerodrag.exe"), None);
+        assert_eq!(parse_sha256sums("   \n\t\n", "zerodrag.exe"), None);
+        assert_eq!(
+            parse_sha256sums(
+                "bac42b740783c7ee7141a91de205b1735816a4e7d02f0ca994ebef9a5409d2a9  other.exe\n",
+                "zerodrag.exe"
+            ),
+            None
+        );
+        let with_comments = "\n# release checksums\n\nbac42b740783c7ee7141a91de205b1735816a4e7d02f0ca994ebef9a5409d2a9 *./zerodrag.exe\n";
+        assert_eq!(
+            parse_sha256sums(with_comments, "zerodrag.exe"),
+            Some("BAC42B740783C7EE7141A91DE205B1735816A4E7D02F0CA994EBEF9A5409D2A9".into())
         );
     }
 }
