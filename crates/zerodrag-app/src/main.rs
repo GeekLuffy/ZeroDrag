@@ -579,6 +579,16 @@ async fn install_update() -> Result<String, String> {
 }
 
 #[tauri::command]
+fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate executable: {e}"))?;
+    std::process::Command::new(exe)
+        .spawn()
+        .map_err(|e| format!("failed to restart ZeroDrag: {e}"))?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_release_url(url: String) -> Result<(), String> {
     if !updater::is_allowed_release_url(&url) {
         return Err("blocked non-ZeroDrag release URL".to_string());
@@ -791,6 +801,7 @@ fn run_gui() {
             reset_usage_summary,
             check_for_update,
             install_update,
+            relaunch_app,
             open_release_url,
             win_minimize,
             win_toggle_maximize,

@@ -1004,11 +1004,13 @@
     const updateStatusText = document.getElementById("updateStatusText");
     const checkUpdateBtn = document.getElementById("checkUpdateBtn");
     const openUpdateBtn = document.getElementById("openUpdateBtn");
+    const restartUpdateBtn = document.getElementById("restartUpdateBtn");
     const updateToast = document.getElementById("updateToast");
     const updateToastTitle = document.getElementById("updateToastTitle");
     const updateToastNotes = document.getElementById("updateToastNotes");
     const updateToastClose = document.getElementById("updateToastClose");
     const updateToastInstallBtn = document.getElementById("updateToastInstallBtn");
+    const updateToastRestartBtn = document.getElementById("updateToastRestartBtn");
     const updateToastChangelogBtn = document.getElementById("updateToastChangelogBtn");
 
     function formatShortNotes(raw) {
@@ -1031,12 +1033,17 @@
       if (updateToastNotes) updateToastNotes.textContent = "Downloading & verifying SHA-256...";
       try {
         const msg = await invoke("install_update");
-        if (updateStatusText) updateStatusText.textContent = msg;
-        if (updateToastTitle) updateToastTitle.textContent = "Update ready";
+        const installed = /updated to/i.test(String(msg || ""));
+        if (updateStatusText) updateStatusText.textContent = installed ? `Update complete — ${msg}` : msg;
+        if (updateToastTitle) updateToastTitle.textContent = installed ? "Update complete" : "Up to date";
         if (updateToastNotes) updateToastNotes.textContent = msg;
         appendLog("info", msg);
         openUpdateBtn?.classList.add("hidden");
         updateToastInstallBtn?.classList.add("hidden");
+        if (installed) {
+          restartUpdateBtn?.classList.remove("hidden");
+          updateToastRestartBtn?.classList.remove("hidden");
+        }
         updateToast?.classList.remove("hidden");
       } catch (e) {
         if (updateStatusText) updateStatusText.textContent = "Auto-update failed — opening release page";
@@ -1079,9 +1086,25 @@
       }
     }
 
+    async function performAppRestart() {
+      if (!invoke) return;
+      if (restartUpdateBtn) restartUpdateBtn.disabled = true;
+      if (updateToastRestartBtn) updateToastRestartBtn.disabled = true;
+      if (updateToastNotes) updateToastNotes.textContent = "Restarting ZeroDrag...";
+      try {
+        await invoke("relaunch_app");
+      } catch (err) {
+        if (restartUpdateBtn) restartUpdateBtn.disabled = false;
+        if (updateToastRestartBtn) updateToastRestartBtn.disabled = false;
+        appendLog("error", `Restart failed: ${err}`);
+      }
+    }
+
     checkUpdateBtn?.addEventListener("click", () => runUpdateCheck(true));
     openUpdateBtn?.addEventListener("click", performUpdateInstall);
     updateToastInstallBtn?.addEventListener("click", performUpdateInstall);
+    restartUpdateBtn?.addEventListener("click", performAppRestart);
+    updateToastRestartBtn?.addEventListener("click", performAppRestart);
     updateToastClose?.addEventListener("click", () => {
       dismissedUpdateTag = currentUpdateTag;
       updateToast?.classList.add("hidden");
