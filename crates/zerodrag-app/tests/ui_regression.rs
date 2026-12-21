@@ -311,3 +311,25 @@ fn every_invoke_command_is_registered_in_main() {
         "UI invokes unregistered Tauri commands: {missing:?}"
     );
 }
+
+#[test]
+fn pending_action_ids_are_tracked_across_rust_and_ui() {
+    let main_rs = read_repo_file("crates/zerodrag-app/src/main.rs");
+    let app_js = read_repo_file("ui/app.js");
+    let island_js = read_repo_file("ui/island.js");
+
+    assert!(
+        main_rs.contains("struct PendingAction"),
+        "main.rs must define struct PendingAction"
+    );
+    for (name, src) in [("ui/app.js", app_js), ("ui/island.js", island_js)] {
+        assert!(
+            src.contains("invoke(\"approve_pending_action\", { actionId })"),
+            "{name} must pass actionId when invoking approve_pending_action"
+        );
+        assert!(
+            src.contains("invoke(\"reject_pending_action\", { actionId })"),
+            "{name} must pass actionId when invoking reject_pending_action"
+        );
+    }
+}

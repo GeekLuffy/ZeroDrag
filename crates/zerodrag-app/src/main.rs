@@ -9,7 +9,7 @@ mod runtime;
 mod updater;
 mod workspace;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -150,13 +150,19 @@ struct BootstrapStateDto {
     providers: Vec<ProviderInfoDto>,
 }
 
+struct PendingAction {
+    id: u64,
+    line: String,
+}
+
 struct AppState {
     safety_state: Arc<SafetyHookState>,
     voice_enabled: Arc<AtomicBool>,
     active_mode: Arc<Mutex<String>>,
     planner_config: Arc<RwLock<PlannerConfig>>,
     goal_tx: mpsc::UnboundedSender<(String, String)>,
-    pending_action: Arc<Mutex<Option<String>>>,
+    pending_action: Arc<Mutex<Option<PendingAction>>>,
+    next_action_id: AtomicU64,
     _audio_capture: Option<WasapiCaptureHandle>,
 }
 
@@ -298,17 +304,26 @@ fn element_center(id: usize, bounds: [i32; 4]) -> Result<(i32, i32), String> {
 
 #[tauri::command]
 async fn approve_pending_action(
+    action_id: Option<u64>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    let line = state
-        .pending_action
-        .lock()
-        .map_err(|_| "pending_action lock poisoned".to_string())?
-        .take();
-    let Some(line) = line else {
+    let pending = {
+        let mut guard = state
+            .pending_action
+            .lock()
+            .map_err(|_| "pending_action lock poisoned".to_string())?;
+        if let Some(req_id) = action_id
+            && guard.as_ref().is_some_and(|p| p.id != req_id)
+        {
+            return Ok(());
+        }
+        guard.take()
+    };
+    let Some(pending) = pending else {
         return Ok(());
     };
+    let line = pending.line;
     let _ = app.emit(
         "zerodrag://event",
         &UiEvent::Status {
@@ -367,10 +382,16 @@ async fn approve_pending_action(
 
 #[tauri::command]
 fn reject_pending_action(
+    action_id: Option<u64>,
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
     if let Ok(mut guard) = state.pending_action.lock() {
+        if let Some(req_id) = action_id
+            && guard.as_ref().is_some_and(|p| p.id != req_id)
+        {
+            return Ok(());
+        }
         *guard = None;
     }
     let _ = app.emit(
@@ -628,8 +649,9 @@ fn run_gui() {
 
     let tray_voice_enabled = Arc::clone(&voice_enabled);
     let tray_safety_state = Arc::clone(&safety_state);
-    let pending_action = Arc::new(Mutex::new(None::<String>));
+    let pending_action = Arc::new(Mutex::new(None::<PendingAction>));
     let bridge_pending = Arc::clone(&pending_action);
+    let tray_pending = Arc::clone(&pending_action);
 
     let app_state = AppState {
         safety_state,
@@ -638,6 +660,7 @@ fn run_gui() {
         planner_config,
         goal_tx,
         pending_action,
+        next_action_id: AtomicU64::new(0),
         _audio_capture: audio_capture,
     };
 
@@ -687,12 +710,34 @@ fn run_gui() {
                             bridge_handle.exit(0);
                             break;
                         }
-                        if let UiEvent::Confirm { ref line, .. } = ev
-                            && let Ok(mut guard) = bridge_pending.lock()
+                        if let UiEvent::Confirm {
+                            ref line,
+                            ref reason,
+                            ref tier,
+                        } = ev
                         {
-                            *guard = Some(line.clone());
+                            let id = bridge_handle
+                                .state::<AppState>()
+                                .next_action_id
+                                .fetch_add(1, Ordering::SeqCst)
+                                + 1;
+                            if let Ok(mut guard) = bridge_pending.lock() {
+                                *guard = Some(PendingAction {
+                                    id,
+                                    line: line.clone(),
+                                });
+                            }
+                            let payload = serde_json::json!({
+                                "kind": "confirm",
+                                "action_id": id,
+                                "line": line,
+                                "reason": reason,
+                                "tier": tier,
+                            });
+                            let _ = bridge_handle.emit("zerodrag://event", payload);
+                        } else {
+                            let _ = bridge_handle.emit("zerodrag://event", &ev);
                         }
-                        let _ = bridge_handle.emit("zerodrag://event", &ev);
 
                         // Auto-show Dynamic Island whenever the main window is hidden, minimized,
                         // or behind another app (e.g. Spotify), without overlapping its own titlebar when focused.
@@ -764,9 +809,18 @@ fn run_gui() {
                         let next = !tray_voice_enabled.load(Ordering::SeqCst);
                         tray_voice_enabled.store(next, Ordering::SeqCst);
                         if !next {
+                            if let Ok(mut guard) = tray_pending.lock() {
+                                *guard = None;
+                            }
                             tray_safety_state
                                 .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
                             tray_safety_state.set_driving(false);
+                            let _ = app.emit(
+                                "zerodrag://event",
+                                &UiEvent::Status {
+                                    message: "Action cancelled.".to_string(),
+                                },
+                            );
                         } else {
                             tray_safety_state.reset();
                         }
