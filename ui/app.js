@@ -318,23 +318,74 @@
     }
   }
 
+  function parseRoutineStepLine(raw) {
+    const line = String(raw || "").trim();
+    if (!line) return null;
+    const match = /^(Click|Invoke|TypeSearch|Plan)\b\s*(.*)$/i.exec(line);
+    if (!match) {
+      return { action: "Plan", control_type: "", name: line, word_index: null };
+    }
+    const actionMap = {
+      click: "Click",
+      invoke: "Invoke",
+      typesearch: "TypeSearch",
+      plan: "Plan",
+    };
+    const action = actionMap[match[1].toLowerCase()] || "Plan";
+    let rest = (match[2] || "").trim();
+    if (action === "Plan" || !rest) {
+      return { action: "Plan", control_type: "", name: rest, word_index: null };
+    }
+    let wordIndex = null;
+    const idxMatch = /\s+#(\d+)$/.exec(rest);
+    if (idxMatch) {
+      wordIndex = Number.parseInt(idxMatch[1], 10);
+      rest = rest.slice(0, idxMatch.index).trim();
+    }
+    const colonIdx = rest.indexOf(":");
+    if (colonIdx > 0) {
+      const controlType = rest.slice(0, colonIdx).trim();
+      const name = rest.slice(colonIdx + 1).trim();
+      return { action, control_type: controlType, name, word_index: wordIndex };
+    }
+    const parts = rest.split(/\s+/);
+    const controlType = parts.shift() || "";
+    const name = parts.join(" ");
+    return { action, control_type: controlType, name, word_index: wordIndex };
+  }
+
   async function refreshRoutines() {
     const container = document.getElementById("routineList");
     if (!container || !invoke) return;
     try {
       const routines = await invoke("list_routines");
       container.innerHTML = routines && routines.length
-        ? routines.map((r, i) => `
+        ? routines.map((r, i) => {
+          const steps = Array.isArray(r.steps) ? r.steps : [];
+          const stepsHtml = steps
+            .map((s) => {
+              const label = escHtml(s.action || "Plan");
+              const ctype = s.control_type ? ` [${escHtml(s.control_type)}]` : "";
+              const name = s.name ? ` ${escHtml(s.name)}` : "";
+              const widx = s.word_index != null ? ` (#${escHtml(s.word_index)})` : "";
+              return `<li><code>${label}</code>${ctype}${name}${widx}</li>`;
+            })
+            .join("");
+          return `
           <div class="win-item">
-            <div>
+            <div style="min-width: 0; flex: 1;">
               <strong>${escHtml(r.request || r.target || `Routine #${i + 1}`)}</strong>
-              <div class="mono-muted">${escHtml(r.target || "")} · ${(r.steps || []).length} steps</div>
+              <details class="routine-steps-details">
+                <summary class="mono-muted">${escHtml(r.target || "")} · ${steps.length} step${steps.length === 1 ? "" : "s"}</summary>
+                <ol class="routine-steps-list">${stepsHtml || "<li class=\"mono-muted\">No steps recorded.</li>"}</ol>
+              </details>
             </div>
             <div class="row-actions">
               <button class="btn btn-xs btn-primary run-routine-btn" data-index="${i}">Run</button>
               <button class="btn btn-xs btn-ghost del-routine-btn" data-index="${i}">Delete</button>
             </div>
-          </div>`).join("")
+          </div>`;
+        }).join("")
         : `<div class="empty-state">No saved routines yet.</div>`;
       container.querySelectorAll(".run-routine-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -587,6 +638,32 @@
     });
     document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
     document.getElementById("refreshRoutinesBtn")?.addEventListener("click", refreshRoutines);
+    document.getElementById("newRoutineForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!invoke) return;
+      const reqEl = document.getElementById("routineRequestInput");
+      const tgtEl = document.getElementById("routineTargetInput");
+      const stepsEl = document.getElementById("routineStepsInput");
+      const statusEl = document.getElementById("routineFormStatus");
+      const request = (reqEl?.value || "").trim();
+      const target = (tgtEl?.value || "").trim();
+      const steps = parseLineList(stepsEl?.value || "").map(parseRoutineStepLine).filter(Boolean);
+      if (!request || !target || !steps.length) {
+        if (statusEl) statusEl.textContent = "Enter request, target, and at least one step.";
+        return;
+      }
+      try {
+        await invoke("save_routine", { request, target, steps });
+        if (reqEl) reqEl.value = "";
+        if (tgtEl) tgtEl.value = "";
+        if (stepsEl) stepsEl.value = "";
+        if (statusEl) statusEl.textContent = "Saved routine ✓";
+        refreshRoutines();
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Error: ${err}`;
+        appendLog("error", `Routine save failed: ${err}`);
+      }
+    });
     let pendingActionId = null;
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       const actionId = pendingActionId;
@@ -847,6 +924,7 @@
     const cfgAutoStartup = document.getElementById("cfgAutoStartup");
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
+    const cfgEndpointSilenceMs = document.getElementById("cfgEndpointSilenceMs");
     const cfgBargeInSpeechMs = document.getElementById("cfgBargeInSpeechMs");
     const cfgPostActionCooldownMs = document.getElementById("cfgPostActionCooldownMs");
     const cfgStepDelayMs = document.getElementById("cfgStepDelayMs");
@@ -941,6 +1019,7 @@
         cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
         cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
+        if (cfgEndpointSilenceMs) cfgEndpointSilenceMs.value = loadedUserConfig.endpoint_silence_ms ?? 850;
         if (cfgBargeInSpeechMs) cfgBargeInSpeechMs.value = loadedUserConfig.barge_in_speech_ms ?? 450;
         if (cfgPostActionCooldownMs) cfgPostActionCooldownMs.value = loadedUserConfig.post_action_cooldown_ms ?? 650;
         if (cfgStepDelayMs) cfgStepDelayMs.value = loadedUserConfig.step_delay_ms ?? 80;
@@ -965,6 +1044,10 @@
       if (!invoke) return;
       const base = loadedUserConfig ? { ...loadedUserConfig } : {};
       const vad = Number.parseFloat(cfgVadRmsThreshold.value);
+      const endpointSilenceRaw = cfgEndpointSilenceMs ? Number.parseInt(cfgEndpointSilenceMs.value, 10) : NaN;
+      const endpointSilence = Number.isFinite(endpointSilenceRaw)
+        ? Math.min(2500, Math.max(300, endpointSilenceRaw))
+        : (base.endpoint_silence_ms ?? 850);
       const bargeIn = cfgBargeInSpeechMs ? Number.parseInt(cfgBargeInSpeechMs.value, 10) : NaN;
       const cooldown = cfgPostActionCooldownMs ? Number.parseInt(cfgPostActionCooldownMs.value, 10) : NaN;
       const stepDelay = cfgStepDelayMs ? Number.parseInt(cfgStepDelayMs.value, 10) : NaN;
@@ -998,6 +1081,7 @@
         auto_startup: Boolean(cfgAutoStartup.checked),
         live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
+        endpoint_silence_ms: endpointSilence,
         barge_in_speech_ms: Number.isFinite(bargeIn) ? bargeIn : (base.barge_in_speech_ms ?? 450),
         post_action_cooldown_ms: Number.isFinite(cooldown) ? cooldown : (base.post_action_cooldown_ms ?? 650),
         step_delay_ms: Number.isFinite(stepDelay) ? stepDelay : (base.step_delay_ms ?? 80),
@@ -1041,6 +1125,7 @@
       cfgAutoStartup,
       cfgLiveModel,
       cfgVadRmsThreshold,
+      cfgEndpointSilenceMs,
       cfgBargeInSpeechMs,
       cfgPostActionCooldownMs,
       cfgStepDelayMs,
@@ -1070,12 +1155,27 @@
       onboardingCard?.classList.remove("hidden");
       switchPage("command");
     });
-    document.getElementById("tryDemoBtn")?.addEventListener("click", () => {
-      appendLog("info", "Dry-run preview (no API key needed): \"open Calculator\"");
-      appendLog("action", "Preview: launch \"calc.exe\" (local fast path · 0 API calls · mouse untouched)");
-      appendLog("info", "Done: Ready to add your API key in Ctrl+3 or run a local quick chip.");
+    document.getElementById("tryDemoBtn")?.addEventListener("click", async () => {
+      const demoGoal = "what time is it";
+      appendLog("info", `Dry-run demo: "${demoGoal}"`);
       const status = document.getElementById("statusText");
-      if (status) status.textContent = "Preview complete";
+      if (!invoke) {
+        appendLog("error", "Backend unavailable.");
+        return;
+      }
+      const prevMode = state.mode;
+      try {
+        if (prevMode !== "DryRun") {
+          await invoke("set_mode", { mode: "DryRun" });
+        }
+        await invoke("submit_goal", { goal: demoGoal });
+        if (prevMode !== "DryRun") {
+          await invoke("set_mode", { mode: prevMode });
+        }
+        if (status) status.textContent = "Running dry-run demo...";
+      } catch (err) {
+        appendLog("error", `Dry-run demo failed: ${err}`);
+      }
     });
 
     const cfgOpacity = document.getElementById("cfgOpacity");

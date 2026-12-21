@@ -267,6 +267,17 @@
               <span>Saved Routines</span>
               <button id="refreshRoutinesBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
             </div>
+            <form id="newRoutineForm" class="form-stack" style="margin-bottom: 10px;">
+              <div class="row-actions" style="gap: 6px;">
+                <input id="routineRequestInput" type="text" placeholder="Request (e.g. play lofi)" aria-label="Routine request" style="flex: 1;" />
+                <input id="routineTargetInput" type="text" placeholder="Target (e.g. Spotify)" aria-label="Routine target" style="flex: 1;" />
+              </div>
+              <textarea id="routineStepsInput" class="setting-textarea" rows="2" placeholder="Steps (one per line, e.g. Click Button: Play or Plan)"></textarea>
+              <div class="row-actions" style="justify-content: space-between; align-items: center;">
+                <span id="routineFormStatus" class="feedback-msg"></span>
+                <button id="saveRoutineBtn" type="submit" class="btn btn-xs btn-primary">New Routine</button>
+              </div>
+            </form>
             <div id="routineList" class="routine-list">
               <div class="empty-state">No saved routines yet.</div>
             </div>
@@ -538,6 +549,14 @@
                     <div class="setting-desc">Higher values ignore quieter background noise in continuous mode.</div>
                   </div>
                   <input id="cfgVadRmsThreshold" class="setting-num" type="number" min="0.001" max="0.5" step="0.001" />
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Endpoint silence (ms)</div>
+                    <div class="setting-desc">Pause duration after speech before finalizing your voice command.</div>
+                  </div>
+                  <input id="cfgEndpointSilenceMs" class="setting-num" type="number" min="300" max="2500" step="50" />
                 </div>
 
                 <div class="setting-row">

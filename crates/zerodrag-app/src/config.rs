@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct UserConfig {
     pub fast_path_enabled: bool,
     pub vad_rms_threshold: f32,
+    pub endpoint_silence_ms: u32,
     pub barge_in_speech_ms: u32,
     pub post_action_cooldown_ms: u64,
     pub max_agent_steps: usize,
@@ -30,6 +31,7 @@ impl Default for UserConfig {
         Self {
             fast_path_enabled: true,
             vad_rms_threshold: 0.025,
+            endpoint_silence_ms: 850,
             barge_in_speech_ms: 450,
             post_action_cooldown_ms: 650,
             max_agent_steps: 20,
@@ -174,7 +176,9 @@ pub fn load_config_from(path: &Path) -> UserConfig {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return UserConfig::default();
     };
-    serde_json::from_str::<UserConfig>(&raw).unwrap_or_default()
+    let mut cfg = serde_json::from_str::<UserConfig>(&raw).unwrap_or_default();
+    cfg.endpoint_silence_ms = cfg.endpoint_silence_ms.clamp(300, 2500);
+    cfg
 }
 
 /// Loads `UserConfig` from `default_config_path()`, or returns defaults if unavailable.
@@ -188,6 +192,7 @@ pub fn load_user_config() -> UserConfig {
 /// Persists `UserConfig` as pretty-printed JSON to `path`, creating parent directories as needed.
 pub fn save_config_to(path: &Path, cfg: &UserConfig) -> Result<(), String> {
     let mut normalized = cfg.clone();
+    normalized.endpoint_silence_ms = normalized.endpoint_silence_ms.clamp(300, 2500);
     if normalized.live_model.trim().is_empty() {
         normalized.live_model = UserConfig::default().live_model;
     }
@@ -266,6 +271,7 @@ mod tests {
         let cfg = UserConfig::default();
         assert!(cfg.fast_path_enabled);
         assert!((cfg.vad_rms_threshold - 0.025).abs() < f32::EPSILON);
+        assert_eq!(cfg.endpoint_silence_ms, 850);
         assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.max_agent_steps, 20);
@@ -298,6 +304,7 @@ mod tests {
         );
         // Unspecified fields retain defaults.
         assert!((cfg.vad_rms_threshold - 0.025).abs() < f32::EPSILON);
+        assert_eq!(cfg.endpoint_silence_ms, 850);
         assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.step_delay_ms, 80);
@@ -330,6 +337,7 @@ mod tests {
         let mut cfg = UserConfig {
             fast_path_enabled: false,
             vad_rms_threshold: 0.04,
+            endpoint_silence_ms: 900,
             barge_in_speech_ms: 600,
             post_action_cooldown_ms: 800,
             max_agent_steps: 12,

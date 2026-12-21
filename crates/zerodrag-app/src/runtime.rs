@@ -421,7 +421,7 @@ pub fn spawn_runtime_workers(
     zerodrag_core::set_active_permission_mode(user_cfg.permission_mode);
     let audio_cfg = AudioConfig {
         vad_rms_threshold: user_cfg.vad_rms_threshold,
-        endpoint_silence_ms: 850,
+        endpoint_silence_ms: user_cfg.endpoint_silence_ms.clamp(300, 2500),
         barge_in_speech_ms: user_cfg.barge_in_speech_ms,
         ..AudioConfig::default()
     };
