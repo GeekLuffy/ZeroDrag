@@ -1374,24 +1374,17 @@
       const demoGoal = "what time is it";
       localStorage.setItem("zd.onb.demo", "1");
       updateOnboardingProgress();
-      appendLog("info", `Dry-run demo: "${demoGoal}"`);
+      appendLog("info", `Demo: "${demoGoal}"`);
       const status = document.getElementById("statusText");
       if (!invoke) {
         appendLog("error", "Backend unavailable.");
         return;
       }
-      const prevMode = state.mode;
       try {
-        if (prevMode !== "DryRun") {
-          await invoke("set_mode", { mode: "DryRun" });
-        }
         await invoke("submit_goal", { goal: demoGoal });
-        if (prevMode !== "DryRun") {
-          await invoke("set_mode", { mode: prevMode });
-        }
-        if (status) status.textContent = "Running dry-run demo...";
+        if (status) status.textContent = "Running demo...";
       } catch (err) {
-        appendLog("error", `Dry-run demo failed: ${err}`);
+        appendLog("error", `Demo failed: ${err}`);
       }
     });
 

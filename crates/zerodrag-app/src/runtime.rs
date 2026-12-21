@@ -739,6 +739,17 @@ pub fn spawn_runtime_workers(
                         break;
                     }
                     let goal = goal_slice.to_string();
+                    if fast_path_enabled
+                        && let Some(reply) = try_local_clock_reply(&goal)
+                    {
+                        append_log("EXEC", &format!("{reply} (local)"));
+                        let _ = ui_tx.send(UiEvent::Executed {
+                            line: format!("{reply} (local)"),
+                        });
+                        let _ = ui_tx.send(UiEvent::Status { message: reply.clone() });
+                        crate::usage::record_fast_path(&reply);
+                        continue;
+                    }
                     let start_gen = worker_safety.abort_gen();
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
@@ -1199,6 +1210,79 @@ pub fn tail_disk_log(max_lines: usize) -> Vec<String> {
         .collect();
     lines.reverse();
     lines
+}
+
+fn try_local_clock_reply(goal: &str) -> Option<String> {
+    let norm = goal
+        .trim()
+        .trim_end_matches(['?', '.', '!'])
+        .trim()
+        .to_ascii_lowercase();
+    let wants_time = matches!(
+        norm.as_str(),
+        "what time is it" | "what's the time" | "whats the time" | "current time" | "time"
+    );
+    let wants_date = matches!(
+        norm.as_str(),
+        "what date is it"
+            | "what's the date"
+            | "whats the date"
+            | "what is today's date"
+            | "today's date"
+            | "current date"
+            | "date"
+    );
+    if !wants_time && !wants_date {
+        return None;
+    }
+
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTimeWin {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(lp: *mut SystemTimeWin);
+        }
+        let mut st = SystemTimeWin {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        let (h12, ampm) = match st.hour {
+            0 => (12, "AM"),
+            1..=11 => (st.hour, "AM"),
+            12 => (12, "PM"),
+            _ => (st.hour - 12, "PM"),
+        };
+        if wants_date {
+            Some(format!(
+                "Done: Today is {:04}-{:02}-{:02}.",
+                st.year, st.month, st.day
+            ))
+        } else {
+            Some(format!("Done: It is {h12}:{:02} {ampm}.", st.minute))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = wants_date;
+        None
+    }
 }
 
 #[cfg(test)]
