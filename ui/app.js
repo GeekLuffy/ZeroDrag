@@ -5,9 +5,11 @@
 
   const state = {
     mode: "Drive",
-    voiceEnabled: true,
+    voiceEnabled: false,
     activePage: "command",
     logFilter: "all",
+    logSearch: "",
+    diskLogsLoaded: false,
     providers: [],
     selectedProvider: "Gemini",
     activeProvider: "Gemini",
@@ -124,8 +126,60 @@
       refreshWindows();
       refreshRoutines();
     }
+    if (page === "logs" && !state.diskLogsLoaded) {
+      loadDiskLogs();
+    }
     if (page === "command") refreshUia();
     if (page === "settings") loadUserConfig();
+  }
+
+  function classifyDiskLogLine(line) {
+    const match = /^\[(\d+)\]\s+\[([A-Z]+)\]\s*(.*)$/.exec(line);
+    if (!match) {
+      return { kind: "info", ts: "disk", text: line };
+    }
+    const [, epochSec, tag, msg] = match;
+    let ts = "disk";
+    const sec = Number(epochSec);
+    if (Number.isFinite(sec) && sec > 0) {
+      ts = new Date(sec * 1000).toLocaleTimeString();
+    }
+    let kind = "info";
+    if (tag === "EXEC") kind = "action";
+    else if (tag === "ERR" || tag === "ERROR" || tag === "WARN") kind = "error";
+    else if (tag === "ABORT") kind = "abort";
+    return { kind, ts, text: `[${tag}] ${msg}` };
+  }
+
+  async function loadDiskLogs() {
+    if (!invoke) return;
+    try {
+      const lines = await invoke("tail_logs", { maxLines: 200 });
+      state.diskLogsLoaded = true;
+      if (Array.isArray(lines) && lines.length) {
+        const parsed = lines.map(classifyDiskLogLine);
+        state.logs = parsed.slice(-250);
+        renderStreams();
+      }
+    } catch (e) {
+      appendLog("error", `Load disk logs failed: ${e}`);
+    }
+  }
+
+  function syncOnboardingApiKeyState() {
+    const btn = document.getElementById("onbApiKeyBtn");
+    if (!btn) return;
+    const hasKey = (state.providers || []).some((p) => Boolean(p.has_key));
+    btn.classList.toggle("done", hasKey);
+    if (hasKey) {
+      btn.innerHTML = "<b>2</b> ✓ API key added (Ctrl+3)";
+      btn.style.color = "var(--accent-emerald)";
+      btn.setAttribute("aria-label", "API key added");
+    } else {
+      btn.innerHTML = "<b>2</b> Add API key (Ctrl+3)";
+      btn.style.color = "";
+      btn.removeAttribute("aria-label");
+    }
   }
 
   function appendLog(kind, text) {
@@ -149,7 +203,11 @@
           .join("")
       : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
 
-    const filtered = state.logs.filter((l) => state.logFilter === "all" || l.kind === state.logFilter).slice().reverse();
+    const query = (state.logSearch || "").trim().toLowerCase();
+    const filtered = state.logs
+      .filter((l) => (state.logFilter === "all" || l.kind === state.logFilter) && (!query || String(l.text || "").toLowerCase().includes(query)))
+      .slice()
+      .reverse();
     logStream.innerHTML = filtered.length
       ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
       : `<div class="empty-state">No log entries matching filter.</div>`;
@@ -549,13 +607,28 @@
       }
     });
 
-    // Logs filters
+    // Logs filters & actions
     document.querySelectorAll(".filter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.logFilter = btn.dataset.filter;
         document.querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
         renderStreams();
       });
+    });
+    document.getElementById("logSearchInput")?.addEventListener("input", (e) => {
+      state.logSearch = e.target.value || "";
+      renderStreams();
+    });
+    document.getElementById("refreshLogsBtn")?.addEventListener("click", () => {
+      loadDiskLogs();
+    });
+    document.getElementById("openLogDirBtn")?.addEventListener("click", async () => {
+      if (!invoke) return;
+      try {
+        await invoke("open_log_dir");
+      } catch (err) {
+        appendLog("error", `Open log folder failed: ${err}`);
+      }
     });
     let copyTimer = null;
     document.getElementById("copyLogsBtn").addEventListener("click", async () => {
@@ -596,6 +669,7 @@
         fb.textContent = "Saved securely ✓";
         const boot = await invoke("get_bootstrap_state");
         state.providers = boot.providers;
+        syncOnboardingApiKeyState();
         selectProviderCard(state.selectedProvider);
       } catch (err) {
         fb.textContent = `Error: ${err}`;
@@ -773,10 +847,14 @@
     const cfgAutoStartup = document.getElementById("cfgAutoStartup");
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
+    const cfgBargeInSpeechMs = document.getElementById("cfgBargeInSpeechMs");
+    const cfgPostActionCooldownMs = document.getElementById("cfgPostActionCooldownMs");
+    const cfgStepDelayMs = document.getElementById("cfgStepDelayMs");
     const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
     const cfgExcludedApps = document.getElementById("cfgExcludedApps");
     const cfgAppNotes = document.getElementById("cfgAppNotes");
     const cfgCustomAliases = document.getElementById("cfgCustomAliases");
+    const privacyRulesWarning = document.getElementById("privacyRulesWarning");
     let loadedUserConfig = null;
     let currentPermissionMode = "auto";
 
@@ -798,15 +876,20 @@
     }
 
     function parseKvLines(text, sep) {
-      const out = {};
+      const map = {};
+      const skipped = [];
       for (const raw of parseLineList(text)) {
         const idx = raw.indexOf(sep);
-        if (idx <= 0) continue;
+        if (idx <= 0) {
+          skipped.push(raw);
+          continue;
+        }
         const k = raw.slice(0, idx).trim();
         const v = raw.slice(idx + sep.length).trim();
-        if (k && v) out[k] = v;
+        if (k && v) map[k] = v;
+        else skipped.push(raw);
       }
-      return out;
+      return { map, skipped };
     }
 
     function formatKvLines(obj, sep) {
@@ -858,6 +941,9 @@
         cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
         cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
+        if (cfgBargeInSpeechMs) cfgBargeInSpeechMs.value = loadedUserConfig.barge_in_speech_ms ?? 450;
+        if (cfgPostActionCooldownMs) cfgPostActionCooldownMs.value = loadedUserConfig.post_action_cooldown_ms ?? 650;
+        if (cfgStepDelayMs) cfgStepDelayMs.value = loadedUserConfig.step_delay_ms ?? 80;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
         syncPermissionButtons(loadedUserConfig.permission_mode || "auto");
         if (cfgExcludedApps) {
@@ -879,8 +965,29 @@
       if (!invoke) return;
       const base = loadedUserConfig ? { ...loadedUserConfig } : {};
       const vad = Number.parseFloat(cfgVadRmsThreshold.value);
+      const bargeIn = cfgBargeInSpeechMs ? Number.parseInt(cfgBargeInSpeechMs.value, 10) : NaN;
+      const cooldown = cfgPostActionCooldownMs ? Number.parseInt(cfgPostActionCooldownMs.value, 10) : NaN;
+      const stepDelay = cfgStepDelayMs ? Number.parseInt(cfgStepDelayMs.value, 10) : NaN;
       const steps = Number.parseInt(cfgMaxAgentSteps.value, 10);
       const modelVal = cfgLiveModel.value.trim() || "gemini-live-duplex-1";
+      const parsedNotes = cfgAppNotes ? parseKvLines(cfgAppNotes.value, ":") : { map: base.app_notes || {}, skipped: [] };
+      const parsedAliases = cfgCustomAliases ? parseKvLines(cfgCustomAliases.value, "=>") : { map: base.custom_aliases || {}, skipped: [] };
+      const warnings = [];
+      if (parsedNotes.skipped.length) {
+        warnings.push(`Skipped ${parsedNotes.skipped.length} malformed app note line${parsedNotes.skipped.length === 1 ? "" : "s"} (expected "app: instruction")`);
+      }
+      if (parsedAliases.skipped.length) {
+        warnings.push(`Skipped ${parsedAliases.skipped.length} malformed alias line${parsedAliases.skipped.length === 1 ? "" : "s"} (expected "phrase => command")`);
+      }
+      if (privacyRulesWarning) {
+        if (warnings.length) {
+          privacyRulesWarning.textContent = warnings.join(" · ");
+          privacyRulesWarning.classList.remove("hidden");
+        } else {
+          privacyRulesWarning.textContent = "";
+          privacyRulesWarning.classList.add("hidden");
+        }
+      }
       const merged = {
         ...base,
         fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
@@ -891,17 +998,24 @@
         auto_startup: Boolean(cfgAutoStartup.checked),
         live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
+        barge_in_speech_ms: Number.isFinite(bargeIn) ? bargeIn : (base.barge_in_speech_ms ?? 450),
+        post_action_cooldown_ms: Number.isFinite(cooldown) ? cooldown : (base.post_action_cooldown_ms ?? 650),
+        step_delay_ms: Number.isFinite(stepDelay) ? stepDelay : (base.step_delay_ms ?? 80),
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
         permission_mode: currentPermissionMode,
         excluded_apps: cfgExcludedApps ? parseLineList(cfgExcludedApps.value) : (base.excluded_apps || []),
-        app_notes: cfgAppNotes ? parseKvLines(cfgAppNotes.value, ":") : (base.app_notes || {}),
-        custom_aliases: cfgCustomAliases ? parseKvLines(cfgCustomAliases.value, "=>") : (base.custom_aliases || {}),
+        app_notes: parsedNotes.map,
+        custom_aliases: parsedAliases.map,
       };
       try {
         await invoke("save_user_config", { config: merged });
         loadedUserConfig = merged;
         cfgLiveModel.value = modelVal;
-        setSettingsStatus(label, "ok");
+        if (warnings.length) {
+          setSettingsStatus(`${label} · ${warnings.length} warning${warnings.length === 1 ? "" : "s"}`, "error");
+        } else {
+          setSettingsStatus(label, "ok");
+        }
       } catch (err) {
         setSettingsStatus(`Error: ${err}`, "error");
       }
@@ -927,6 +1041,9 @@
       cfgAutoStartup,
       cfgLiveModel,
       cfgVadRmsThreshold,
+      cfgBargeInSpeechMs,
+      cfgPostActionCooldownMs,
+      cfgStepDelayMs,
       cfgMaxAgentSteps,
       cfgExcludedApps,
       cfgAppNotes,
@@ -999,6 +1116,11 @@
         state.activeProvider = boot.active_provider;
         state.activeModel = boot.active_model;
         state.providers = boot.providers || [];
+        if (boot.app_version) {
+          if (menuVersionText) menuVersionText.textContent = `Version ${boot.app_version}`;
+          if (updateStatusText) updateStatusText.textContent = `v${boot.app_version}`;
+        }
+        syncOnboardingApiKeyState();
         document.getElementById("diskLogPath").textContent = boot.log_path;
         document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
@@ -1040,7 +1162,7 @@
           pendingActionId = null;
           document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Aborted";
-          appendLog("error", `ABORTED: ${p.message}`);
+          appendLog("abort", `ABORTED: ${p.message}`);
         } else if (p.kind === "confirm") {
           pendingActionId = typeof p.action_id === "number" ? p.action_id : null;
           document.getElementById("approvalCommand").textContent = p.line;

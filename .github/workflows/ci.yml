@@ -25,6 +25,12 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Check UI JavaScript syntax
+        shell: bash
+        run: |
+          node --check ui/app.js
+          node --check ui/island.js
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
