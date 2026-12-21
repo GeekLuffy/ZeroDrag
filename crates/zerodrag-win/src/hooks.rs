@@ -52,6 +52,7 @@ pub struct SafetyHookState {
     pub agent_driving: AtomicBool,
     pub ptt_held: AtomicBool,
     abort_reason: AtomicU8,
+    abort_gen: AtomicU64,
     esc_down: AtomicBool,
     driving_armed_ms: AtomicU64,
     last_esc_ms: AtomicU64,
@@ -68,7 +69,12 @@ impl SafetyHookState {
 
     pub fn abort_with(&self, reason: AbortReason) {
         self.abort_reason.store(reason as u8, Ordering::SeqCst);
+        self.abort_gen.fetch_add(1, Ordering::SeqCst);
         self.aborted.store(true, Ordering::SeqCst);
+    }
+
+    pub fn abort_gen(&self) -> u64 {
+        self.abort_gen.load(Ordering::SeqCst)
     }
 
     pub fn abort_reason(&self) -> AbortReason {
@@ -317,18 +323,22 @@ mod tests {
     #[test]
     fn abort_reason_reports_accurate_message_and_resets() {
         let state = SafetyHookState::new();
+        assert_eq!(state.abort_gen(), 0);
         state.abort_with(AbortReason::BargeIn);
         assert!(state.is_aborted());
+        assert_eq!(state.abort_gen(), 1);
         assert_eq!(state.abort_reason(), AbortReason::BargeIn);
         assert_eq!(state.abort_message(), "aborted by voice barge-in");
 
         state.abort_with(AbortReason::StopRequested);
+        assert_eq!(state.abort_gen(), 2);
         assert_eq!(state.abort_reason(), AbortReason::StopRequested);
         assert_eq!(state.abort_message(), "aborted by stop request");
 
         state.reset();
         assert!(!state.is_aborted());
         assert_eq!(state.abort_reason(), AbortReason::None);
+        assert_eq!(state.abort_gen(), 2);
     }
 
     #[test]

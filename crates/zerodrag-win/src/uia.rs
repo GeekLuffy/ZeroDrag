@@ -27,9 +27,68 @@ enum UiaCommand {
     SnapshotForeground(oneshot::Sender<Result<Vec<UiElement>, String>>),
     FindElementBounds {
         name: String,
+        control_type: String,
         expected_bounds: Option<[i32; 4]>,
         reply: oneshot::Sender<Result<Option<[i32; 4]>, String>>,
     },
+    InvokeByName {
+        query: String,
+        needle: String,
+        reply: mpsc::SyncSender<Result<String, String>>,
+    },
+}
+
+fn spawn_uia_sta_thread() -> Result<mpsc::Sender<UiaCommand>, String> {
+    let (tx, rx) = mpsc::channel::<UiaCommand>();
+    let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+
+    std::thread::Builder::new()
+        .name("zerodrag-uia-sta".to_string())
+        .spawn(move || {
+            #[cfg(windows)]
+            run_uia_sta_loop(rx, init_tx);
+
+            #[cfg(not(windows))]
+            {
+                let _ = init_tx.send(Ok(()));
+                while let Ok(cmd) = rx.recv() {
+                    match cmd {
+                        UiaCommand::SnapshotForeground(reply) => {
+                            let _ = reply.send(Err(
+                                "UI Automation is only supported on Windows".to_string()
+                            ));
+                        }
+                        UiaCommand::FindElementBounds { reply, .. } => {
+                            let _ = reply.send(Err(
+                                "UI Automation is only supported on Windows".to_string()
+                            ));
+                        }
+                        UiaCommand::InvokeByName { reply, .. } => {
+                            let _ = reply
+                                .send(Err("UI Automation invoke requires Windows".to_string()));
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("failed to spawn UIA STA thread: {e}"))?;
+
+    init_rx
+        .recv()
+        .map_err(|_| "UIA STA thread exited during initialization".to_string())??;
+
+    Ok(tx)
+}
+
+fn shared_uia_tx() -> Result<&'static std::sync::Mutex<mpsc::Sender<UiaCommand>>, String> {
+    static SHARED_UIA_TX: std::sync::OnceLock<
+        Result<std::sync::Mutex<mpsc::Sender<UiaCommand>>, String>,
+    > = std::sync::OnceLock::new();
+
+    match SHARED_UIA_TX.get_or_init(|| spawn_uia_sta_thread().map(std::sync::Mutex::new)) {
+        Ok(tx) => Ok(tx),
+        Err(err) => Err(err.clone()),
+    }
 }
 
 /// Windows UI Automation provider backed by a dedicated STA (`COINIT_APARTMENTTHREADED`)
@@ -41,43 +100,9 @@ pub struct WinUiaProvider {
 impl WinUiaProvider {
     /// Spawns the dedicated UIA STA thread and initializes `IUIAutomation`.
     pub fn new() -> Result<Self, String> {
-        let (tx, rx) = mpsc::channel::<UiaCommand>();
-        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-
-        std::thread::Builder::new()
-            .name("zerodrag-uia-sta".to_string())
-            .spawn(move || {
-                #[cfg(windows)]
-                run_uia_sta_loop(rx, init_tx);
-
-                #[cfg(not(windows))]
-                {
-                    let _ = init_tx.send(Ok(()));
-                    while let Ok(cmd) = rx.recv() {
-                        match cmd {
-                            UiaCommand::SnapshotForeground(reply) => {
-                                let _ =
-                                    reply
-                                        .send(Err("UI Automation is only supported on Windows"
-                                            .to_string()));
-                            }
-                            UiaCommand::FindElementBounds { reply, .. } => {
-                                let _ =
-                                    reply
-                                        .send(Err("UI Automation is only supported on Windows"
-                                            .to_string()));
-                            }
-                        }
-                    }
-                }
-            })
-            .map_err(|e| format!("failed to spawn UIA STA thread: {e}"))?;
-
-        init_rx
-            .recv()
-            .map_err(|_| "UIA STA thread exited during initialization".to_string())??;
-
-        Ok(Self { tx })
+        Ok(Self {
+            tx: spawn_uia_sta_thread()?,
+        })
     }
 }
 
@@ -103,7 +128,7 @@ impl UiaProvider for WinUiaProvider {
     async fn verify_element_bounds(
         &self,
         name: &str,
-        _control_type: &str,
+        control_type: &str,
         expected_bounds: Option<[i32; 4]>,
     ) -> Result<Option<[i32; 4]>, String> {
         let trimmed = name.trim();
@@ -114,6 +139,7 @@ impl UiaProvider for WinUiaProvider {
         self.tx
             .send(UiaCommand::FindElementBounds {
                 name: trimmed.to_string(),
+                control_type: control_type.trim().to_string(),
                 expected_bounds,
                 reply: reply_tx,
             })
@@ -298,140 +324,112 @@ pub fn invoke_element_by_name(query: &str) -> Result<String, String> {
         return Err("invoke element query cannot be empty".into());
     }
 
-    #[cfg(windows)]
+    let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<String, String>>(1);
     {
-        use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
-        use windows::Win32::System::Com::{
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize,
-        };
-        use windows::Win32::UI::Accessibility::{
-            CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
-            IUIAutomationInvokePattern, TreeScope_Subtree, UIA_InvokePatternId,
-            UIA_IsEnabledPropertyId, UIA_NamePropertyId,
-        };
-        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-        use windows::core::Interface;
-
-        struct ComGuard(bool);
-        impl Drop for ComGuard {
-            fn drop(&mut self) {
-                if self.0 {
-                    unsafe { CoUninitialize() };
-                }
-            }
-        }
-
-        let coinit = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        if coinit.is_err() && coinit != RPC_E_CHANGED_MODE {
-            return Err(format!("CoInitializeEx(STA) failed: {coinit:?}"));
-        }
-        let _com_guard = ComGuard(coinit.is_ok());
-
-        let automation: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-                .map_err(|e| format!("CoCreateInstance(CUIAutomation) failed: {e}"))?;
-
-        let cache_req: IUIAutomationCacheRequest = unsafe { automation.CreateCacheRequest() }
-            .map_err(|e| format!("CreateCacheRequest failed: {e}"))?;
-
-        (|| -> windows::core::Result<()> {
-            unsafe {
-                cache_req.AddProperty(UIA_NamePropertyId)?;
-                cache_req.AddProperty(UIA_IsEnabledPropertyId)?;
-                cache_req.SetTreeScope(TreeScope_Subtree)?;
-            }
-            Ok(())
-        })()
-        .map_err(|e| format!("IUIAutomationCacheRequest setup failed: {e}"))?;
-
-        let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd.is_invalid() {
-            return Err("no foreground window".into());
-        }
-
-        let root = unsafe { automation.ElementFromHandleBuildCache(hwnd, &cache_req) }
-            .map_err(|e| format!("ElementFromHandleBuildCache failed: {e}"))?;
-
-        struct MatchState {
-            needle: String,
-            exact: Option<(IUIAutomationElement, String)>,
-            substring: Option<(IUIAutomationElement, String)>,
-            visited: usize,
-        }
-
-        unsafe fn search_subtree(
-            element: &IUIAutomationElement,
-            depth: usize,
-            state: &mut MatchState,
-        ) {
-            if depth > MAX_UIA_DEPTH || state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
-                return;
-            }
-            state.visited += 1;
-
-            let is_enabled = unsafe { element.CachedIsEnabled() }
-                .map(|b| b.as_bool())
-                .unwrap_or(false);
-
-            if is_enabled {
-                let raw_name = unsafe { element.CachedName() }
-                    .map(|b| b.to_string())
-                    .unwrap_or_default();
-                let lower = raw_name.trim().to_ascii_lowercase();
-                if !lower.is_empty() {
-                    if lower == state.needle {
-                        state.exact = Some((element.clone(), raw_name));
-                        return;
-                    } else if state.substring.is_none() && lower.contains(&state.needle) {
-                        state.substring = Some((element.clone(), raw_name));
-                    }
-                }
-            }
-
-            if let Ok(children) = unsafe { element.GetCachedChildren() } {
-                let len = unsafe { children.Length() }.unwrap_or(0);
-                for i in 0..len {
-                    if state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
-                        break;
-                    }
-                    if let Ok(child) = unsafe { children.GetElement(i) } {
-                        unsafe { search_subtree(&child, depth + 1, state) };
-                    }
-                }
-            }
-        }
-
-        let mut state = MatchState {
+        let tx = shared_uia_tx()?
+            .lock()
+            .map_err(|_| "UIA STA sender lock poisoned".to_string())?;
+        tx.send(UiaCommand::InvokeByName {
+            query: query.to_string(),
             needle,
-            exact: None,
-            substring: None,
-            visited: 0,
-        };
-        unsafe { search_subtree(&root, 0, &mut state) };
-
-        let (target, matched_name) = state
-            .exact
-            .or(state.substring)
-            .ok_or_else(|| format!("no enabled UI element matching \"{query}\""))?;
-
-        let pattern = unsafe { target.GetCurrentPattern(UIA_InvokePatternId) }.map_err(|e| {
-            format!("element \"{matched_name}\" does not support InvokePattern: {e}")
-        })?;
-        let invoke: IUIAutomationInvokePattern = pattern
-            .cast()
-            .map_err(|e| format!("failed to cast InvokePattern for \"{matched_name}\": {e}"))?;
-        unsafe { invoke.Invoke() }
-            .map_err(|e| format!("Invoke() failed for \"{matched_name}\": {e}"))?;
-
-        Ok(matched_name)
+            reply: reply_tx,
+        })
+        .map_err(|_| "UIA STA thread is no longer running".to_string())?;
     }
 
-    #[cfg(not(windows))]
-    {
-        let _ = needle;
-        Err("UI Automation invoke requires Windows".into())
+    reply_rx
+        .recv()
+        .map_err(|_| "UIA STA thread dropped invoke response".to_string())?
+}
+
+#[cfg(windows)]
+fn invoke_foreground_element_by_name(
+    automation: &windows::Win32::UI::Accessibility::IUIAutomation,
+    cache_req: &windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
+    query: &str,
+    needle: &str,
+) -> Result<String, String> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationElement, IUIAutomationInvokePattern, UIA_InvokePatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows::core::Interface;
+
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return Err("no foreground window".into());
     }
+
+    let root = unsafe { automation.ElementFromHandleBuildCache(hwnd, cache_req) }
+        .map_err(|e| format!("ElementFromHandleBuildCache failed: {e}"))?;
+
+    struct MatchState {
+        needle: String,
+        exact: Option<(IUIAutomationElement, String)>,
+        substring: Option<(IUIAutomationElement, String)>,
+        visited: usize,
+    }
+
+    unsafe fn search_subtree(element: &IUIAutomationElement, depth: usize, state: &mut MatchState) {
+        if depth > MAX_UIA_DEPTH || state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+            return;
+        }
+        state.visited += 1;
+
+        let is_enabled = unsafe { element.CachedIsEnabled() }
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
+
+        if is_enabled {
+            let raw_name = unsafe { element.CachedName() }
+                .map(|b| b.to_string())
+                .unwrap_or_default();
+            let lower = raw_name.trim().to_ascii_lowercase();
+            if !lower.is_empty() {
+                if lower == state.needle {
+                    state.exact = Some((element.clone(), raw_name));
+                    return;
+                } else if state.substring.is_none() && lower.contains(&state.needle) {
+                    state.substring = Some((element.clone(), raw_name));
+                }
+            }
+        }
+
+        if let Ok(children) = unsafe { element.GetCachedChildren() } {
+            let len = unsafe { children.Length() }.unwrap_or(0);
+            for i in 0..len {
+                if state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+                    break;
+                }
+                if let Ok(child) = unsafe { children.GetElement(i) } {
+                    unsafe { search_subtree(&child, depth + 1, state) };
+                }
+            }
+        }
+    }
+
+    let mut state = MatchState {
+        needle: needle.to_string(),
+        exact: None,
+        substring: None,
+        visited: 0,
+    };
+    unsafe { search_subtree(&root, 0, &mut state) };
+
+    let (target, matched_name) = state
+        .exact
+        .or(state.substring)
+        .ok_or_else(|| format!("no enabled UI element matching \"{query}\""))?;
+
+    let pattern = unsafe { target.GetCurrentPattern(UIA_InvokePatternId) }
+        .map_err(|e| format!("element \"{matched_name}\" does not support InvokePattern: {e}"))?;
+    let invoke: IUIAutomationInvokePattern = pattern
+        .cast()
+        .map_err(|e| format!("failed to cast InvokePattern for \"{matched_name}\": {e}"))?;
+    unsafe { invoke.Invoke() }
+        .map_err(|e| format!("Invoke() failed for \"{matched_name}\": {e}"))?;
+
+    Ok(matched_name)
 }
 
 #[cfg(windows)]
@@ -499,10 +497,25 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
                 }
                 UiaCommand::FindElementBounds {
                     name,
+                    control_type,
                     expected_bounds,
                     reply,
                 } => {
-                    let res = find_foreground_element_bounds(&automation, &name, expected_bounds);
+                    let res = find_foreground_element_bounds(
+                        &automation,
+                        &name,
+                        &control_type,
+                        expected_bounds,
+                    );
+                    let _ = reply.send(res);
+                }
+                UiaCommand::InvokeByName {
+                    query,
+                    needle,
+                    reply,
+                } => {
+                    let res =
+                        invoke_foreground_element_by_name(&automation, &cache_req, &query, &needle);
                     let _ = reply.send(res);
                 }
             }
@@ -528,10 +541,16 @@ fn pick_closest_bounds(
     }
 }
 
+fn control_type_matches(actual: &str, expected: &str) -> bool {
+    let expected = expected.trim();
+    expected.is_empty() || actual.eq_ignore_ascii_case(expected)
+}
+
 #[cfg(windows)]
 fn find_foreground_element_bounds(
     automation: &windows::Win32::UI::Accessibility::IUIAutomation,
     name: &str,
+    control_type: &str,
     expected_bounds: Option<[i32; 4]>,
 ) -> Result<Option<[i32; 4]>, String> {
     use windows::Win32::System::Variant::VARIANT;
@@ -554,15 +573,26 @@ fn find_foreground_element_bounds(
             Ok(arr) => arr,
             Err(_) => return Ok(None),
         };
+        let expected_ct = control_type.trim();
         let len = array.Length().unwrap_or(0);
         let mut candidates = Vec::new();
         for i in 0..len {
-            if let Ok(el) = array.GetElement(i)
-                && let Ok(rect) = el.CurrentBoundingRectangle()
-                && rect.right > rect.left
-                && rect.bottom > rect.top
-            {
-                candidates.push([rect.left, rect.top, rect.right, rect.bottom]);
+            if let Ok(el) = array.GetElement(i) {
+                if !expected_ct.is_empty() {
+                    let actual_ct = el
+                        .CurrentControlType()
+                        .map(control_type_name)
+                        .unwrap_or_default();
+                    if !control_type_matches(&actual_ct, expected_ct) {
+                        continue;
+                    }
+                }
+                if let Ok(rect) = el.CurrentBoundingRectangle()
+                    && rect.right > rect.left
+                    && rect.bottom > rect.top
+                {
+                    candidates.push([rect.left, rect.top, rect.right, rect.bottom]);
+                }
             }
         }
         Ok(pick_closest_bounds(&candidates, expected_bounds))
@@ -770,5 +800,14 @@ mod tests {
             pick_closest_bounds(&[[10, 10, 10, 20]], Some(expected)),
             None
         );
+    }
+
+    #[test]
+    fn control_type_matches_is_case_insensitive_and_allows_empty() {
+        assert!(control_type_matches("Button", ""));
+        assert!(control_type_matches("Button", "  "));
+        assert!(control_type_matches("Button", "button"));
+        assert!(control_type_matches("Button", "Button"));
+        assert!(!control_type_matches("Text", "Button"));
     }
 }

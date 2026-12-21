@@ -59,6 +59,8 @@ const NOISE_STEADY_SPREAD_RATIO: f32 = 2.0;
 
 /// Max number of 20ms frames retained in the barge-in pre-roll buffer (~300ms).
 const BARGE_IN_PREROLL_FRAMES: usize = 15;
+/// Max number of 20ms frames retained in the speech-start pre-roll buffer (~150ms).
+const SPEECH_PREROLL_FRAMES: usize = 8;
 
 /// Fixed-size PCM-16 frame re-chunker that carries partial remainders across pushes.
 #[derive(Debug, Clone)]
@@ -115,6 +117,7 @@ pub struct NoiseGateVad {
     steady_lo: f32,
     steady_hi: f32,
     preroll: VecDeque<Vec<i16>>,
+    speech_preroll: VecDeque<Vec<i16>>,
 }
 
 impl NoiseGateVad {
@@ -133,6 +136,7 @@ impl NoiseGateVad {
             steady_lo: 0.0,
             steady_hi: 0.0,
             preroll: VecDeque::with_capacity(BARGE_IN_PREROLL_FRAMES),
+            speech_preroll: VecDeque::with_capacity(SPEECH_PREROLL_FRAMES),
         }
     }
 
@@ -157,6 +161,7 @@ impl NoiseGateVad {
         self.steady_lo = 0.0;
         self.steady_hi = 0.0;
         self.preroll.clear();
+        self.speech_preroll.clear();
     }
 
     fn update_steady_noise(&mut self, rms: f32, is_speech: bool, frame_ms: u32) -> bool {
@@ -216,6 +221,7 @@ impl NoiseGateVad {
 
         match state {
             VoiceState::Thinking | VoiceState::Acting => {
+                self.speech_preroll.clear();
                 if is_speech {
                     self.silence_accum_ms = 0;
                     self.barge_in_accum_ms = self.barge_in_accum_ms.saturating_add(frame_ms);
@@ -251,10 +257,7 @@ impl NoiseGateVad {
                     if self.in_speech {
                         self.silence_accum_ms = self.silence_accum_ms.saturating_add(frame_ms);
                         if self.silence_accum_ms >= self.config.endpoint_silence_ms {
-                            self.in_speech = false;
-                            self.barge_in_triggered = false;
-                            self.silence_accum_ms = 0;
-                            self.preroll.clear();
+                            self.reset();
                             events.push(VadEvent::SpeechEnd);
                         } else {
                             events.push(VadEvent::SpeechChunk(samples.to_vec()));
@@ -276,6 +279,10 @@ impl NoiseGateVad {
                         self.peak_rms = rms;
                         self.steady_ms = 0;
                         events.push(VadEvent::SpeechStart);
+                        // Flush pre-roll chunks immediately after SpeechStart (preserving VadEvent shape).
+                        for buffered in self.speech_preroll.drain(..) {
+                            events.push(VadEvent::SpeechChunk(buffered));
+                        }
                         events.push(VadEvent::SpeechChunk(samples.to_vec()));
                     } else if self.update_steady_noise(rms, is_speech, frame_ms) {
                         self.reset();
@@ -293,6 +300,11 @@ impl NoiseGateVad {
                         } else {
                             events.push(VadEvent::SpeechChunk(samples.to_vec()));
                         }
+                    } else {
+                        if self.speech_preroll.len() >= SPEECH_PREROLL_FRAMES {
+                            self.speech_preroll.pop_front();
+                        }
+                        self.speech_preroll.push_back(samples.to_vec());
                     }
                 }
             }
@@ -795,6 +807,14 @@ impl WasapiCapture {
     }
 }
 
+/// Converts a packed signed 24-bit little-endian PCM sample to normalized `f32` in `[-1.0, 1.0]`.
+#[cfg(any(windows, test))]
+fn decode_pcm24_le_to_f32(bytes: [u8; 3]) -> f32 {
+    let raw = i32::from(bytes[0]) | (i32::from(bytes[1]) << 8) | (i32::from(bytes[2]) << 16);
+    let signed = (raw << 8) >> 8;
+    (f64::from(signed) / 8_388_608.0) as f32
+}
+
 #[cfg(windows)]
 mod windows_impl {
     use super::AudioConfig;
@@ -822,6 +842,7 @@ mod windows_impl {
     enum SampleFormat {
         Float32,
         Pcm16,
+        Pcm24,
         Pcm32,
     }
 
@@ -1093,6 +1114,19 @@ mod windows_impl {
                                 out.push(sum / ch as f32);
                             }
                         }
+                        SampleFormat::Pcm24 => {
+                            let bytes =
+                                unsafe { std::slice::from_raw_parts(data_ptr, frames * ch * 3) };
+                            for frame in bytes.chunks_exact(ch * 3) {
+                                let sum: f32 = frame
+                                    .as_chunks::<3>()
+                                    .0
+                                    .iter()
+                                    .map(|&b| super::decode_pcm24_le_to_f32(b))
+                                    .sum();
+                                out.push(sum / ch as f32);
+                            }
+                        }
                         SampleFormat::Pcm32 => {
                             let slice = unsafe {
                                 std::slice::from_raw_parts(data_ptr as *const i32, frames * ch)
@@ -1149,6 +1183,8 @@ mod windows_impl {
             SampleFormat::Float32
         } else if tag == WAVE_FORMAT_PCM as u16 && bits == 16 {
             SampleFormat::Pcm16
+        } else if tag == WAVE_FORMAT_PCM as u16 && bits == 24 {
+            SampleFormat::Pcm24
         } else if tag == WAVE_FORMAT_PCM as u16 && bits == 32 {
             SampleFormat::Pcm32
         } else if tag == WAVE_FORMAT_EXTENSIBLE {
@@ -1158,6 +1194,8 @@ mod windows_impl {
                 SampleFormat::Float32
             } else if sub == KSDATAFORMAT_SUBTYPE_PCM && bits == 16 {
                 SampleFormat::Pcm16
+            } else if sub == KSDATAFORMAT_SUBTYPE_PCM && bits == 24 {
+                SampleFormat::Pcm24
             } else if sub == KSDATAFORMAT_SUBTYPE_PCM && bits == 32 {
                 SampleFormat::Pcm32
             } else {
@@ -1442,6 +1480,87 @@ mod tests {
         assert_eq!(chunks.len(), BARGE_IN_PREROLL_FRAMES + 1);
         assert_eq!(chunks.first(), Some(&(6_000 + 7)));
         assert_eq!(chunks.last(), Some(&(6_000 + 22)));
+    }
+
+    #[test]
+    fn vad_listening_emits_preroll_chunks_on_speech_start() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+
+        // Push 10 low-amplitude pre-roll frames; only the last SPEECH_PREROLL_FRAMES are kept.
+        for i in 0..10i16 {
+            let events = vad.process_frame(&make_frame(i, frame_samples), VoiceState::Listening);
+            assert!(events.is_empty());
+        }
+
+        let start_events =
+            vad.process_frame(&make_frame(6_000, frame_samples), VoiceState::Listening);
+        assert_eq!(start_events.first(), Some(&VadEvent::SpeechStart));
+        let chunks: Vec<i16> = start_events
+            .iter()
+            .filter_map(|e| match e {
+                VadEvent::SpeechChunk(c) => Some(c[0]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chunks.len(), SPEECH_PREROLL_FRAMES + 1);
+        assert_eq!(chunks.first(), Some(&2));
+        assert_eq!(chunks.last(), Some(&6_000));
+    }
+
+    #[test]
+    fn vad_barge_in_speech_end_resets_state() {
+        let cfg = AudioConfig::default();
+        let frame_samples = (cfg.sample_rate_hz * cfg.frame_ms / 1000) as usize;
+        let mut vad = NoiseGateVad::new(cfg);
+
+        // Trigger barge-in with loud speech (23 frames * 20ms = 460ms >= 450ms).
+        for _ in 0..23 {
+            vad.process_frame(&make_frame(16_000, frame_samples), VoiceState::Acting);
+        }
+        assert!(vad.barge_in_triggered);
+        assert!(vad.peak_rms > 0.0);
+
+        // Add one lower-amplitude speech frame to populate steady_lo / steady_hi.
+        vad.process_frame(&make_frame(2_000, frame_samples), VoiceState::Acting);
+        assert!(vad.steady_lo > 0.0);
+        assert!(vad.steady_hi > 0.0);
+
+        // 45 frames * 20ms = 900ms of silence triggers SpeechEnd and full reset.
+        let mut saw_end = false;
+        for _ in 0..45 {
+            let events = vad.process_frame(&make_frame(0, frame_samples), VoiceState::Acting);
+            if events.contains(&VadEvent::SpeechEnd) {
+                saw_end = true;
+            }
+        }
+        assert!(
+            saw_end,
+            "expected SpeechEnd after 900ms silence during barge-in"
+        );
+        assert!(!vad.in_speech);
+        assert!(!vad.barge_in_triggered);
+        assert_eq!(vad.barge_in_accum_ms, 0);
+        assert_eq!(vad.silence_accum_ms, 0);
+        assert_eq!(vad.peak_rms, 0.0);
+        assert_eq!(vad.steady_ms, 0);
+        assert_eq!(vad.steady_lo, 0.0);
+        assert_eq!(vad.steady_hi, 0.0);
+        assert!(vad.preroll.is_empty());
+        assert!(vad.speech_preroll.is_empty());
+    }
+
+    #[test]
+    fn decode_pcm24_le_to_f32_converts_signed_bounds() {
+        assert_eq!(decode_pcm24_le_to_f32([0x00, 0x00, 0x00]), 0.0);
+        let max_pos = decode_pcm24_le_to_f32([0xFF, 0xFF, 0x7F]);
+        assert!((max_pos - 1.0).abs() < 1e-6 && max_pos <= 1.0);
+        assert_eq!(decode_pcm24_le_to_f32([0x00, 0x00, 0x80]), -1.0);
+        let minus_one = decode_pcm24_le_to_f32([0xFF, 0xFF, 0xFF]);
+        assert!(minus_one < 0.0 && minus_one.abs() < 1e-6);
+        assert!((decode_pcm24_le_to_f32([0x00, 0x00, 0x40]) - 0.5).abs() < 1e-6);
+        assert!((decode_pcm24_le_to_f32([0x00, 0x00, 0xC0]) - (-0.5)).abs() < 1e-6);
     }
 
     #[test]
