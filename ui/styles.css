@@ -2488,3 +2488,35 @@ body.hud-mode .brand-menu {
 [data-density="compact"] .usage-value {
   font-size: 16px;
 }
+
+/* Wave B: Calm Command Page states & pinned routine chips */
+.pill-status.is-busy {
+  border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--border-hairline));
+  color: var(--text-primary);
+}
+
+.pill-status.is-busy .status-dot {
+  background: var(--accent-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  animation: pulse-busy 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse-busy {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.btn.is-dim {
+  opacity: 0.72;
+}
+
+.chip-routine {
+  border-color: color-mix(in srgb, var(--accent-emerald) 30%, var(--border-hairline));
+  background: color-mix(in srgb, var(--accent-emerald) 9%, var(--bg-elevated));
+  color: var(--text-primary);
+}
+
+.chip-routine:hover {
+  border-color: var(--accent-emerald);
+  background: color-mix(in srgb, var(--accent-emerald) 16%, var(--bg-elevated));
+}

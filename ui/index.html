@@ -99,12 +99,12 @@
                 <input
                   id="goalInput"
                   type="text"
-                  placeholder="Ask ZeroDrag to do anything on Windows (e.g. open YouTube, focus Terminal)..."
+                  placeholder="Tell ZeroDrag what to do (e.g. open YouTube, mute audio)..."
                   aria-label="Command input"
                   autocomplete="off"
                 />
                 <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run</button>
-                <button id="stopAgentBtn" type="button" class="btn btn-danger" data-tip="Abort the running task (or press Esc twice)" title="Abort current run (Esc×2)">Stop Task</button>
+                <button id="stopAgentBtn" type="button" class="btn btn-danger hidden" data-tip="Stop the running task (or press Esc twice)" title="Stop current task (Esc×2)">Stop</button>
               </form>
               <div class="quick-row">
                 <span class="quick-label">Quick:</span>
@@ -115,19 +115,20 @@
                 <button type="button" class="chip" data-goal="open YouTube">YouTube</button>
                 <button type="button" class="chip" data-goal="describe what is on my screen">Describe Screen</button>
               </div>
+              <div id="commandRoutinesRow" class="quick-row hidden" aria-label="Pinned Routines"></div>
             </div>
 
             <!-- Tier 2/3 Approval Card -->
             <div id="approvalCard" class="approval-card hidden">
               <div class="approval-head">
-                <span class="approval-title">Action Confirmation Required</span>
-                <span id="approvalRiskBadge" class="pill pill-warn">Tier 2</span>
+                <span class="approval-title">Check before running</span>
+                <span id="approvalRiskBadge" class="pill pill-warn" title="Risk tier">Needs review</span>
               </div>
               <code id="approvalCommand" class="approval-cmd"></code>
               <p id="approvalReason" class="approval-reason"></p>
               <div class="approval-actions">
-                <button id="rejectActionBtn" class="btn btn-ghost">Reject</button>
-                <button id="approveActionBtn" class="btn btn-emerald">Approve & Execute</button>
+                <button id="rejectActionBtn" class="btn btn-ghost">Cancel</button>
+                <button id="approveActionBtn" class="btn btn-emerald">Allow</button>
               </div>
             </div>
 

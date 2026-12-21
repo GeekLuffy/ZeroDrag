@@ -14,8 +14,44 @@
     selectedProvider: "Gemini",
     activeProvider: "Gemini",
     activeModel: "gemini-3.5-flash-lite",
+    running: false,
     logs: [],
   };
+
+  function friendlyTierLabel(tier) {
+    const raw = String(tier || "");
+    if (raw.includes("Tier3") || raw.includes("Critical")) return "Sensitive action";
+    if (raw.includes("Tier2") || raw.includes("High")) return "Needs review";
+    if (raw.includes("Tier0") || raw.includes("ReadOnly")) return "Info";
+    return "Standard action";
+  }
+
+  function setAgentRunning(running) {
+    state.running = Boolean(running);
+    const stopBtn = document.getElementById("stopAgentBtn");
+    const runBtn = document.getElementById("runGoalBtn");
+    const pill = document.getElementById("statusPill");
+    if (stopBtn) stopBtn.classList.toggle("hidden", !state.running);
+    if (runBtn) runBtn.classList.toggle("is-dim", state.running);
+    if (pill) pill.classList.toggle("is-busy", state.running);
+  }
+
+  function isIdleStatusMessage(msg) {
+    const s = String(msg || "").toLowerCase();
+    return (
+      !s ||
+      s === "ready" ||
+      s === "paused" ||
+      s === "listening" ||
+      s === "listening..." ||
+      s === "error" ||
+      s === "aborted" ||
+      s.startsWith("done") ||
+      s.includes("cancelled") ||
+      s.includes("stopped") ||
+      s.includes("active and listening")
+    );
+  }
 
   function escHtml(s) {
     return String(s ?? "")
@@ -432,6 +468,37 @@
     if (!container || !invoke) return;
     try {
       const routines = await invoke("list_routines");
+      const pinnedRow = document.getElementById("commandRoutinesRow");
+      if (pinnedRow) {
+        const top = Array.isArray(routines) ? routines.slice(0, 3) : [];
+        if (top.length) {
+          pinnedRow.classList.remove("hidden");
+          pinnedRow.innerHTML =
+            `<span class="quick-label">Routines:</span>` +
+            top
+              .map(
+                (r, i) =>
+                  `<button type="button" class="chip chip-routine" data-routine-index="${i}" title="${escHtml(r.target || "")}">${escHtml(r.request || r.target || `Routine #${i + 1}`)}</button>`
+              )
+              .join("");
+          pinnedRow.querySelectorAll(".chip-routine").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const idx = Number(btn.dataset.routineIndex);
+              setAgentRunning(true);
+              try {
+                await invoke("run_routine", { index: idx });
+                appendLog("info", `Running routine #${idx + 1}`);
+              } catch (e) {
+                setAgentRunning(false);
+                appendLog("error", `Routine run failed: ${e}`);
+              }
+            });
+          });
+        } else {
+          pinnedRow.classList.add("hidden");
+          pinnedRow.innerHTML = "";
+        }
+      }
       container.innerHTML = routines && routines.length
         ? routines.map((r, i) => {
           const steps = Array.isArray(r.steps) ? r.steps : [];
@@ -662,10 +729,12 @@
       const goal = input.value.trim();
       if (!goal || !invoke) return;
       input.value = "";
+      setAgentRunning(true);
       appendLog("info", `Goal: ${goal}`);
       try {
         await invoke("submit_goal", { goal });
       } catch (err) {
+        setAgentRunning(false);
         appendLog("error", `Submit goal failed: ${err}`);
       }
     });
@@ -685,11 +754,13 @@
     document.querySelectorAll(".chip[data-goal]").forEach((c) => {
       c.addEventListener("click", async () => {
         const goal = c.dataset.goal;
+        setAgentRunning(true);
         appendLog("info", `Goal: ${goal}`);
         if (invoke) {
           try {
             await invoke("submit_goal", { goal });
           } catch (err) {
+            setAgentRunning(false);
             appendLog("error", `Submit goal failed: ${err}`);
           }
         }
@@ -1313,6 +1384,7 @@
         selectProviderCard(boot.active_provider);
         loadUserConfig();
         refreshUia();
+        refreshRoutines();
         runUpdateCheck(false);
         setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
       } catch (e) {
@@ -1331,6 +1403,11 @@
         if (!p) return;
         if (p.kind === "status") {
           document.getElementById("statusText").textContent = p.message;
+          if (isIdleStatusMessage(p.message)) {
+            setAgentRunning(false);
+          } else {
+            setAgentRunning(true);
+          }
           if (p.message === "Approved action." || p.message === "Action cancelled.") {
             pendingActionId = null;
             document.getElementById("approvalCard").classList.add("hidden");
@@ -1341,19 +1418,24 @@
           refreshUia();
         } else if (p.kind === "error") {
           pendingActionId = null;
+          setAgentRunning(false);
           document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Error";
           appendLog("error", p.message);
         } else if (p.kind === "aborted") {
           pendingActionId = null;
+          setAgentRunning(false);
           document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Aborted";
           appendLog("abort", `ABORTED: ${p.message}`);
         } else if (p.kind === "confirm") {
           pendingActionId = typeof p.action_id === "number" ? p.action_id : null;
+          setAgentRunning(true);
           document.getElementById("approvalCommand").textContent = p.line;
           document.getElementById("approvalReason").textContent = p.reason;
-          document.getElementById("approvalRiskBadge").textContent = p.tier;
+          const riskBadge = document.getElementById("approvalRiskBadge");
+          riskBadge.textContent = friendlyTierLabel(p.tier);
+          riskBadge.title = p.tier || "";
           document.getElementById("approvalCard").classList.remove("hidden");
           appendLog("info", `Awaiting approval (${p.tier}): ${p.line}`);
         }
