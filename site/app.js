@@ -729,7 +729,7 @@
                     <div class="gmr-row unread">
                       <span class="gmr-chk"></span><span class="gmr-star">&#9734;</span>
                       <span>GitHub</span>
-                      <span class="gmr-subj">[ZeroDrag] v1.2.1 release CI passed <em>&mdash; all checks green</em></span>
+                      <span class="gmr-subj">[ZeroDrag] v1.3.0 release CI passed <em>&mdash; all checks green</em></span>
                       <span class="gmr-time">8:48 AM</span>
                     </div>
                     <div class="gmr-row unread">
@@ -1194,6 +1194,20 @@
         }
         const footerDl = document.getElementById("footerDownloadLink");
         if (footerDl) footerDl.textContent = `Download ${tag}`;
+        const mcpVer = document.getElementById("mcpVersionLine");
+        if (mcpVer) mcpVer.textContent = `${tag} · Win32 / UIA / DXGI`;
+        const exeAsset = Array.isArray(latest.assets)
+          ? latest.assets.find((a) => a.name && a.name.toLowerCase() === "zerodrag.exe")
+          : null;
+        if (exeAsset && Number(exeAsset.size) > 0) {
+          const mb = (Number(exeAsset.size) / (1024 * 1024)).toFixed(1);
+          document.querySelectorAll("[data-exe-size]").forEach((el) => {
+            const kind = el.getAttribute("data-exe-size");
+            if (kind === "portable") el.textContent = `~${mb} MB portable .exe`;
+            else if (kind === "native") el.textContent = `~${mb} MB native .exe`;
+            else if (kind === "single") el.textContent = `Single ~${mb} MB .exe`;
+          });
+        }
       }
       if (latest && latest.published_at) {
         const dateEl = document.getElementById("metricDate");

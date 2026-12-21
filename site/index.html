@@ -131,7 +131,7 @@
       <div class="container hero-center-copy reveal" id="heroCopy">
         <a class="release-pill" id="heroReleasePill" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest" target="_blank" rel="noreferrer">
           <span class="dot"></span>
-          <span id="heroReleasePillText">Open Source · MIT · v1.2.1</span>
+          <span id="heroReleasePillText">Open Source · MIT · v1.3.0</span>
         </a>
 
         <h1>Talk. It drives <span class="accent-text">Windows.</span></h1>
@@ -146,7 +146,7 @@
               <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
             </svg>
             Download zerodrag.exe
-            <span class="btn-meta" id="heroDownloadVer">v1.2.1</span>
+            <span class="btn-meta" id="heroDownloadVer">v1.3.0</span>
           </a>
           <a class="btn btn-ghost" href="https://github.com/GeekLuffy/ZeroDrag" target="_blank" rel="noreferrer">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -158,7 +158,7 @@
 
         <div class="hero-meta-strip" aria-label="Release highlights">
           <span>Windows 11 · 64-bit</span>
-          <span>~12 MB portable .exe</span>
+          <span data-exe-size="portable">~7.3 MB portable .exe</span>
           <span>No Python or Docker</span>
           <span>DPAPI BYOK + Ollama</span>
         </div>
@@ -374,7 +374,7 @@
             </div>
             <div class="speed-pill-row">
               <span class="speed-chip"><i></i>0 API calls on fast-path</span>
-              <span class="speed-chip"><i></i>~12 MB native .exe</span>
+              <span class="speed-chip"><i></i><span data-exe-size="native">~7.3 MB native .exe</span></span>
               <span class="speed-chip"><i></i>Works offline with Ollama</span>
             </div>
           </article>
@@ -638,13 +638,13 @@
           <div class="sw-term-body">
             <div class="sw-ascii-box">
               <strong>ZeroDrag MCP Server</strong>
-              <span>v1.2.1 &middot; Win32 / UIA / DXGI</span>
+              <span id="mcpVersionLine">v1.3.0 &middot; Win32 / UIA / DXGI</span>
             </div>
             <div class="sw-term-cmd"><b>&gt;</b> .\zerodrag.exe --mcp</div>
             <div class="sw-term-out">
               <span class="sw-term-ok">&#10003;</span> UIA STA thread initialized<br />
               <span class="sw-term-ok">&#10003;</span> Password redactor active (IsPassword + ES_PASSWORD)<br />
-              <span class="sw-term-ok">&#10003;</span> Exposed 8 tools: list_windows, uia_diff, click, type_text&hellip;
+              <span class="sw-term-ok">&#10003;</span> Exposed 9 tools: list_windows, uia_diff, click, type_text&hellip;
             </div>
             <div class="sw-term-cmd"><b>&#10095;</b> Find the Settings window and switch Bluetooth ON</div>
             <div class="sw-term-spin">* Routing via local fast-path &middot; 4 ms&hellip;</div>
@@ -752,7 +752,7 @@
               </tr>
               <tr>
                 <td>Footprint</td>
-                <td class="col-zd"><span class="cmp-yes">Single ~12 MB .exe</span></td>
+                <td class="col-zd"><span class="cmp-yes" data-exe-size="single">Single ~7.3 MB .exe</span></td>
                 <td>Cloud-tethered client</td>
                 <td>Container + runtime</td>
               </tr>
@@ -898,12 +898,12 @@
             <a href="https://github.com/GeekLuffy/ZeroDrag/blob/main/README.md#quick-start" target="_blank" rel="noreferrer">Install guide</a>
           </p>
           <p class="dl-foot-links">
-            <a id="releaseNotesLink" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest" target="_blank" rel="noreferrer">Release notes (v1.2.1)</a>
+            <a id="releaseNotesLink" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest" target="_blank" rel="noreferrer">Release notes (v1.3.0)</a>
             <span>·</span>
             <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
           </p>
           <div class="verify-inline dl-verify">
-            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # c8293edf...5f8c1dd</code>
+            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # f8a48ed8...3bf4c51b</code>
             <button class="copy-btn" type="button" data-copy-target="shaBox">Copy</button>
           </div>
         </div>
@@ -925,7 +925,7 @@
 
         <div class="footer-col">
           <h4>Product</h4>
-          <a id="footerDownloadLink" href="#download">Download v1.2.1</a>
+          <a id="footerDownloadLink" href="#download">Download v1.3.0</a>
           <a href="#how-it-works">How it works</a>
           <a href="#features">Capabilities</a>
           <a href="#compare">Compare</a>

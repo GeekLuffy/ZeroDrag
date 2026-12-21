@@ -1,6 +1,6 @@
 /* ==========================================================================
    ZeroDrag — Ultra-Real Windows 11 Interactive Desktop Demos (demos.css)
-   Adapted from Freefall's desktop choreography craft, authentically Windows 11.
+   Authentic Windows 11 desktop choreography and motion.
    ========================================================================== */
 
 /* Outer Frosted Bezel — crisp pixel-sharp rendering (no blur-layer distortion) */
@@ -311,7 +311,7 @@ html[data-theme="light"] .desk-stage {
 }
 
 /* ==========================================================================
-   Right Companion Panel — Crisp Freefall-inspired ZeroDrag Control Card
+   Right Companion Panel — Crisp ZeroDrag Control Card
    ========================================================================== */
 .desk-panel {
   position: relative;
@@ -1024,7 +1024,7 @@ html[data-theme="light"] .desk-stage {
   margin-top: 2px;
 }
 
-/* Results horizontal rows (just like Freefall's screenshot!) */
+/* Results horizontal rows */
 .ytr-res-list {
   display: flex;
   flex-direction: column;
