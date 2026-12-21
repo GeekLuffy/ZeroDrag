@@ -2,6 +2,21 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.2.3] - 2026-12-21
+
+### Performance & Build
+- **Faster Screen Capture & Redaction**: Cached `IWICImagingFactory` per thread, reused DXGI metadata scratch buffers (`move_buf`, `dirty_buf`, `dirty_rects_raw`), switched `downscale_bgra_bilinear` to 8-bit fixed-point integer math, and replaced per-pixel loops in `redact_password_rects` and `mask_outside_rect` with contiguous row slice fills (`capture.rs`).
+- **Leaner Default Workspace Builds**: Added `default-members` in `Cargo.toml` to skip unused `crates/zerodrag-ui` (`gpui`) during default builds without deleting files.
+- **Cached Log Writer**: Replaced per-line `LOCALAPPDATA` lookup, `create_dir_all`, and file open in `append_log` with a cached `BufWriter` flushed on each write (`runtime.rs`).
+
+### Added
+- **Expanded Local Fast-Path Commands** *(thanks to [@vidde7](https://github.com/vidde7) in [#18](https://github.com/GeekLuffy/ZeroDrag/pull/18))*: Added 9 Windows Settings deep links (`storagesense`, `notifications`, `privacy`, `dateandtime`, `personalization`, `defaultapps`, `network-vpn`, `printers`, `about`), browser & Windows shortcuts (`ctrl+shift+t`, `ctrl+shift+r`, `f11`, `pageup`/`pagedown`, `win+tab`, `win+a`), media/snap phrasing variants, and unit tests.
+
+### Fixes & Security
+- **Action-ID Pinned Approvals**: Replaced raw `Option<String>` `pending_action` with `PendingAction { id, line }` and `next_action_id` across Rust, main UI, and Dynamic Island so stale Allow/Deny clicks never execute a newer action; tray Stop now clears pending actions and emits `"Action cancelled."`.
+- **MCP & Workspace Hardening**: Wrapped blocking `enumerate_visible_windows` and `office_read_csv` calls in `spawn_blocking`, logged MCP stdio read errors, switched `sheets_update_range` from `USER_ENTERED` to `RAW` (preventing formula injection), added RFC 4180 multi-line quoted CSV parsing, and RFC 2047 Base64-encoded non-ASCII Gmail draft subjects.
+- **LLM SSE & Live WS Fixes**: Surfaced in-stream HTTP 200 SSE `error` objects in `gemini.rs` and `openai_compat.rs`, and preserved `turnComplete` when paired with `inputTranscription` / `interimInputTranscription` in `parse_live_server_event`.
+
 ## [1.2.2] - 2026-12-20
 
 ### Performance & Reliability
