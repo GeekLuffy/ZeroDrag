@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -11,6 +12,13 @@ use zerodrag_win::input::WinInputInjector;
 use zerodrag_win::uia::{WinUiaProvider, enumerate_visible_windows};
 
 use crate::workspace;
+
+/// Shared safety and mode context for MCP tool execution.
+#[derive(Clone)]
+pub struct McpContext {
+    pub safety_state: Arc<SafetyHookState>,
+    pub mode: AgentMode,
+}
 
 fn jsonrpc_ok(id: Value, result: Value) -> String {
     json!({
@@ -241,7 +249,7 @@ pub fn handle_mcp_request(raw_line: &str) -> Option<String> {
     }
 }
 
-async fn execute_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> {
+async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Value, (i64, String)> {
     match name {
         "zerodrag_list_windows" => {
             let windows = tokio::task::spawn_blocking(enumerate_visible_windows)
@@ -279,35 +287,69 @@ async fn execute_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> 
                 ));
             };
             let (steps, done_summary) = plan.into_steps();
+            if ctx.safety_state.is_aborted() {
+                let msg = format!("Aborted: {}", ctx.safety_state.abort_message());
+                crate::runtime::append_log(
+                    "MCP",
+                    &format!("blocked fast_action '{command}': {msg}"),
+                );
+                return Ok(tool_text_result(msg, true));
+            }
             let gate = SafetyGate;
             for step in &steps {
-                match gate.evaluate(AgentMode::Drive, &step.command) {
+                match gate.evaluate(ctx.mode, &step.command) {
                     SafetyDecision::Allow => {}
                     SafetyDecision::Block { reason } => {
+                        let cmd_text = format_action_command(&step.command);
+                        crate::runtime::append_log(
+                            "MCP",
+                            &format!("blocked fast_action '{cmd_text}': {reason}"),
+                        );
                         return Ok(tool_text_result(
-                            format!(
-                                "SafetyGate blocked '{}': {reason}",
-                                format_action_command(&step.command)
-                            ),
+                            format!("SafetyGate blocked '{cmd_text}': {reason}"),
                             true,
                         ));
                     }
                     SafetyDecision::RequireConfirm { tier, reason } => {
+                        let cmd_text = format_action_command(&step.command);
+                        crate::runtime::append_log(
+                            "MCP",
+                            &format!(
+                                "blocked unconfirmed {tier:?} fast_action '{cmd_text}': {reason}"
+                            ),
+                        );
                         return Ok(tool_text_result(
                             format!(
-                                "SafetyGate refused unconfirmed {tier:?} action '{}': {reason}",
-                                format_action_command(&step.command)
+                                "SafetyGate refused unconfirmed {tier:?} action '{cmd_text}': {reason}"
                             ),
                             true,
                         ));
                     }
                 }
             }
-            let injector = WinInputInjector::new(SafetyHookState::new());
+            let injector = WinInputInjector::new(Arc::clone(&ctx.safety_state));
             for step in steps {
+                if ctx.safety_state.is_aborted() {
+                    let cmd_text = format_action_command(&step.command);
+                    let msg = format!("Aborted: {}", ctx.safety_state.abort_message());
+                    crate::runtime::append_log(
+                        "MCP",
+                        &format!("blocked fast_action step '{cmd_text}': {msg}"),
+                    );
+                    return Ok(tool_text_result(msg, true));
+                }
+                let cmd_text = format_action_command(&step.command);
                 if let Err(err) = injector.execute(&step.command).await {
+                    crate::runtime::append_log(
+                        "MCP",
+                        &format!("failed fast_action step '{cmd_text}': {err}"),
+                    );
                     return Ok(tool_text_result(format!("Execution failed: {err}"), true));
                 }
+                crate::runtime::append_log(
+                    "MCP",
+                    &format!("executed fast_action step '{cmd_text}'"),
+                );
                 if step.delay_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(step.delay_ms)).await;
                 }
@@ -460,7 +502,7 @@ async fn execute_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> 
     }
 }
 
-async fn handle_mcp_line(raw_line: &str) -> Option<String> {
+async fn handle_mcp_line(raw_line: &str, ctx: &McpContext) -> Option<String> {
     if let Ok(req) = serde_json::from_str::<Value>(raw_line)
         && req.get("method").and_then(Value::as_str) == Some("tools/call")
     {
@@ -470,7 +512,7 @@ async fn handle_mcp_line(raw_line: &str) -> Option<String> {
             return Some(jsonrpc_error(req_id, -32602, "Missing tool name"));
         };
         let args = params.get("arguments").unwrap_or(&Value::Null);
-        return match execute_tool(name, args).await {
+        return match execute_tool(name, args, ctx).await {
             Ok(res) => Some(jsonrpc_ok(req_id, res)),
             Err((code, msg)) => Some(jsonrpc_error(req_id, code, msg)),
         };
@@ -479,7 +521,7 @@ async fn handle_mcp_line(raw_line: &str) -> Option<String> {
 }
 
 /// Runs the ZeroDrag MCP server over stdin/stdout using newline-delimited JSON-RPC 2.0.
-pub async fn run_mcp_stdio() {
+pub async fn run_mcp_stdio(ctx: McpContext) {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
 
@@ -496,7 +538,7 @@ pub async fn run_mcp_stdio() {
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(reply) = handle_mcp_line(trimmed).await
+        if let Some(reply) = handle_mcp_line(trimmed, &ctx).await
             && (stdout.write_all(reply.as_bytes()).await.is_err()
                 || stdout.write_all(b"\n").await.is_err()
                 || stdout.flush().await.is_err())

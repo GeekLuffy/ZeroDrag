@@ -19,6 +19,7 @@ const MIN_VOICE_SAMPLES: usize = 4_800; // 300 ms at 16 kHz (filters brief click
 const PTT_FRAME_LEN: usize = 320; // 20 ms at 16 kHz
 const MIN_PTT_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
 const SILENCE_RMS_THRESHOLD: f32 = 0.00178; // ~ -55 dBFS
+const MAX_UTTERANCE_SAMPLES: usize = 480_000; // 30s at 16 kHz
 
 fn frame_rms(frame: &[i16]) -> f32 {
     if frame.is_empty() {
@@ -129,14 +130,28 @@ fn enrich_goal_with_context(
     }
 }
 
+fn normalize_alias_key(s: &str) -> &str {
+    s.trim().trim_end_matches(['.', ',', '!', '?']).trim()
+}
+
+fn is_custom_alias_match(goal: &str, aliases: &std::collections::BTreeMap<String, String>) -> bool {
+    let trimmed = normalize_alias_key(goal);
+    if trimmed.is_empty() {
+        return false;
+    }
+    aliases
+        .keys()
+        .any(|k| normalize_alias_key(k).eq_ignore_ascii_case(trimmed))
+}
+
 fn resolve_custom_alias(
     goal: &str,
     aliases: &std::collections::BTreeMap<String, String>,
 ) -> String {
-    let trimmed = goal.trim();
+    let trimmed = normalize_alias_key(goal);
     if let Some(target) = aliases
         .iter()
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case(trimmed))
+        .find(|(k, _)| normalize_alias_key(k).eq_ignore_ascii_case(trimmed))
         .map(|(_, v)| v)
     {
         target.clone()
@@ -298,6 +313,16 @@ pub fn split_trailing_quit_self(goal: &str) -> (&str, bool) {
     (goal.trim(), false)
 }
 
+/// Original target element metadata captured when a `click #ID` / `type #ID`
+/// action requires user confirmation.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ConfirmTarget {
+    pub name: String,
+    pub control_type: String,
+    pub bounds: [i32; 4],
+    pub hwnd: Option<isize>,
+}
+
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -318,6 +343,7 @@ pub enum UiEvent {
         line: String,
         reason: String,
         tier: String,
+        target: Option<ConfirmTarget>,
     },
     Quit,
 }
@@ -375,6 +401,7 @@ pub fn build_live_agent(
         done_rejected_once: false,
         excluded_rects: Vec::new(),
         last_fg_hwnd: None,
+        last_step_timing: None,
     })
 }
 
@@ -399,8 +426,6 @@ pub fn spawn_runtime_workers(
         ..AudioConfig::default()
     };
     let post_action_cooldown_ms = user_cfg.post_action_cooldown_ms;
-    let live_voice_enabled = user_cfg.live_voice_enabled;
-    let live_model = user_cfg.live_model;
 
     let (goal_tx, mut goal_rx) = mpsc::unbounded_channel::<(String, String)>();
     let (pcm_tx, mut pcm_rx) = mpsc::channel::<Vec<i16>>(64);
@@ -479,6 +504,9 @@ pub fn spawn_runtime_workers(
                                     zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
                                 }
                             };
+                            let live_cfg = crate::config::load_user_config();
+                            let live_voice_enabled = live_cfg.live_voice_enabled;
+                            let live_model = live_cfg.live_model;
                             let transcribe_res = if live_voice_enabled {
                                 match live_session.transcribe(&key, &live_model, &utterance).await {
                                     Ok(t) => Ok(t),
@@ -500,7 +528,10 @@ pub fn spawn_runtime_workers(
                                 .await
                             };
                             match transcribe_res {
-                                Ok(goal) if is_noise_transcript(&goal) => {
+                                Ok(goal)
+                                    if !is_custom_alias_match(&goal, &live_cfg.custom_aliases)
+                                        && is_noise_transcript(&goal) =>
+                                {
                                     let _ = stt_ui_tx.send(UiEvent::Status {
                                         message: "Listening...".to_string(),
                                     });
@@ -555,7 +586,10 @@ pub fn spawn_runtime_workers(
                                     message: "PTT: listening (release Right Ctrl)...".to_string(),
                                 });
                             }
-                            ptt_buf.extend_from_slice(&samples);
+                            let remaining = MAX_UTTERANCE_SAMPLES.saturating_sub(ptt_buf.len());
+                            if remaining > 0 {
+                                ptt_buf.extend_from_slice(&samples[..samples.len().min(remaining)]);
+                            }
                             continue;
                         } else if ptt_active {
                             ptt_active = false;
@@ -611,7 +645,13 @@ pub fn spawn_runtime_workers(
                                         }
                                         VadEvent::SpeechChunk(chunk) => {
                                             if in_speech {
-                                                speech_buf.extend_from_slice(&chunk);
+                                                let remaining = MAX_UTTERANCE_SAMPLES
+                                                    .saturating_sub(speech_buf.len());
+                                                if remaining > 0 {
+                                                    speech_buf.extend_from_slice(
+                                                        &chunk[..chunk.len().min(remaining)],
+                                                    );
+                                                }
                                             }
                                         }
                                         VadEvent::BargeIn => {
@@ -638,6 +678,9 @@ pub fn spawn_runtime_workers(
                                             else {
                                                 speech_buf.clear();
                                                 pending_barge_in = false;
+                                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                                    message: "Listening...".to_string(),
+                                                });
                                                 continue;
                                             };
                                             if !has_enough_speech_energy(
@@ -646,6 +689,9 @@ pub fn spawn_runtime_workers(
                                             ) {
                                                 speech_buf.clear();
                                                 pending_barge_in = false;
+                                                let _ = voice_ui_tx.send(UiEvent::Status {
+                                                    message: "Listening...".to_string(),
+                                                });
                                                 continue;
                                             }
                                             pending_utterance = Some(trimmed.to_vec());
@@ -693,6 +739,7 @@ pub fn spawn_runtime_workers(
                         break;
                     }
                     let goal = goal_slice.to_string();
+                    let start_gen = worker_safety.abort_gen();
                     worker_safety.reset();
                     let mode = parse_agent_mode(&mode_label);
 
@@ -812,6 +859,7 @@ pub fn spawn_runtime_workers(
                                         line,
                                         reason,
                                         tier: format!("{tier:?}"),
+                                        target: None,
                                     });
                                     completed = false;
                                     break;
@@ -858,17 +906,22 @@ pub fn spawn_runtime_workers(
                     }
 
                     let base_goal = enrich_goal_with_context(&goal, last_context.as_ref());
-                    let planner_goal = {
-                        let fg_title = zerodrag_win::uia::enumerate_visible_windows()
-                            .into_iter()
-                            .find(|w| w.is_foreground)
-                            .map(|w| w.title)
-                            .unwrap_or_default();
-                        match crate::config::format_app_note_context(&live_cfg.app_notes, &fg_title)
-                        {
-                            Some(note) => format!("{base_goal}\n\n{note}"),
-                            None => base_goal,
-                        }
+                    let fg_title = zerodrag_win::uia::enumerate_visible_windows()
+                        .into_iter()
+                        .find(|w| w.is_foreground)
+                        .map(|w| w.title)
+                        .unwrap_or_default();
+                    let fg_target = if fg_title.trim().is_empty() {
+                        "desktop".to_string()
+                    } else {
+                        fg_title.clone()
+                    };
+                    let planner_goal = match crate::config::format_app_note_context(
+                        &live_cfg.app_notes,
+                        &fg_title,
+                    ) {
+                        Some(note) => format!("{base_goal}\n\n{note}"),
+                        None => base_goal,
                     };
                     let _ = ui_tx.send(UiEvent::Status {
                         message: format!("Planning ({mode_label}): {goal}..."),
@@ -892,8 +945,12 @@ pub fn spawn_runtime_workers(
 
                     worker_safety.set_driving(agent.mode == AgentMode::Drive);
 
-                    for _ in 0..max_agent_steps {
-                        if worker_safety.is_aborted() {
+                    let mut routine_recorder =
+                        zerodrag_core::RoutineRecorder::new(&goal, &fg_target);
+                    let mut succeeded = false;
+
+                    for step in 0..max_agent_steps {
+                        if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                             agent.abort_flag.store(true, Ordering::SeqCst);
                             let _ = ui_tx.send(UiEvent::Aborted {
                                 message: worker_safety.abort_message().to_string(),
@@ -920,20 +977,71 @@ pub fn spawn_runtime_workers(
                                 .collect()
                         };
                         agent.set_excluded_rects(excl_rects);
+                        let step_t0 = std::time::Instant::now();
                         let step_res = agent.run_step(&planner_goal).await;
+                        let total_ms = step_t0.elapsed().as_millis();
+                        if let Some(t) = agent.last_step_timing {
+                            append_log(
+                                "TIMING",
+                                &format!(
+                                    "step={} total_ms={} capture_ms={} uia_ms={} llm_ms={} exec_ms={}",
+                                    step, total_ms, t.capture_ms, t.uia_ms, t.llm_ms, t.exec_ms
+                                ),
+                            );
+                        } else {
+                            append_log("TIMING", &format!("step={} total_ms={}", step, total_ms));
+                        }
                         while let Ok(ev) = event_rx.try_recv() {
                             match ev {
                                 AgentEvent::PlannedAction { line, decision } => {
                                     append_log("PLAN", &format!("{line} ({decision:?})"));
                                     if let SafetyDecision::RequireConfirm { tier, reason } = decision {
+                                        let target = match zerodrag_core::parse_action_line(&line) {
+                                            Ok(
+                                                zerodrag_core::ActionCommand::ClickElement { id }
+                                                | zerodrag_core::ActionCommand::TypeElement {
+                                                    id,
+                                                    ..
+                                                },
+                                            ) => id
+                                                .checked_sub(1)
+                                                .and_then(|idx| agent.cached_elements.get(idx))
+                                                .map(|el| ConfirmTarget {
+                                                    name: el.name.clone(),
+                                                    control_type: el.control_type.clone(),
+                                                    bounds: el.bounds,
+                                                    hwnd: agent.last_fg_hwnd,
+                                                }),
+                                            _ => None,
+                                        };
                                         let _ = ui_tx.send(UiEvent::Confirm {
                                             line,
                                             reason,
                                             tier: format!("{tier:?}"),
+                                            target,
                                         });
                                     }
                                 }
                                 AgentEvent::ExecutedAction { line } => {
+                                    if let Ok(cmd) = zerodrag_core::parse_action_line(&line) {
+                                        let hit = match &cmd {
+                                            zerodrag_core::ActionCommand::ClickElement { id }
+                                            | zerodrag_core::ActionCommand::TypeElement {
+                                                id,
+                                                ..
+                                            } => id
+                                                .checked_sub(1)
+                                                .and_then(|idx| agent.cached_elements.get(idx)),
+                                            zerodrag_core::ActionCommand::InvokeElement {
+                                                name,
+                                            } => agent
+                                                .cached_elements
+                                                .iter()
+                                                .find(|el| el.name == *name),
+                                            _ => None,
+                                        };
+                                        routine_recorder.record(&cmd, hit);
+                                    }
                                     let lower_line = line.to_ascii_lowercase();
                                     let stateless = lower_line.starts_with("media ")
                                         || lower_line.starts_with("set_volume ")
@@ -954,6 +1062,9 @@ pub fn spawn_runtime_workers(
                                     let _ = ui_tx.send(UiEvent::Executed { line });
                                 }
                                 AgentEvent::Status(s) => {
+                                    if s.starts_with("Done: ") {
+                                        succeeded = true;
+                                    }
                                     append_log("INFO", &s);
                                     let _ = ui_tx.send(UiEvent::Status { message: s });
                                 }
@@ -988,6 +1099,13 @@ pub fn spawn_runtime_workers(
                     }
 
                     worker_safety.set_driving(false);
+                    if succeeded
+                        && !worker_safety.is_aborted()
+                        && let Some(routine) = routine_recorder.finish(true)
+                        && let Err(err) = crate::config::save_routine(routine)
+                    {
+                        append_log("WARN", &format!("Failed to save routine: {err}"));
+                    }
                     if quit_after && !worker_safety.is_aborted() {
                         append_log("INFO", "Quit requested after goal completion");
                         let _ = ui_tx.send(UiEvent::Status {
@@ -1011,10 +1129,11 @@ pub fn log_file_path() -> std::path::PathBuf {
     base.join("ZeroDrag").join("logs").join("zerodrag.log")
 }
 
+static LOG_WRITER: std::sync::OnceLock<Mutex<Option<std::io::BufWriter<std::fs::File>>>> =
+    std::sync::OnceLock::new();
+
 pub fn append_log(tag: &str, message: &str) {
     use std::io::Write;
-    static LOG_WRITER: std::sync::OnceLock<Mutex<Option<std::io::BufWriter<std::fs::File>>>> =
-        std::sync::OnceLock::new();
 
     let writer_mutex = LOG_WRITER.get_or_init(|| Mutex::new(None));
     let Ok(mut guard) = writer_mutex.lock() else {
@@ -1033,13 +1152,52 @@ pub fn append_log(tag: &str, message: &str) {
         }
     }
     if let Some(writer) = guard.as_mut() {
-        let secs = std::time::SystemTime::now()
+        let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
+            .map(|d| d.as_millis())
             .unwrap_or(0);
-        let _ = writeln!(writer, "[{secs}] [{tag}] {message}");
+        let _ = writeln!(writer, "[{ms}] [{tag}] {message}");
         let _ = writer.flush();
     }
+}
+
+pub fn clear_disk_log() {
+    use std::io::Write;
+
+    let writer_mutex = LOG_WRITER.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = writer_mutex.lock() else {
+        return;
+    };
+    if let Some(mut writer) = guard.take() {
+        let _ = writer.flush();
+    }
+    let log_file = log_file_path();
+    if let Some(dir) = log_file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_file);
+}
+
+pub fn tail_disk_log(max_lines: usize) -> Vec<String> {
+    if max_lines == 0 {
+        return Vec::new();
+    }
+    let Ok(content) = std::fs::read_to_string(log_file_path()) else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .rev()
+        .take(max_lines)
+        .map(str::to_string)
+        .collect();
+    lines.reverse();
+    lines
 }
 
 #[cfg(test)]
@@ -1173,5 +1331,20 @@ mod tests {
         brief.extend(std::iter::repeat_n(3_000i16, 320 * 2));
         brief.extend(std::iter::repeat_n(0i16, 320 * 4));
         assert_eq!(trim_and_check_speech(&brief), None);
+    }
+
+    #[test]
+    fn resolve_custom_alias_trims_trailing_punctuation_and_matches_case_insensitively() {
+        let mut aliases = std::collections::BTreeMap::new();
+        aliases.insert("mail".to_string(), "open gmail".to_string());
+        aliases.insert("notes.".to_string(), "open notepad".to_string());
+        assert_eq!(resolve_custom_alias("mail.", &aliases), "open gmail");
+        assert_eq!(resolve_custom_alias("  MAIL! ", &aliases), "open gmail");
+        assert_eq!(resolve_custom_alias("mail?,", &aliases), "open gmail");
+        assert_eq!(resolve_custom_alias("notes", &aliases), "open notepad");
+        assert_eq!(resolve_custom_alias("other.", &aliases), "other.");
+        assert!(is_custom_alias_match("mail.", &aliases));
+        assert!(is_custom_alias_match("notes?", &aliases));
+        assert!(!is_custom_alias_match("unknown.", &aliases));
     }
 }

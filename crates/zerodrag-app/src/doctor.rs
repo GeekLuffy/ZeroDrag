@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde::Serialize;
+use zerodrag_llm::gemini::{
+    Content, DEFAULT_GEMINI_MODEL, GeminiClient, GenerateContentRequest, GenerationConfig, Part,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReadinessReport {
@@ -9,6 +13,7 @@ pub struct ReadinessReport {
     pub config_path: Option<String>,
     pub routines_count: usize,
     pub gemini_key_present: bool,
+    pub gemini_ping_status: String,
     pub mic_status: String,
     pub ollama_reachable: bool,
     pub lmstudio_reachable: bool,
@@ -62,16 +67,53 @@ async fn probe_local_models(url: &str) -> bool {
     matches!(client.get(url).send().await, Ok(resp) if resp.status().is_success())
 }
 
+async fn probe_gemini_ping(api_key: &str) -> Result<u128, String> {
+    let client = GeminiClient::new(api_key, DEFAULT_GEMINI_MODEL).map_err(|e| e.to_string())?;
+    let req = GenerateContentRequest {
+        contents: vec![Content::user(vec![Part::text("ping")])],
+        system_instruction: None,
+        generation_config: Some(GenerationConfig {
+            temperature: Some(0.0),
+            max_output_tokens: Some(20),
+        }),
+    };
+    let t0 = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut stream = client
+            .stream_generate(&req)
+            .await
+            .map_err(|e| e.to_string())?;
+        while let Some(chunk) = stream.next().await {
+            chunk.map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| "ping timed out after 5s".to_string())??;
+    Ok(t0.elapsed().as_millis())
+}
+
 pub async fn run_doctor() -> ReadinessReport {
     let mut problems = Vec::new();
     let cfg_path = crate::config::default_config_path();
     let routines_count = crate::config::load_routines().len();
-    let gemini_key_present = zerodrag_win::vault::read_secret("gemini", "default")
-        .map(|k| !k.trim().is_empty())
-        .unwrap_or(false);
-    if !gemini_key_present {
+    let gemini_key = zerodrag_win::vault::read_secret("gemini", "default")
+        .ok()
+        .filter(|k| !k.trim().is_empty());
+    let gemini_key_present = gemini_key.is_some();
+    let gemini_ping_status = if let Some(ref key) = gemini_key {
+        match probe_gemini_ping(key).await {
+            Ok(ms) => format!("ok ({ms}ms)"),
+            Err(err) => {
+                let msg = crate::planner::friendly_api_error(&err);
+                problems.push(format!("Gemini ping check: {msg}"));
+                msg
+            }
+        }
+    } else {
         problems.push("No Gemini API key stored in Windows Credential Manager (Ctrl+3).".into());
-    }
+        "skipped (no key)".to_string()
+    };
 
     let mic_status = tokio::task::spawn_blocking(probe_microphone_bounded)
         .await
@@ -88,6 +130,7 @@ pub async fn run_doctor() -> ReadinessReport {
         config_path: cfg_path.map(|p| p.to_string_lossy().to_string()),
         routines_count,
         gemini_key_present,
+        gemini_ping_status,
         mic_status,
         ollama_reachable,
         lmstudio_reachable,

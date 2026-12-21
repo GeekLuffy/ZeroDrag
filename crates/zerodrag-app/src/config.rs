@@ -145,7 +145,6 @@ pub fn load_routines() -> Vec<zerodrag_core::Routine> {
     }
 }
 
-#[allow(dead_code)]
 pub fn save_routine(routine: zerodrag_core::Routine) -> Result<(), String> {
     let Some(path) = default_routines_path() else {
         return Err("APPDATA unavailable".to_string());
