@@ -168,7 +168,7 @@ fn tools_list_result() -> Value {
             },
             {
                 "name": "sheets_update_range",
-                "description": "Update cell values in a Google Sheets A1 range using USER_ENTERED input option.",
+                "description": "Update cell values in a Google Sheets A1 range using RAW input option.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -244,7 +244,9 @@ pub fn handle_mcp_request(raw_line: &str) -> Option<String> {
 async fn execute_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> {
     match name {
         "zerodrag_list_windows" => {
-            let windows = enumerate_visible_windows();
+            let windows = tokio::task::spawn_blocking(enumerate_visible_windows)
+                .await
+                .map_err(|e| (-32603, format!("Window enumeration task failed: {e}")))?;
             let json_text = serde_json::to_string_pretty(&windows)
                 .map_err(|e| (-32603, format!("Serialization failed: {e}")))?;
             Ok(tool_text_result(json_text, false))
@@ -320,7 +322,13 @@ async fn execute_tool(name: &str, args: &Value) -> Result<Value, (i64, String)> 
                 ));
             };
             let max_rows = args.get("max_rows").and_then(Value::as_u64).unwrap_or(50) as usize;
-            match workspace::office_read_csv(path, max_rows) {
+            let path_owned = path.to_string();
+            let result = tokio::task::spawn_blocking(move || {
+                workspace::office_read_csv(&path_owned, max_rows)
+            })
+            .await
+            .map_err(|e| (-32603, format!("CSV reader task failed: {e}")))?;
+            match result {
                 Ok(val) => Ok(tool_text_result(
                     serde_json::to_string_pretty(&val)
                         .map_err(|e| (-32603, format!("Serialization failed: {e}")))?,
@@ -475,7 +483,15 @@ pub async fn run_mcp_stdio() {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
 
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        let line = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(e) => {
+                crate::runtime::append_log("ERROR", &format!("MCP stdio read error: {e}"));
+                break;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
