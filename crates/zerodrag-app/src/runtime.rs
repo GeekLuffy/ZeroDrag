@@ -1012,20 +1012,33 @@ pub fn log_file_path() -> std::path::PathBuf {
 }
 
 pub fn append_log(tag: &str, message: &str) {
-    let log_file = log_file_path();
-    if let Some(dir) = log_file.parent()
-        && std::fs::create_dir_all(dir).is_ok()
-        && let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_file)
-    {
-        use std::io::Write;
+    use std::io::Write;
+    static LOG_WRITER: std::sync::OnceLock<Mutex<Option<std::io::BufWriter<std::fs::File>>>> =
+        std::sync::OnceLock::new();
+
+    let writer_mutex = LOG_WRITER.get_or_init(|| Mutex::new(None));
+    let Ok(mut guard) = writer_mutex.lock() else {
+        return;
+    };
+    if guard.is_none() {
+        let log_file = log_file_path();
+        if let Some(dir) = log_file.parent()
+            && std::fs::create_dir_all(dir).is_ok()
+            && let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_file)
+        {
+            *guard = Some(std::io::BufWriter::new(file));
+        }
+    }
+    if let Some(writer) = guard.as_mut() {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let _ = writeln!(file, "[{secs}] [{tag}] {message}");
+        let _ = writeln!(writer, "[{secs}] [{tag}] {message}");
+        let _ = writer.flush();
     }
 }
 
