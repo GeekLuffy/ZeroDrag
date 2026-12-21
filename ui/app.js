@@ -126,8 +126,9 @@
       refreshWindows();
       refreshRoutines();
     }
-    if (page === "logs" && !state.diskLogsLoaded) {
-      loadDiskLogs();
+    if (page === "logs") {
+      if (!state.diskLogsLoaded) loadDiskLogs();
+      loadUsageSummary();
     }
     if (page === "command") refreshUia();
     if (page === "settings") loadUserConfig();
@@ -140,15 +141,87 @@
     }
     const [, epochSec, tag, msg] = match;
     let ts = "disk";
-    const sec = Number(epochSec);
-    if (Number.isFinite(sec) && sec > 0) {
-      ts = new Date(sec * 1000).toLocaleTimeString();
+    const num = Number(epochSec);
+    if (Number.isFinite(num) && num > 0) {
+      const ms = num >= 1e12 ? num : num * 1000;
+      ts = new Date(ms).toLocaleTimeString();
     }
     let kind = "info";
     if (tag === "EXEC") kind = "action";
     else if (tag === "ERR" || tag === "ERROR" || tag === "WARN") kind = "error";
     else if (tag === "ABORT") kind = "abort";
     return { kind, ts, text: `[${tag}] ${msg}` };
+  }
+
+  function fmtUsd(microUsd) {
+    const val = (Number(microUsd) || 0) / 1_000_000;
+    return `$${val.toFixed(val >= 1 ? 2 : 4)}`;
+  }
+
+  function fmtCompact(n) {
+    const num = Number(n) || 0;
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+    return String(num);
+  }
+
+  function renderUsageSummary(u) {
+    if (!u) return;
+    const inTok = Number(u.input_tokens) || 0;
+    const outTok = Number(u.output_tokens) || 0;
+    const cachedTok = Number(u.cached_tokens) || 0;
+    const llmCalls = Number(u.llm_calls) || 0;
+    const fastSaved = Number(u.fast_path_saved) || 0;
+    const skipped = Number(u.frames_skipped) || 0;
+    const totalActions = llmCalls + fastSaved;
+    const hitPct = totalActions > 0 ? Math.round((fastSaved / totalActions) * 100) : 0;
+
+    const spendEl = document.getElementById("usageSpendVal");
+    const savedEl = document.getElementById("usageSavedSub");
+    const tokEl = document.getElementById("usageTokensVal");
+    const tokSub = document.getElementById("usageTokensSub");
+    const fastEl = document.getElementById("usageFastVal");
+    const hitEl = document.getElementById("usageHitRate");
+    const barEl = document.getElementById("usageHitBar");
+    const skipEl = document.getElementById("usageSkippedVal");
+    const callsEl = document.getElementById("usageCallsSub");
+    const modelsEl = document.getElementById("usageModelsRow");
+
+    if (spendEl) spendEl.textContent = fmtUsd(u.estimated_cost_micro_usd);
+    if (savedEl) savedEl.textContent = `Saved ${fmtUsd(u.estimated_saved_micro_usd)} locally`;
+    if (tokEl) tokEl.textContent = fmtCompact(inTok + outTok);
+    if (tokSub) tokSub.textContent = `${fmtCompact(inTok)} in · ${fmtCompact(outTok)} out · ${fmtCompact(cachedTok)} cached`;
+    if (fastEl) fastEl.textContent = fmtCompact(fastSaved);
+    if (hitEl) hitEl.textContent = `${hitPct}% local`;
+    if (barEl) barEl.style.width = `${hitPct}%`;
+    if (skipEl) skipEl.textContent = fmtCompact(skipped);
+    if (callsEl) callsEl.textContent = `${fmtCompact(llmCalls)} LLM call${llmCalls === 1 ? "" : "s"}`;
+
+    if (modelsEl) {
+      const entries = Object.entries(u.per_model || {}).sort((a, b) => (b[1].calls || 0) - (a[1].calls || 0));
+      if (!entries.length) {
+        modelsEl.innerHTML = `<span class="usage-empty">No model calls recorded yet.</span>`;
+      } else {
+        modelsEl.innerHTML = entries
+          .slice(0, 6)
+          .map(([model, m]) => {
+            const total = (Number(m.input_tokens) || 0) + (Number(m.output_tokens) || 0);
+            const costLabel = m.cost_micro_usd ? fmtUsd(m.cost_micro_usd) : "$0 (local/free)";
+            return `<span class="usage-model-chip"><strong>${escHtml(model)}</strong><span>${m.calls}x</span><span>${fmtCompact(total)} tok</span><span>${costLabel}</span></span>`;
+          })
+          .join("");
+      }
+    }
+  }
+
+  async function loadUsageSummary() {
+    if (!invoke) return;
+    try {
+      const summary = await invoke("get_usage_summary");
+      renderUsageSummary(summary);
+    } catch (e) {
+      appendLog("error", `Usage ledger load failed: ${e}`);
+    }
   }
 
   async function loadDiskLogs() {
@@ -698,6 +771,19 @@
     });
     document.getElementById("refreshLogsBtn")?.addEventListener("click", () => {
       loadDiskLogs();
+      loadUsageSummary();
+    });
+    document.getElementById("refreshUsageBtn")?.addEventListener("click", () => {
+      loadUsageSummary();
+    });
+    document.getElementById("resetUsageBtn")?.addEventListener("click", async () => {
+      if (!invoke) return;
+      try {
+        const fresh = await invoke("reset_usage_summary");
+        renderUsageSummary(fresh);
+      } catch (err) {
+        appendLog("error", `Reset usage ledger failed: ${err}`);
+      }
     });
     document.getElementById("openLogDirBtn")?.addEventListener("click", async () => {
       if (!invoke) return;

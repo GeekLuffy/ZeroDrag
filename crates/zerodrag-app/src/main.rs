@@ -7,6 +7,7 @@ mod mcp;
 mod planner;
 mod runtime;
 mod updater;
+mod usage;
 mod workspace;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -514,6 +515,16 @@ async fn snapshot_uia() -> Result<Vec<UiElement>, String> {
 }
 
 #[tauri::command]
+fn get_usage_summary() -> crate::usage::UsageLedger {
+    crate::usage::snapshot()
+}
+
+#[tauri::command]
+fn reset_usage_summary() -> crate::usage::UsageLedger {
+    crate::usage::reset()
+}
+
+#[tauri::command]
 fn clear_logs() -> Result<(), String> {
     crate::runtime::clear_disk_log();
     Ok(())
@@ -776,6 +787,8 @@ fn run_gui() {
             clear_logs,
             tail_logs,
             open_log_dir,
+            get_usage_summary,
+            reset_usage_summary,
             check_for_update,
             install_update,
             open_release_url,

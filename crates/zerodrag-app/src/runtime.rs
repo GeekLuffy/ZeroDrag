@@ -869,6 +869,7 @@ pub fn spawn_runtime_workers(
 
                         worker_safety.set_driving(false);
                         if completed {
+                            crate::usage::record_fast_path(&done_summary);
                             let lower_summary = done_summary.to_ascii_lowercase();
                             let stateless_local = lower_summary.contains("media")
                                 || lower_summary.contains("playback")

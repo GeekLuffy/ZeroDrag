@@ -159,6 +159,47 @@
 
       <!-- Page 2: Execution Trace & Logs (Ctrl+2) -->
       <section id="page-logs" class="page" aria-label="Execution Logs">
+        <div class="usage-shell panel" aria-label="Token and Cost Ledger">
+          <div class="usage-head">
+            <div class="usage-title-group">
+              <span class="usage-dot" aria-hidden="true"></span>
+              <span class="usage-title">Usage &amp; Savings Ledger</span>
+              <span class="usage-note">Est. tokens from prompt/frame/output · exact local savings</span>
+            </div>
+            <div class="row-actions">
+              <button id="refreshUsageBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
+              <button id="resetUsageBtn" type="button" class="btn btn-xs btn-ghost">Reset</button>
+            </div>
+          </div>
+          <div class="usage-grid">
+            <div class="usage-card usage-card-spend">
+              <div class="usage-label">Est. Spend</div>
+              <div id="usageSpendVal" class="usage-value">$0.0000</div>
+              <div id="usageSavedSub" class="usage-sub">Saved $0.0000 locally</div>
+            </div>
+            <div class="usage-card">
+              <div class="usage-label">Tokens</div>
+              <div id="usageTokensVal" class="usage-value">0</div>
+              <div id="usageTokensSub" class="usage-sub">0 in · 0 out · 0 cached</div>
+            </div>
+            <div class="usage-card usage-card-fast">
+              <div class="usage-label">Fast-Path Saved</div>
+              <div class="usage-value-row">
+                <span id="usageFastVal" class="usage-value">0</span>
+                <span id="usageHitRate" class="usage-pill">0% local</span>
+              </div>
+              <div class="usage-bar" aria-hidden="true"><div id="usageHitBar" class="usage-bar-fill" style="width: 0%;"></div></div>
+            </div>
+            <div class="usage-card">
+              <div class="usage-label">Frames Skipped</div>
+              <div id="usageSkippedVal" class="usage-value">0</div>
+              <div id="usageCallsSub" class="usage-sub">0 LLM calls</div>
+            </div>
+          </div>
+          <div id="usageModelsRow" class="usage-models">
+            <span class="usage-empty">No model calls recorded yet.</span>
+          </div>
+        </div>
         <div class="panel panel-full">
           <div class="toolbar-row">
             <div class="filter-group">

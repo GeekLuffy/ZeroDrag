@@ -531,6 +531,7 @@ impl PlannerBackend for MultiProviderPlanner {
             format!("Goal: {goal}\nContext:\n{ui_summary}")
         };
 
+        let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
         let raw = match cfg.provider {
             ProviderKind::Gemini => {
                 let key = cfg
@@ -696,6 +697,19 @@ impl PlannerBackend for MultiProviderPlanner {
                     .map_err(|e| friendly_api_error(&e.to_string()))?
             }
         };
+
+        let included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
+        let input_text_tokens = crate::usage::estimate_text_tokens(&system_prompt)
+            .saturating_add(crate::usage::estimate_text_tokens(&user_prompt));
+        let output_tokens = crate::usage::estimate_text_tokens(&raw);
+        crate::usage::record_llm_call(
+            &provider_label,
+            &cfg.model,
+            input_text_tokens,
+            included_image,
+            output_tokens,
+            0,
+        );
 
         normalize_single_command(&raw)
     }

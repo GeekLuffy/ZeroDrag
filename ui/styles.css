@@ -2286,3 +2286,205 @@ body.hud-mode .brand-menu {
   align-items: center;
   gap: 7px;
 }
+
+/* Usage & Savings Ledger (Logs page) */
+#page-logs.active {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.usage-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  background:
+    radial-gradient(520px 140px at 0% 0%, color-mix(in srgb, var(--accent-primary) 10%, transparent), transparent 65%),
+    radial-gradient(480px 140px at 100% 0%, color-mix(in srgb, var(--accent-emerald) 10%, transparent), transparent 65%),
+    var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  flex-shrink: 0;
+}
+
+.usage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.usage-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.usage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-emerald);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-emerald) 20%, transparent);
+  flex-shrink: 0;
+}
+
+.usage-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.usage-note {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 860px) {
+  .usage-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.usage-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  transition: border-color 160ms var(--ease-ui), transform 160ms var(--ease-ui);
+}
+
+.usage-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+}
+
+.usage-card-spend {
+  border-color: color-mix(in srgb, var(--accent-primary) 28%, var(--border-hairline));
+}
+
+.usage-card-fast {
+  border-color: color-mix(in srgb, var(--accent-emerald) 28%, var(--border-hairline));
+}
+
+.usage-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.usage-value-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.usage-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.usage-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  color: var(--accent-emerald);
+  background: color-mix(in srgb, var(--accent-emerald) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-emerald) 28%, transparent);
+  white-space: nowrap;
+}
+
+.usage-sub {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-bar {
+  margin-top: 2px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--border-strong) 70%, transparent);
+  overflow: hidden;
+}
+
+.usage-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, var(--accent-emerald), var(--accent-primary));
+  transition: width 260ms var(--ease-ui);
+}
+
+.usage-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  min-height: 22px;
+}
+
+.usage-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-elevated);
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-model-chip strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.usage-empty {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+[data-density="compact"] .usage-shell {
+  padding: 9px 11px;
+  gap: 7px;
+}
+
+[data-density="compact"] .usage-card {
+  padding: 7px 9px;
+}
+
+[data-density="compact"] .usage-value {
+  font-size: 16px;
+}
