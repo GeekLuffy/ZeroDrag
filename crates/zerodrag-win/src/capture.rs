@@ -46,14 +46,12 @@ pub fn redact_password_rects(bgra: &mut [u8], width: u32, height: u32, rects: &[
             continue;
         }
 
+        const BLACK_PX: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
         for y in y0..y1 {
-            let row_start = y * row_bytes;
-            for x in x0..x1 {
-                let idx = row_start + x * 4;
-                bgra[idx] = 0x00; // B
-                bgra[idx + 1] = 0x00; // G
-                bgra[idx + 2] = 0x00; // R
-                bgra[idx + 3] = 0xFF; // A
+            let start = y * row_bytes + x0 * 4;
+            let end = y * row_bytes + x1 * 4;
+            for px in bgra[start..end].as_chunks_mut::<4>().0 {
+                *px = BLACK_PX;
             }
         }
     }
@@ -80,18 +78,20 @@ pub fn mask_outside_rect(bgra: &mut [u8], width: u32, height: u32, keep: [i32; 4
     let y1 = (keep[3] as i64).clamp(0, h_i64) as usize;
     let row_bytes = (width as usize) * 4;
 
+    const BLACK_PX: [u8; 4] = [0x00, 0x00, 0x00, 0xFF];
     for y in 0..(height as usize) {
-        let row_start = y * row_bytes;
-        let in_y = y >= y0 && y < y1 && x0 < x1;
-        for x in 0..(width as usize) {
-            if in_y && x >= x0 && x < x1 {
-                continue;
+        let row = &mut bgra[y * row_bytes..(y + 1) * row_bytes];
+        if y >= y0 && y < y1 && x0 < x1 {
+            for px in row[..x0 * 4].as_chunks_mut::<4>().0 {
+                *px = BLACK_PX;
             }
-            let idx = row_start + x * 4;
-            bgra[idx] = 0x00;
-            bgra[idx + 1] = 0x00;
-            bgra[idx + 2] = 0x00;
-            bgra[idx + 3] = 0xFF;
+            for px in row[x1 * 4..].as_chunks_mut::<4>().0 {
+                *px = BLACK_PX;
+            }
+        } else {
+            for px in row.as_chunks_mut::<4>().0 {
+                *px = BLACK_PX;
+            }
         }
     }
 }
@@ -171,33 +171,44 @@ pub fn downscale_bgra_bilinear(
     let dst_stride = (dst_w as usize) * 4;
     let mut out = vec![0u8; dst_stride * (dst_h as usize)];
 
-    let max_src_x = (width - 1) as f64;
-    let max_src_y = (height - 1) as f64;
-    let scale_x = (width as f64) / (dst_w as f64);
-    let scale_y = (height as f64) / (dst_h as f64);
+    const FP_SHIFT: u32 = 8;
+    const FP_ONE: u64 = 1 << FP_SHIFT;
+    const FP_ONE_U32: u32 = 1 << FP_SHIFT;
+    const FP_HALF: u64 = FP_ONE / 2;
+    const FP_HALF_SQ: u32 = 1 << (FP_SHIFT * 2 - 1);
 
-    let x_lut: Vec<(usize, usize, f64)> = (0..dst_w)
+    let max_src_x_fp = ((width - 1) as u64) << FP_SHIFT;
+    let max_src_y_fp = ((height - 1) as u64) << FP_SHIFT;
+
+    let x_lut: Vec<(usize, usize, u32)> = (0..dst_w)
         .map(|dx| {
-            let src_x = ((dx as f64 + 0.5) * scale_x - 0.5).clamp(0.0, max_src_x);
-            let x0 = src_x.floor() as usize;
+            let num = (2 * dx as u64 + 1) * (width as u64) * FP_HALF;
+            let src_x_fp = (num / dst_w as u64)
+                .saturating_sub(FP_HALF)
+                .min(max_src_x_fp);
+            let x0 = (src_x_fp >> FP_SHIFT) as usize;
             let x1 = (x0 + 1).min(width as usize - 1);
-            (x0 * 4, x1 * 4, src_x - x0 as f64)
+            let fx = (src_x_fp & (FP_ONE - 1)) as u32;
+            (x0 * 4, x1 * 4, fx)
         })
         .collect();
 
     for dy in 0..(dst_h as usize) {
-        let src_y = ((dy as f64 + 0.5) * scale_y - 0.5).clamp(0.0, max_src_y);
-        let y0 = src_y.floor() as usize;
+        let num = (2 * dy as u64 + 1) * (height as u64) * FP_HALF;
+        let src_y_fp = (num / dst_h as u64)
+            .saturating_sub(FP_HALF)
+            .min(max_src_y_fp);
+        let y0 = (src_y_fp >> FP_SHIFT) as usize;
         let y1 = (y0 + 1).min(height as usize - 1);
-        let fy = src_y - y0 as f64;
-        let inv_fy = 1.0 - fy;
+        let fy = (src_y_fp & (FP_ONE - 1)) as u32;
+        let inv_fy = FP_ONE_U32 - fy;
 
         let row0 = &bgra[y0 * src_stride..(y0 + 1) * src_stride];
         let row1 = &bgra[y1 * src_stride..(y1 + 1) * src_stride];
         let dst_row = &mut out[dy * dst_stride..(dy + 1) * dst_stride];
 
         for (dx, &(x0_off, x1_off, fx)) in x_lut.iter().enumerate() {
-            let inv_fx = 1.0 - fx;
+            let inv_fx = FP_ONE_U32 - fx;
             let w00 = inv_fx * inv_fy;
             let w10 = fx * inv_fy;
             let w01 = inv_fx * fy;
@@ -205,11 +216,11 @@ pub fn downscale_bgra_bilinear(
             let dst_off = dx * 4;
 
             for c in 0..4 {
-                let v = (row0[x0_off + c] as f64) * w00
-                    + (row0[x1_off + c] as f64) * w10
-                    + (row1[x0_off + c] as f64) * w01
-                    + (row1[x1_off + c] as f64) * w11;
-                dst_row[dst_off + c] = v.round().clamp(0.0, 255.0) as u8;
+                let v = (row0[x0_off + c] as u32) * w00
+                    + (row0[x1_off + c] as u32) * w10
+                    + (row1[x0_off + c] as u32) * w01
+                    + (row1[x1_off + c] as u32) * w11;
+                dst_row[dst_off + c] = ((v + FP_HALF_SQ) >> (FP_SHIFT * 2)) as u8;
             }
         }
     }
@@ -237,6 +248,9 @@ struct DxgiState {
     staging: Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>,
     width: u32,
     height: u32,
+    move_buf: Vec<windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_MOVE_RECT>,
+    dirty_buf: Vec<windows::Win32::Foundation::RECT>,
+    dirty_rects_raw: Vec<[i32; 4]>,
 }
 
 #[cfg(windows)]
@@ -353,6 +367,9 @@ impl DxgiScreenCapture {
                 staging: None,
                 width: desc.ModeDesc.Width,
                 height: desc.ModeDesc.Height,
+                move_buf: Vec::new(),
+                dirty_buf: Vec::new(),
+                dirty_rects_raw: Vec::new(),
             });
             self.force_next_frame = true;
             Ok(())
@@ -415,17 +432,22 @@ impl DxgiScreenCapture {
         // Ensure ReleaseFrame is always called once AcquireNextFrame succeeds.
         let result = (|| -> Result<Option<CapturedFrame>, String> {
             let meta_bytes = frame_info.TotalMetadataBufferSize as usize;
-            let mut dirty_rects_raw = Vec::<[i32; 4]>::new();
+            state.dirty_rects_raw.clear();
             let mut move_rect_count = 0usize;
 
             if meta_bytes > 0 {
-                let move_cap = meta_bytes / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>().max(1);
-                let mut move_buf = vec![DXGI_OUTDUPL_MOVE_RECT::default(); move_cap.max(1)];
+                let move_cap =
+                    (meta_bytes / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>().max(1)).max(1);
+                state.move_buf.clear();
+                state
+                    .move_buf
+                    .resize(move_cap, DXGI_OUTDUPL_MOVE_RECT::default());
                 let mut move_bytes_req = 0u32;
                 let move_res = unsafe {
                     state.duplication.GetFrameMoveRects(
-                        (move_buf.len() * std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()) as u32,
-                        move_buf.as_mut_ptr(),
+                        (state.move_buf.len() * std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>())
+                            as u32,
+                        state.move_buf.as_mut_ptr(),
                         &mut move_bytes_req,
                     )
                 };
@@ -434,27 +456,32 @@ impl DxgiScreenCapture {
                         (move_bytes_req as usize) / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>();
                 }
 
-                let dirty_cap = meta_bytes / std::mem::size_of::<RECT>().max(1);
-                let mut dirty_buf = vec![RECT::default(); dirty_cap.max(1)];
+                let dirty_cap = (meta_bytes / std::mem::size_of::<RECT>().max(1)).max(1);
+                state.dirty_buf.clear();
+                state.dirty_buf.resize(dirty_cap, RECT::default());
                 let mut dirty_bytes_req = 0u32;
                 let dirty_res = unsafe {
                     state.duplication.GetFrameDirtyRects(
-                        (dirty_buf.len() * std::mem::size_of::<RECT>()) as u32,
-                        dirty_buf.as_mut_ptr(),
+                        (state.dirty_buf.len() * std::mem::size_of::<RECT>()) as u32,
+                        state.dirty_buf.as_mut_ptr(),
                         &mut dirty_bytes_req,
                     )
                 };
                 if dirty_res.is_ok() {
                     let count = (dirty_bytes_req as usize) / std::mem::size_of::<RECT>();
-                    dirty_rects_raw.extend(
-                        dirty_buf[..count]
+                    state.dirty_rects_raw.extend(
+                        state.dirty_buf[..count]
                             .iter()
                             .map(|r| [r.left, r.top, r.right, r.bottom]),
                     );
                 }
             }
 
-            if !should_emit_frame(&dirty_rects_raw, move_rect_count, self.force_next_frame) {
+            if !should_emit_frame(
+                &state.dirty_rects_raw,
+                move_rect_count,
+                self.force_next_frame,
+            ) {
                 return Ok(None);
             }
 
@@ -555,25 +582,46 @@ impl DxgiScreenCapture {
 }
 
 #[cfg(windows)]
+fn wic_imaging_factory() -> Result<windows::Win32::Graphics::Imaging::IWICImagingFactory, String> {
+    use std::cell::RefCell;
+    use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+
+    thread_local! {
+        static WIC_FACTORY: RefCell<Option<IWICImagingFactory>> = const { RefCell::new(None) };
+    }
+
+    WIC_FACTORY.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if let Some(factory) = slot.as_ref() {
+            return Ok(factory.clone());
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("CoCreateInstance WICImagingFactory failed: {e}"))?;
+            *slot = Some(factory.clone());
+            Ok(factory)
+        }
+    })
+}
+
+#[cfg(windows)]
 fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
-        IWICBitmapEncoder, IWICImagingFactory, WICBitmapEncoderNoCache,
+        GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, IWICBitmapEncoder,
+        WICBitmapEncoderNoCache,
     };
     use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, IStream,
-        STREAM_SEEK_SET,
-    };
+    use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
+
+    let factory = wic_imaging_factory()?;
 
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
-                .map_err(|e| format!("CoCreateInstance WICImagingFactory failed: {e}"))?;
-
         let stream: IStream = CreateStreamOnHGlobal(HGLOBAL::default(), true)
             .map_err(|e| format!("CreateStreamOnHGlobal failed: {e}"))?;
 
