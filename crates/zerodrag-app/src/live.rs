@@ -99,7 +99,14 @@ impl PersistentLiveSession {
 
         self.ensure_connected(api_key, live_model).await?;
 
-        // Stream 200ms PCM16 chunks (3200 samples @ 16kHz) matching full-duplex cadence.
+        // Drain stale buffered events from the previous turn so a trailing
+        // turnComplete never prematurely ends the new turn.
+        if let Some(session) = self.session.as_mut() {
+            let _ = session.drain_pending_events();
+        }
+
+        // Stream 200ms PCM16 chunks (3200 samples @ 16kHz) matching full-duplex cadence,
+        // then signal audioStreamEnd so server VAD finalizes immediately.
         let send_result = if let Some(session) = self.session.as_mut() {
             let mut result = Ok(());
             for chunk in pcm16.chunks(3_200) {
@@ -107,6 +114,9 @@ impl PersistentLiveSession {
                     result = Err(e);
                     break;
                 }
+            }
+            if result.is_ok() {
+                result = session.send_audio_stream_end().await;
             }
             result
         } else {
@@ -128,11 +138,7 @@ impl PersistentLiveSession {
             match event {
                 Ok(Some(Ok(LiveServerEvent::InputTranscription { text, finished }))) => {
                     if !text.is_empty() {
-                        if text.starts_with(&transcript) || transcript.is_empty() {
-                            transcript = text;
-                        } else {
-                            transcript.push_str(&text);
-                        }
+                        transcript = merge_transcript_chunk(&transcript, &text);
                     }
                     if finished && !transcript.trim().is_empty() {
                         return Ok(crate::planner::normalize_transcript(&transcript));
@@ -166,6 +172,76 @@ impl PersistentLiveSession {
             Ok(cleaned)
         }
     }
+}
+
+fn merge_transcript_chunk(current: &str, incoming: &str) -> String {
+    if incoming.is_empty() {
+        return current.to_string();
+    }
+    if current.is_empty() {
+        return incoming.to_string();
+    }
+    // Cumulative / full-replacement update (exact or case-insensitive prefix match).
+    if incoming.starts_with(current) {
+        return incoming.to_string();
+    }
+    let current_lower = current.trim_start().to_lowercase();
+    let incoming_lower = incoming.trim_start().to_lowercase();
+    if !current_lower.is_empty() && incoming_lower.starts_with(&current_lower) {
+        return incoming.to_string();
+    }
+    // Skip redundant/stale chunk already at the end of current.
+    let incoming_trimmed = incoming.trim();
+    if !incoming_trimmed.is_empty() && current.trim_end().ends_with(incoming_trimmed) {
+        return current.to_string();
+    }
+    // Deduplicate word-boundary overlap between current's suffix and incoming's prefix.
+    let cur_bytes = current.len();
+    let inc_bytes = incoming.len();
+    let max_overlap = cur_bytes.min(inc_bytes);
+    let mut best_overlap = 0;
+    for len in (1..=max_overlap).rev() {
+        if current.is_char_boundary(cur_bytes - len) && incoming.is_char_boundary(len) {
+            let cur_suf = &current[cur_bytes - len..];
+            let inc_pre = &incoming[..len];
+            let starts_on_boundary = len == cur_bytes
+                || current[..cur_bytes - len]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace);
+            let ends_on_boundary = len == inc_bytes
+                || incoming[len..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace);
+            if cur_suf == inc_pre && starts_on_boundary && ends_on_boundary {
+                best_overlap = len;
+                break;
+            }
+        }
+    }
+    if best_overlap > 0 {
+        let mut merged = String::with_capacity(cur_bytes + inc_bytes - best_overlap);
+        merged.push_str(current);
+        merged.push_str(&incoming[best_overlap..]);
+        return merged;
+    }
+    // Append with a single space unless whitespace or closing punctuation already separates them.
+    let mut merged = String::with_capacity(cur_bytes + inc_bytes + 1);
+    merged.push_str(current);
+    let ends_with_ws = current.chars().next_back().is_some_and(char::is_whitespace);
+    let starts_with_ws = incoming.chars().next().is_some_and(char::is_whitespace);
+    let starts_with_punct = incoming.chars().next().is_some_and(|c| {
+        matches!(
+            c,
+            '.' | ',' | '!' | '?' | ':' | ';' | ')' | ']' | '}' | '\''
+        )
+    });
+    if !ends_with_ws && !starts_with_ws && !starts_with_punct {
+        merged.push(' ');
+    }
+    merged.push_str(incoming);
+    merged
 }
 
 #[cfg(test)]
@@ -218,5 +294,33 @@ mod tests {
         let result = rt.block_on(session.transcribe("invalid-key", "invalid-model", &[]));
         assert_eq!(result, Ok(String::new()));
         assert!(!session.is_connected());
+    }
+
+    #[test]
+    fn merge_transcript_chunk_handles_prefixes_spaces_and_overlap() {
+        assert_eq!(merge_transcript_chunk("", "hello"), "hello");
+        assert_eq!(merge_transcript_chunk("hello", ""), "hello");
+        assert_eq!(
+            merge_transcript_chunk("open you", "open youtube"),
+            "open youtube"
+        );
+        assert_eq!(
+            merge_transcript_chunk("open youtube", "Open YouTube please"),
+            "Open YouTube please"
+        );
+        assert_eq!(merge_transcript_chunk("hello", "world"), "hello world");
+        assert_eq!(merge_transcript_chunk("hello ", "world"), "hello world");
+        assert_eq!(merge_transcript_chunk("hello", " world"), "hello world");
+        assert_eq!(merge_transcript_chunk("hello", ", world"), "hello, world");
+        assert_eq!(
+            merge_transcript_chunk("hello world", "world"),
+            "hello world"
+        );
+        assert_eq!(
+            merge_transcript_chunk("hello world", "world peace"),
+            "hello world peace"
+        );
+        // Sub-word overlap must not merge words incorrectly.
+        assert_eq!(merge_transcript_chunk("hello", "low"), "hello low");
     }
 }
