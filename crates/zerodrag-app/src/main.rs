@@ -7,6 +7,7 @@ mod mcp;
 mod planner;
 mod runtime;
 mod updater;
+mod usage;
 mod workspace;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -142,6 +143,7 @@ struct ProviderInfoDto {
 
 #[derive(Serialize)]
 struct BootstrapStateDto {
+    app_version: String,
     mode: String,
     voice_enabled: bool,
     active_provider: String,
@@ -153,6 +155,7 @@ struct BootstrapStateDto {
 struct PendingAction {
     id: u64,
     line: String,
+    target: Option<crate::runtime::ConfirmTarget>,
 }
 
 struct AppState {
@@ -200,6 +203,7 @@ async fn get_bootstrap_state(
         .collect();
 
     Ok(BootstrapStateDto {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
         mode,
         voice_enabled: state.voice_enabled.load(Ordering::SeqCst),
         active_provider: format!("{:?}", cfg.provider),
@@ -253,6 +257,27 @@ fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
 }
 
 #[tauri::command]
+fn save_routine(
+    request: String,
+    target: String,
+    steps: Vec<zerodrag_core::routines::RoutineStep>,
+) -> Result<(), String> {
+    let req = request.trim().to_string();
+    let tgt = target.trim().to_string();
+    if req.is_empty() || tgt.is_empty() {
+        return Err("request and target cannot be empty".to_string());
+    }
+    if steps.is_empty() {
+        return Err("routine must contain at least one step".to_string());
+    }
+    crate::config::save_routine(zerodrag_core::Routine {
+        request: req,
+        target: tgt,
+        steps,
+    })
+}
+
+#[tauri::command]
 fn run_routine(index: usize, state: tauri::State<'_, AppState>) -> Result<(), String> {
     let routines = crate::config::load_routines();
     let routine = routines
@@ -302,6 +327,47 @@ fn element_center(id: usize, bounds: [i32; 4]) -> Result<(i32, i32), String> {
     Ok((bounds[0] + width / 2, bounds[1] + height / 2))
 }
 
+fn targets_match(expected: &crate::runtime::ConfirmTarget, actual: &UiElement) -> bool {
+    actual.name == expected.name
+        && actual.control_type == expected.control_type
+        && actual.bounds == expected.bounds
+}
+
+async fn resolve_verified_element_center(
+    id: usize,
+    expected: Option<&crate::runtime::ConfirmTarget>,
+) -> Result<(i32, i32), String> {
+    if let Some(exp) = expected
+        && let Some(expected_hwnd) = exp.hwnd
+    {
+        let current_fg = enumerate_visible_windows()
+            .into_iter()
+            .find(|w| w.is_foreground)
+            .map(|w| w.hwnd);
+        if current_fg != Some(expected_hwnd) {
+            return Err(format!(
+                "aborted element #{id}: foreground window changed since confirmation"
+            ));
+        }
+    }
+    let uia =
+        zerodrag_win::uia::WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
+    let elements = uia.snapshot_foreground().await?;
+    let el = id
+        .checked_sub(1)
+        .and_then(|idx| elements.get(idx))
+        .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
+    if let Some(exp) = expected
+        && !targets_match(exp, el)
+    {
+        return Err(format!(
+            "aborted element #{id}: target changed since confirmation (expected '{}' [{}] at {:?}, got '{}' [{}] at {:?})",
+            exp.name, exp.control_type, exp.bounds, el.name, el.control_type, el.bounds
+        ));
+    }
+    element_center(id, el.bounds)
+}
+
 #[tauri::command]
 async fn approve_pending_action(
     action_id: Option<u64>,
@@ -348,27 +414,13 @@ async fn approve_pending_action(
 
     match cmd {
         zerodrag_core::ActionCommand::ClickElement { id } => {
-            let uia = zerodrag_win::uia::WinUiaProvider::new()
-                .map_err(|e| format!("UIA init failed: {e}"))?;
-            let elements = uia.snapshot_foreground().await?;
-            let el = id
-                .checked_sub(1)
-                .and_then(|idx| elements.get(idx))
-                .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
-            let (cx, cy) = element_center(id, el.bounds)?;
+            let (cx, cy) = resolve_verified_element_center(id, pending.target.as_ref()).await?;
             injector
                 .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
                 .await
         }
         zerodrag_core::ActionCommand::TypeElement { id, text } => {
-            let uia = zerodrag_win::uia::WinUiaProvider::new()
-                .map_err(|e| format!("UIA init failed: {e}"))?;
-            let elements = uia.snapshot_foreground().await?;
-            let el = id
-                .checked_sub(1)
-                .and_then(|idx| elements.get(idx))
-                .ok_or_else(|| format!("element #{id} not found in foreground window"))?;
-            let (cx, cy) = element_center(id, el.bounds)?;
+            let (cx, cy) = resolve_verified_element_center(id, pending.target.as_ref()).await?;
             injector
                 .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
                 .await?;
@@ -463,12 +515,43 @@ async fn snapshot_uia() -> Result<Vec<UiElement>, String> {
 }
 
 #[tauri::command]
+fn get_usage_summary() -> crate::usage::UsageLedger {
+    crate::usage::snapshot()
+}
+
+#[tauri::command]
+fn reset_usage_summary() -> crate::usage::UsageLedger {
+    crate::usage::reset()
+}
+
+#[tauri::command]
 fn clear_logs() -> Result<(), String> {
-    let path = log_file_path();
-    if path.exists() {
-        let _ = std::fs::write(path, "");
-    }
+    crate::runtime::clear_disk_log();
     Ok(())
+}
+
+#[tauri::command]
+fn tail_logs(max_lines: Option<usize>) -> Vec<String> {
+    crate::runtime::tail_disk_log(max_lines.unwrap_or(200))
+}
+
+#[tauri::command]
+fn open_log_dir() -> Result<(), String> {
+    let path = log_file_path();
+    let dir = path.parent().unwrap_or(path.as_path());
+    std::fs::create_dir_all(dir).map_err(|e| format!("failed to create log dir: {e}"))?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| format!("failed to open log dir: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("open_log_dir is only supported on Windows".to_string())
+    }
 }
 
 fn compute_default_logical_size(win: &tauri::WebviewWindow) -> (f64, f64) {
@@ -493,6 +576,16 @@ async fn check_for_update() -> updater::UpdateStatus {
 #[tauri::command]
 async fn install_update() -> Result<String, String> {
     updater::download_and_install_update().await
+}
+
+#[tauri::command]
+fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate executable: {e}"))?;
+    std::process::Command::new(exe)
+        .spawn()
+        .map_err(|e| format!("failed to restart ZeroDrag: {e}"))?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -576,7 +669,17 @@ fn run_mcp() {
         eprintln!("Failed to initialize Tokio runtime");
         return;
     };
-    rt.block_on(mcp::run_mcp_stdio());
+    let safety_state = SafetyHookState::new();
+    #[cfg(windows)]
+    let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
+    let user_cfg = config::load_user_config();
+    let mode = if user_cfg.background_mode {
+        AgentMode::Background
+    } else {
+        AgentMode::default()
+    };
+    let ctx = mcp::McpContext { safety_state, mode };
+    rt.block_on(mcp::run_mcp_stdio(ctx));
 }
 
 fn run_headless_demo(goal: String) {
@@ -678,6 +781,7 @@ fn run_gui() {
             save_user_config,
             list_routines,
             delete_routine,
+            save_routine,
             run_routine,
             submit_goal,
             set_mode,
@@ -691,8 +795,13 @@ fn run_gui() {
             focus_window,
             snapshot_uia,
             clear_logs,
+            tail_logs,
+            open_log_dir,
+            get_usage_summary,
+            reset_usage_summary,
             check_for_update,
             install_update,
+            relaunch_app,
             open_release_url,
             win_minimize,
             win_toggle_maximize,
@@ -714,6 +823,7 @@ fn run_gui() {
                             ref line,
                             ref reason,
                             ref tier,
+                            ref target,
                         } = ev
                         {
                             let id = bridge_handle
@@ -725,6 +835,7 @@ fn run_gui() {
                                 *guard = Some(PendingAction {
                                     id,
                                     line: line.clone(),
+                                    target: target.clone(),
                                 });
                             }
                             let payload = serde_json::json!({

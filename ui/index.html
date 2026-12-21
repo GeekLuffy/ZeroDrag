@@ -26,7 +26,7 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.2.3</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.3.0</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
@@ -55,18 +55,48 @@
       <section id="page-command" class="page active" aria-label="Command Workspace">
         <div class="command-grid">
           <div class="panel panel-main">
-            <!-- Friendly First-Run Onboarding (dismissible) -->
-            <div id="onboardingCard" class="onboarding-card">
-              <div class="onb-steps">
-                <span class="onb-step"><b>1</b> Pick mode above</span>
-                <span class="onb-sep" aria-hidden="true">→</span>
-                <button id="onbApiKeyBtn" type="button" class="onb-step onb-step-btn"><b>2</b> Add API key (Ctrl+3)</button>
-                <span class="onb-sep" aria-hidden="true">→</span>
-                <span class="onb-step"><b>3</b> Press Start or hold <kbd>RCtrl</kbd></span>
-              </div>
-              <div class="row-actions">
-                <button id="tryDemoBtn" type="button" class="btn btn-xs btn-primary">See it work first</button>
+            <!-- Interactive 3-Step First-Run Onboarding (dismissible, reopenable in Settings) -->
+            <div id="onboardingCard" class="onboarding-card onb-v2" role="region" aria-label="Quick Start Guide">
+              <div class="onb-top">
+                <div class="onb-heading">
+                  <span class="onb-badge" id="onbProgressBadge">0 / 3 ready</span>
+                  <strong>Welcome to ZeroDrag</strong>
+                  <span class="onb-sub">Set up in 30 seconds — or jump right into local free commands.</span>
+                </div>
                 <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Got it</button>
+              </div>
+              <div class="onb-grid">
+                <div class="onb-tile" id="onbTileMode">
+                  <div class="onb-tile-num">1</div>
+                  <div class="onb-tile-body">
+                    <div class="onb-tile-title">Choose a safe mode</div>
+                    <div class="onb-tile-desc">Start in <b>Dry-Run</b> to preview actions, or <b>Drive</b> when ready.</div>
+                    <div class="onb-tile-actions">
+                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="DryRun">Dry-Run</button>
+                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="Drive">Drive</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="onb-tile" id="onbTileKey">
+                  <div class="onb-tile-num">2</div>
+                  <div class="onb-tile-body">
+                    <div class="onb-tile-title">Connect AI (optional)</div>
+                    <div class="onb-tile-desc">Add Gemini, OpenAI, or Ollama for full screen control.</div>
+                    <div class="onb-tile-actions">
+                      <button id="onbApiKeyBtn" type="button" class="btn btn-xs btn-ghost onb-step onb-step-btn">Add API key (Ctrl+3)</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="onb-tile" id="onbTileDemo">
+                  <div class="onb-tile-num">3</div>
+                  <div class="onb-tile-body">
+                    <div class="onb-tile-title">Try your first command</div>
+                    <div class="onb-tile-desc">Test a safe preview or hold <kbd>RCtrl</kbd> to speak.</div>
+                    <div class="onb-tile-actions">
+                      <button id="tryDemoBtn" type="button" class="btn btn-xs btn-primary">See it work first</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -99,12 +129,12 @@
                 <input
                   id="goalInput"
                   type="text"
-                  placeholder="Ask ZeroDrag to do anything on Windows (e.g. open YouTube, focus Terminal)..."
+                  placeholder="Tell ZeroDrag what to do (e.g. open YouTube, mute audio)..."
                   aria-label="Command input"
                   autocomplete="off"
                 />
                 <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run</button>
-                <button id="stopAgentBtn" type="button" class="btn btn-danger" data-tip="Abort the running task (or press Esc twice)" title="Abort current run (Esc×2)">Stop Task</button>
+                <button id="stopAgentBtn" type="button" class="btn btn-danger hidden" data-tip="Stop the running task (or press Esc twice)" title="Stop current task (Esc×2)">Stop</button>
               </form>
               <div class="quick-row">
                 <span class="quick-label">Quick:</span>
@@ -115,19 +145,20 @@
                 <button type="button" class="chip" data-goal="open YouTube">YouTube</button>
                 <button type="button" class="chip" data-goal="describe what is on my screen">Describe Screen</button>
               </div>
+              <div id="commandRoutinesRow" class="quick-row hidden" aria-label="Pinned Routines"></div>
             </div>
 
             <!-- Tier 2/3 Approval Card -->
             <div id="approvalCard" class="approval-card hidden">
               <div class="approval-head">
-                <span class="approval-title">Action Confirmation Required</span>
-                <span id="approvalRiskBadge" class="pill pill-warn">Tier 2</span>
+                <span class="approval-title">Check before running</span>
+                <span id="approvalRiskBadge" class="pill pill-warn" title="Risk tier">Needs review</span>
               </div>
               <code id="approvalCommand" class="approval-cmd"></code>
               <p id="approvalReason" class="approval-reason"></p>
               <div class="approval-actions">
-                <button id="rejectActionBtn" class="btn btn-ghost">Reject</button>
-                <button id="approveActionBtn" class="btn btn-emerald">Approve & Execute</button>
+                <button id="rejectActionBtn" class="btn btn-ghost">Cancel</button>
+                <button id="approveActionBtn" class="btn btn-emerald">Allow</button>
               </div>
             </div>
 
@@ -159,15 +190,61 @@
 
       <!-- Page 2: Execution Trace & Logs (Ctrl+2) -->
       <section id="page-logs" class="page" aria-label="Execution Logs">
+        <div class="usage-shell panel" aria-label="Token and Cost Ledger">
+          <div class="usage-head">
+            <div class="usage-title-group">
+              <span class="usage-dot" aria-hidden="true"></span>
+              <span class="usage-title">Usage &amp; Savings Ledger</span>
+              <span class="usage-note">Est. tokens from prompt/frame/output · exact local savings</span>
+            </div>
+            <div class="row-actions">
+              <button id="refreshUsageBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
+              <button id="resetUsageBtn" type="button" class="btn btn-xs btn-ghost">Reset</button>
+            </div>
+          </div>
+          <div class="usage-grid">
+            <div class="usage-card usage-card-spend">
+              <div class="usage-label">Est. Spend</div>
+              <div id="usageSpendVal" class="usage-value">$0.0000</div>
+              <div id="usageSavedSub" class="usage-sub">Saved $0.0000 locally</div>
+            </div>
+            <div class="usage-card">
+              <div class="usage-label">Tokens</div>
+              <div id="usageTokensVal" class="usage-value">0</div>
+              <div id="usageTokensSub" class="usage-sub">0 in · 0 out · 0 cached</div>
+            </div>
+            <div class="usage-card usage-card-fast">
+              <div class="usage-label">Fast-Path Saved</div>
+              <div class="usage-value-row">
+                <span id="usageFastVal" class="usage-value">0</span>
+                <span id="usageHitRate" class="usage-pill">0% local</span>
+              </div>
+              <div class="usage-bar" aria-hidden="true"><div id="usageHitBar" class="usage-bar-fill" style="width: 0%;"></div></div>
+            </div>
+            <div class="usage-card">
+              <div class="usage-label">Frames Skipped</div>
+              <div id="usageSkippedVal" class="usage-value">0</div>
+              <div id="usageCallsSub" class="usage-sub">0 LLM calls</div>
+            </div>
+          </div>
+          <div id="usageModelsRow" class="usage-models">
+            <span class="usage-empty">No model calls recorded yet.</span>
+          </div>
+        </div>
         <div class="panel panel-full">
           <div class="toolbar-row">
             <div class="filter-group">
               <button class="filter-btn active" data-filter="all">All</button>
+              <button class="filter-btn" data-filter="info">Info</button>
               <button class="filter-btn" data-filter="action">Actions</button>
+              <button class="filter-btn" data-filter="abort">Abort</button>
               <button class="filter-btn" data-filter="error">Errors</button>
             </div>
             <div class="toolbar-right">
+              <input id="logSearchInput" type="text" placeholder="Search logs..." aria-label="Search logs" autocomplete="off" style="width: 150px; padding: 4px 8px; font-size: 11.5px;" />
               <span id="diskLogPath" class="mono-muted">%LOCALAPPDATA%\ZeroDrag\logs\zerodrag.log</span>
+              <button id="refreshLogsBtn" class="btn btn-xs btn-ghost">Refresh</button>
+              <button id="openLogDirBtn" class="btn btn-xs btn-ghost">Open Folder</button>
               <button id="copyLogsBtn" class="btn btn-xs btn-ghost">Copy</button>
               <button id="clearLogsBtn" class="btn btn-xs btn-ghost">Clear</button>
             </div>
@@ -262,6 +339,17 @@
               <span>Saved Routines</span>
               <button id="refreshRoutinesBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
             </div>
+            <form id="newRoutineForm" class="form-stack" style="margin-bottom: 10px;">
+              <div class="row-actions" style="gap: 6px;">
+                <input id="routineRequestInput" type="text" placeholder="Request (e.g. play lofi)" aria-label="Routine request" style="flex: 1;" />
+                <input id="routineTargetInput" type="text" placeholder="Target (e.g. Spotify)" aria-label="Routine target" style="flex: 1;" />
+              </div>
+              <textarea id="routineStepsInput" class="setting-textarea" rows="2" placeholder="Steps (one per line, e.g. Click Button: Play or Plan)"></textarea>
+              <div class="row-actions" style="justify-content: space-between; align-items: center;">
+                <span id="routineFormStatus" class="feedback-msg"></span>
+                <button id="saveRoutineBtn" type="submit" class="btn btn-xs btn-primary">New Routine</button>
+              </div>
+            </form>
             <div id="routineList" class="routine-list">
               <div class="empty-state">No saved routines yet.</div>
             </div>
@@ -417,11 +505,12 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.2.3</div>
+                    <div id="updateStatusText" class="setting-desc">v1.3.0</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
                     <button id="openUpdateBtn" class="btn btn-xs btn-primary hidden">Update</button>
+                    <button id="restartUpdateBtn" type="button" class="btn btn-xs btn-emerald hidden">Restart Now</button>
                   </div>
                 </div>
               </div>
@@ -537,6 +626,38 @@
 
                 <div class="setting-row">
                   <div class="setting-meta">
+                    <div class="setting-title">Endpoint silence (ms)</div>
+                    <div class="setting-desc">Pause duration after speech before finalizing your voice command.</div>
+                  </div>
+                  <input id="cfgEndpointSilenceMs" class="setting-num" type="number" min="300" max="2500" step="50" />
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Barge-in speech (ms)</div>
+                    <div class="setting-desc">Sustained speech needed to interrupt an active action.</div>
+                  </div>
+                  <input id="cfgBargeInSpeechMs" class="setting-num" type="number" min="100" max="3000" step="50" />
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Post-action cooldown (ms)</div>
+                    <div class="setting-desc">Quiet period after an action to avoid picking up speaker echo.</div>
+                  </div>
+                  <input id="cfgPostActionCooldownMs" class="setting-num" type="number" min="0" max="5000" step="50" />
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Step delay (ms)</div>
+                    <div class="setting-desc">Pause between consecutive agent actions.</div>
+                  </div>
+                  <input id="cfgStepDelayMs" class="setting-num" type="number" min="0" max="5000" step="10" />
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
                     <div class="setting-title">Push-to-Talk hotkey</div>
                     <div class="setting-desc">Hold to record directly even while continuous listening is paused.</div>
                   </div>
@@ -575,6 +696,7 @@
                   <textarea id="cfgCustomAliases" class="setting-textarea" rows="3" placeholder="check mail =&gt; open Gmail&#10;music =&gt; open Spotify"></textarea>
                 </label>
               </div>
+              <div id="privacyRulesWarning" class="feedback-msg hidden" role="alert" style="color: var(--accent-warn); margin-top: 8px;"></div>
             </div>
 
             <!-- Shortcuts -->
@@ -688,6 +810,7 @@
     <p id="updateToastNotes" class="update-toast-notes">A new version of ZeroDrag is ready to install.</p>
     <div class="update-toast-actions">
       <button id="updateToastInstallBtn" type="button" class="btn btn-xs btn-primary">Update now</button>
+      <button id="updateToastRestartBtn" type="button" class="btn btn-xs btn-emerald hidden">Restart Now</button>
       <button id="updateToastChangelogBtn" type="button" class="btn btn-xs btn-ghost">Changelog</button>
     </div>
   </aside>

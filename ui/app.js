@@ -5,15 +5,53 @@
 
   const state = {
     mode: "Drive",
-    voiceEnabled: true,
+    voiceEnabled: false,
     activePage: "command",
     logFilter: "all",
+    logSearch: "",
+    diskLogsLoaded: false,
     providers: [],
     selectedProvider: "Gemini",
     activeProvider: "Gemini",
     activeModel: "gemini-3.5-flash-lite",
+    running: false,
     logs: [],
   };
+
+  function friendlyTierLabel(tier) {
+    const raw = String(tier || "");
+    if (raw.includes("Tier3") || raw.includes("Critical")) return "Sensitive action";
+    if (raw.includes("Tier2") || raw.includes("High")) return "Needs review";
+    if (raw.includes("Tier0") || raw.includes("ReadOnly")) return "Info";
+    return "Standard action";
+  }
+
+  function setAgentRunning(running) {
+    state.running = Boolean(running);
+    const stopBtn = document.getElementById("stopAgentBtn");
+    const runBtn = document.getElementById("runGoalBtn");
+    const pill = document.getElementById("statusPill");
+    if (stopBtn) stopBtn.classList.toggle("hidden", !state.running);
+    if (runBtn) runBtn.classList.toggle("is-dim", state.running);
+    if (pill) pill.classList.toggle("is-busy", state.running);
+  }
+
+  function isIdleStatusMessage(msg) {
+    const s = String(msg || "").toLowerCase();
+    return (
+      !s ||
+      s === "ready" ||
+      s === "paused" ||
+      s === "listening" ||
+      s === "listening..." ||
+      s === "error" ||
+      s === "aborted" ||
+      s.startsWith("done") ||
+      s.includes("cancelled") ||
+      s.includes("stopped") ||
+      s.includes("active and listening")
+    );
+  }
 
   function escHtml(s) {
     return String(s ?? "")
@@ -124,8 +162,154 @@
       refreshWindows();
       refreshRoutines();
     }
+    if (page === "logs") {
+      if (!state.diskLogsLoaded) loadDiskLogs();
+      loadUsageSummary();
+    }
     if (page === "command") refreshUia();
     if (page === "settings") loadUserConfig();
+  }
+
+  function classifyDiskLogLine(line) {
+    const match = /^\[(\d+)\]\s+\[([A-Z]+)\]\s*(.*)$/.exec(line);
+    if (!match) {
+      return { kind: "info", ts: "disk", text: line };
+    }
+    const [, epochSec, tag, msg] = match;
+    let ts = "disk";
+    const num = Number(epochSec);
+    if (Number.isFinite(num) && num > 0) {
+      const ms = num >= 1e12 ? num : num * 1000;
+      ts = new Date(ms).toLocaleTimeString();
+    }
+    let kind = "info";
+    if (tag === "EXEC") kind = "action";
+    else if (tag === "ERR" || tag === "ERROR" || tag === "WARN") kind = "error";
+    else if (tag === "ABORT") kind = "abort";
+    return { kind, ts, text: `[${tag}] ${msg}` };
+  }
+
+  function fmtUsd(microUsd) {
+    const val = (Number(microUsd) || 0) / 1_000_000;
+    return `$${val.toFixed(val >= 1 ? 2 : 4)}`;
+  }
+
+  function fmtCompact(n) {
+    const num = Number(n) || 0;
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+    return String(num);
+  }
+
+  function renderUsageSummary(u) {
+    if (!u) return;
+    const inTok = Number(u.input_tokens) || 0;
+    const outTok = Number(u.output_tokens) || 0;
+    const cachedTok = Number(u.cached_tokens) || 0;
+    const llmCalls = Number(u.llm_calls) || 0;
+    const fastSaved = Number(u.fast_path_saved) || 0;
+    const skipped = Number(u.frames_skipped) || 0;
+    const totalActions = llmCalls + fastSaved;
+    const hitPct = totalActions > 0 ? Math.round((fastSaved / totalActions) * 100) : 0;
+
+    const spendEl = document.getElementById("usageSpendVal");
+    const savedEl = document.getElementById("usageSavedSub");
+    const tokEl = document.getElementById("usageTokensVal");
+    const tokSub = document.getElementById("usageTokensSub");
+    const fastEl = document.getElementById("usageFastVal");
+    const hitEl = document.getElementById("usageHitRate");
+    const barEl = document.getElementById("usageHitBar");
+    const skipEl = document.getElementById("usageSkippedVal");
+    const callsEl = document.getElementById("usageCallsSub");
+    const modelsEl = document.getElementById("usageModelsRow");
+
+    if (spendEl) spendEl.textContent = fmtUsd(u.estimated_cost_micro_usd);
+    if (savedEl) savedEl.textContent = `Saved ${fmtUsd(u.estimated_saved_micro_usd)} locally`;
+    if (tokEl) tokEl.textContent = fmtCompact(inTok + outTok);
+    if (tokSub) tokSub.textContent = `${fmtCompact(inTok)} in · ${fmtCompact(outTok)} out · ${fmtCompact(cachedTok)} cached`;
+    if (fastEl) fastEl.textContent = fmtCompact(fastSaved);
+    if (hitEl) hitEl.textContent = `${hitPct}% local`;
+    if (barEl) barEl.style.width = `${hitPct}%`;
+    if (skipEl) skipEl.textContent = fmtCompact(skipped);
+    if (callsEl) callsEl.textContent = `${fmtCompact(llmCalls)} LLM call${llmCalls === 1 ? "" : "s"}`;
+
+    if (modelsEl) {
+      const entries = Object.entries(u.per_model || {}).sort((a, b) => (b[1].calls || 0) - (a[1].calls || 0));
+      if (!entries.length) {
+        modelsEl.innerHTML = `<span class="usage-empty">No model calls recorded yet.</span>`;
+      } else {
+        modelsEl.innerHTML = entries
+          .slice(0, 6)
+          .map(([model, m]) => {
+            const total = (Number(m.input_tokens) || 0) + (Number(m.output_tokens) || 0);
+            const costLabel = m.cost_micro_usd ? fmtUsd(m.cost_micro_usd) : "$0 (local/free)";
+            return `<span class="usage-model-chip"><strong>${escHtml(model)}</strong><span>${m.calls}x</span><span>${fmtCompact(total)} tok</span><span>${costLabel}</span></span>`;
+          })
+          .join("");
+      }
+    }
+  }
+
+  async function loadUsageSummary() {
+    if (!invoke) return;
+    try {
+      const summary = await invoke("get_usage_summary");
+      renderUsageSummary(summary);
+    } catch (e) {
+      appendLog("error", `Usage ledger load failed: ${e}`);
+    }
+  }
+
+  async function loadDiskLogs() {
+    if (!invoke) return;
+    try {
+      const lines = await invoke("tail_logs", { maxLines: 200 });
+      state.diskLogsLoaded = true;
+      if (Array.isArray(lines) && lines.length) {
+        const parsed = lines.map(classifyDiskLogLine);
+        state.logs = parsed.slice(-250);
+        renderStreams();
+      }
+    } catch (e) {
+      appendLog("error", `Load disk logs failed: ${e}`);
+    }
+  }
+
+  function updateOnboardingProgress() {
+    const modeDone = localStorage.getItem("zd.onb.mode") === "1";
+    const keyDone = (state.providers || []).some((p) => Boolean(p.has_key));
+    const demoDone = localStorage.getItem("zd.onb.demo") === "1";
+    const count = (modeDone ? 1 : 0) + (keyDone ? 1 : 0) + (demoDone ? 1 : 0);
+
+    const tileMode = document.getElementById("onbTileMode");
+    const tileKey = document.getElementById("onbTileKey");
+    const tileDemo = document.getElementById("onbTileDemo");
+    if (tileMode) tileMode.classList.toggle("done", modeDone);
+    if (tileKey) tileKey.classList.toggle("done", keyDone);
+    if (tileDemo) tileDemo.classList.toggle("done", demoDone);
+
+    const badge = document.getElementById("onbProgressBadge");
+    if (badge) {
+      badge.textContent = count === 3 ? "All set ✓" : `${count} / 3 ready`;
+      badge.classList.toggle("done", count === 3);
+    }
+  }
+
+  function syncOnboardingApiKeyState() {
+    const btn = document.getElementById("onbApiKeyBtn");
+    if (!btn) return;
+    const hasKey = (state.providers || []).some((p) => Boolean(p.has_key));
+    btn.classList.toggle("done", hasKey);
+    if (hasKey) {
+      btn.textContent = "✓ API key added";
+      btn.style.color = "var(--accent-emerald)";
+      btn.setAttribute("aria-label", "API key added");
+    } else {
+      btn.textContent = "Add API key (Ctrl+3)";
+      btn.style.color = "";
+      btn.removeAttribute("aria-label");
+    }
+    updateOnboardingProgress();
   }
 
   function appendLog(kind, text) {
@@ -149,7 +333,11 @@
           .join("")
       : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
 
-    const filtered = state.logs.filter((l) => state.logFilter === "all" || l.kind === state.logFilter).slice().reverse();
+    const query = (state.logSearch || "").trim().toLowerCase();
+    const filtered = state.logs
+      .filter((l) => (state.logFilter === "all" || l.kind === state.logFilter) && (!query || String(l.text || "").toLowerCase().includes(query)))
+      .slice()
+      .reverse();
     logStream.innerHTML = filtered.length
       ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
       : `<div class="empty-state">No log entries matching filter.</div>`;
@@ -260,23 +448,105 @@
     }
   }
 
+  function parseRoutineStepLine(raw) {
+    const line = String(raw || "").trim();
+    if (!line) return null;
+    const match = /^(Click|Invoke|TypeSearch|Plan)\b\s*(.*)$/i.exec(line);
+    if (!match) {
+      return { action: "Plan", control_type: "", name: line, word_index: null };
+    }
+    const actionMap = {
+      click: "Click",
+      invoke: "Invoke",
+      typesearch: "TypeSearch",
+      plan: "Plan",
+    };
+    const action = actionMap[match[1].toLowerCase()] || "Plan";
+    let rest = (match[2] || "").trim();
+    if (action === "Plan" || !rest) {
+      return { action: "Plan", control_type: "", name: rest, word_index: null };
+    }
+    let wordIndex = null;
+    const idxMatch = /\s+#(\d+)$/.exec(rest);
+    if (idxMatch) {
+      wordIndex = Number.parseInt(idxMatch[1], 10);
+      rest = rest.slice(0, idxMatch.index).trim();
+    }
+    const colonIdx = rest.indexOf(":");
+    if (colonIdx > 0) {
+      const controlType = rest.slice(0, colonIdx).trim();
+      const name = rest.slice(colonIdx + 1).trim();
+      return { action, control_type: controlType, name, word_index: wordIndex };
+    }
+    const parts = rest.split(/\s+/);
+    const controlType = parts.shift() || "";
+    const name = parts.join(" ");
+    return { action, control_type: controlType, name, word_index: wordIndex };
+  }
+
   async function refreshRoutines() {
     const container = document.getElementById("routineList");
     if (!container || !invoke) return;
     try {
       const routines = await invoke("list_routines");
+      const pinnedRow = document.getElementById("commandRoutinesRow");
+      if (pinnedRow) {
+        const top = Array.isArray(routines) ? routines.slice(0, 3) : [];
+        if (top.length) {
+          pinnedRow.classList.remove("hidden");
+          pinnedRow.innerHTML =
+            `<span class="quick-label">Routines:</span>` +
+            top
+              .map(
+                (r, i) =>
+                  `<button type="button" class="chip chip-routine" data-routine-index="${i}" title="${escHtml(r.target || "")}">${escHtml(r.request || r.target || `Routine #${i + 1}`)}</button>`
+              )
+              .join("");
+          pinnedRow.querySelectorAll(".chip-routine").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const idx = Number(btn.dataset.routineIndex);
+              setAgentRunning(true);
+              try {
+                await invoke("run_routine", { index: idx });
+                appendLog("info", `Running routine #${idx + 1}`);
+              } catch (e) {
+                setAgentRunning(false);
+                appendLog("error", `Routine run failed: ${e}`);
+              }
+            });
+          });
+        } else {
+          pinnedRow.classList.add("hidden");
+          pinnedRow.innerHTML = "";
+        }
+      }
       container.innerHTML = routines && routines.length
-        ? routines.map((r, i) => `
+        ? routines.map((r, i) => {
+          const steps = Array.isArray(r.steps) ? r.steps : [];
+          const stepsHtml = steps
+            .map((s) => {
+              const label = escHtml(s.action || "Plan");
+              const ctype = s.control_type ? ` [${escHtml(s.control_type)}]` : "";
+              const name = s.name ? ` ${escHtml(s.name)}` : "";
+              const widx = s.word_index != null ? ` (#${escHtml(s.word_index)})` : "";
+              return `<li><code>${label}</code>${ctype}${name}${widx}</li>`;
+            })
+            .join("");
+          return `
           <div class="win-item">
-            <div>
+            <div style="min-width: 0; flex: 1;">
               <strong>${escHtml(r.request || r.target || `Routine #${i + 1}`)}</strong>
-              <div class="mono-muted">${escHtml(r.target || "")} · ${(r.steps || []).length} steps</div>
+              <details class="routine-steps-details">
+                <summary class="mono-muted">${escHtml(r.target || "")} · ${steps.length} step${steps.length === 1 ? "" : "s"}</summary>
+                <ol class="routine-steps-list">${stepsHtml || "<li class=\"mono-muted\">No steps recorded.</li>"}</ol>
+              </details>
             </div>
             <div class="row-actions">
               <button class="btn btn-xs btn-primary run-routine-btn" data-index="${i}">Run</button>
               <button class="btn btn-xs btn-ghost del-routine-btn" data-index="${i}">Delete</button>
             </div>
-          </div>`).join("")
+          </div>`;
+        }).join("")
         : `<div class="empty-state">No saved routines yet.</div>`;
       container.querySelectorAll(".run-routine-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -480,10 +750,12 @@
       const goal = input.value.trim();
       if (!goal || !invoke) return;
       input.value = "";
+      setAgentRunning(true);
       appendLog("info", `Goal: ${goal}`);
       try {
         await invoke("submit_goal", { goal });
       } catch (err) {
+        setAgentRunning(false);
         appendLog("error", `Submit goal failed: ${err}`);
       }
     });
@@ -503,11 +775,13 @@
     document.querySelectorAll(".chip[data-goal]").forEach((c) => {
       c.addEventListener("click", async () => {
         const goal = c.dataset.goal;
+        setAgentRunning(true);
         appendLog("info", `Goal: ${goal}`);
         if (invoke) {
           try {
             await invoke("submit_goal", { goal });
           } catch (err) {
+            setAgentRunning(false);
             appendLog("error", `Submit goal failed: ${err}`);
           }
         }
@@ -529,6 +803,32 @@
     });
     document.getElementById("refreshWindowsBtn").addEventListener("click", refreshWindows);
     document.getElementById("refreshRoutinesBtn")?.addEventListener("click", refreshRoutines);
+    document.getElementById("newRoutineForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!invoke) return;
+      const reqEl = document.getElementById("routineRequestInput");
+      const tgtEl = document.getElementById("routineTargetInput");
+      const stepsEl = document.getElementById("routineStepsInput");
+      const statusEl = document.getElementById("routineFormStatus");
+      const request = (reqEl?.value || "").trim();
+      const target = (tgtEl?.value || "").trim();
+      const steps = parseLineList(stepsEl?.value || "").map(parseRoutineStepLine).filter(Boolean);
+      if (!request || !target || !steps.length) {
+        if (statusEl) statusEl.textContent = "Enter request, target, and at least one step.";
+        return;
+      }
+      try {
+        await invoke("save_routine", { request, target, steps });
+        if (reqEl) reqEl.value = "";
+        if (tgtEl) tgtEl.value = "";
+        if (stepsEl) stepsEl.value = "";
+        if (statusEl) statusEl.textContent = "Saved routine ✓";
+        refreshRoutines();
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Error: ${err}`;
+        appendLog("error", `Routine save failed: ${err}`);
+      }
+    });
     let pendingActionId = null;
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       const actionId = pendingActionId;
@@ -549,13 +849,41 @@
       }
     });
 
-    // Logs filters
+    // Logs filters & actions
     document.querySelectorAll(".filter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.logFilter = btn.dataset.filter;
         document.querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
         renderStreams();
       });
+    });
+    document.getElementById("logSearchInput")?.addEventListener("input", (e) => {
+      state.logSearch = e.target.value || "";
+      renderStreams();
+    });
+    document.getElementById("refreshLogsBtn")?.addEventListener("click", () => {
+      loadDiskLogs();
+      loadUsageSummary();
+    });
+    document.getElementById("refreshUsageBtn")?.addEventListener("click", () => {
+      loadUsageSummary();
+    });
+    document.getElementById("resetUsageBtn")?.addEventListener("click", async () => {
+      if (!invoke) return;
+      try {
+        const fresh = await invoke("reset_usage_summary");
+        renderUsageSummary(fresh);
+      } catch (err) {
+        appendLog("error", `Reset usage ledger failed: ${err}`);
+      }
+    });
+    document.getElementById("openLogDirBtn")?.addEventListener("click", async () => {
+      if (!invoke) return;
+      try {
+        await invoke("open_log_dir");
+      } catch (err) {
+        appendLog("error", `Open log folder failed: ${err}`);
+      }
     });
     let copyTimer = null;
     document.getElementById("copyLogsBtn").addEventListener("click", async () => {
@@ -596,6 +924,7 @@
         fb.textContent = "Saved securely ✓";
         const boot = await invoke("get_bootstrap_state");
         state.providers = boot.providers;
+        syncOnboardingApiKeyState();
         selectProviderCard(state.selectedProvider);
       } catch (err) {
         fb.textContent = `Error: ${err}`;
@@ -675,11 +1004,13 @@
     const updateStatusText = document.getElementById("updateStatusText");
     const checkUpdateBtn = document.getElementById("checkUpdateBtn");
     const openUpdateBtn = document.getElementById("openUpdateBtn");
+    const restartUpdateBtn = document.getElementById("restartUpdateBtn");
     const updateToast = document.getElementById("updateToast");
     const updateToastTitle = document.getElementById("updateToastTitle");
     const updateToastNotes = document.getElementById("updateToastNotes");
     const updateToastClose = document.getElementById("updateToastClose");
     const updateToastInstallBtn = document.getElementById("updateToastInstallBtn");
+    const updateToastRestartBtn = document.getElementById("updateToastRestartBtn");
     const updateToastChangelogBtn = document.getElementById("updateToastChangelogBtn");
 
     function formatShortNotes(raw) {
@@ -702,12 +1033,17 @@
       if (updateToastNotes) updateToastNotes.textContent = "Downloading & verifying SHA-256...";
       try {
         const msg = await invoke("install_update");
-        if (updateStatusText) updateStatusText.textContent = msg;
-        if (updateToastTitle) updateToastTitle.textContent = "Update ready";
+        const installed = /updated to/i.test(String(msg || ""));
+        if (updateStatusText) updateStatusText.textContent = installed ? `Update complete — ${msg}` : msg;
+        if (updateToastTitle) updateToastTitle.textContent = installed ? "Update complete" : "Up to date";
         if (updateToastNotes) updateToastNotes.textContent = msg;
         appendLog("info", msg);
         openUpdateBtn?.classList.add("hidden");
         updateToastInstallBtn?.classList.add("hidden");
+        if (installed) {
+          restartUpdateBtn?.classList.remove("hidden");
+          updateToastRestartBtn?.classList.remove("hidden");
+        }
         updateToast?.classList.remove("hidden");
       } catch (e) {
         if (updateStatusText) updateStatusText.textContent = "Auto-update failed — opening release page";
@@ -750,9 +1086,25 @@
       }
     }
 
+    async function performAppRestart() {
+      if (!invoke) return;
+      if (restartUpdateBtn) restartUpdateBtn.disabled = true;
+      if (updateToastRestartBtn) updateToastRestartBtn.disabled = true;
+      if (updateToastNotes) updateToastNotes.textContent = "Restarting ZeroDrag...";
+      try {
+        await invoke("relaunch_app");
+      } catch (err) {
+        if (restartUpdateBtn) restartUpdateBtn.disabled = false;
+        if (updateToastRestartBtn) updateToastRestartBtn.disabled = false;
+        appendLog("error", `Restart failed: ${err}`);
+      }
+    }
+
     checkUpdateBtn?.addEventListener("click", () => runUpdateCheck(true));
     openUpdateBtn?.addEventListener("click", performUpdateInstall);
     updateToastInstallBtn?.addEventListener("click", performUpdateInstall);
+    restartUpdateBtn?.addEventListener("click", performAppRestart);
+    updateToastRestartBtn?.addEventListener("click", performAppRestart);
     updateToastClose?.addEventListener("click", () => {
       dismissedUpdateTag = currentUpdateTag;
       updateToast?.classList.add("hidden");
@@ -773,10 +1125,15 @@
     const cfgAutoStartup = document.getElementById("cfgAutoStartup");
     const cfgLiveModel = document.getElementById("cfgLiveModel");
     const cfgVadRmsThreshold = document.getElementById("cfgVadRmsThreshold");
+    const cfgEndpointSilenceMs = document.getElementById("cfgEndpointSilenceMs");
+    const cfgBargeInSpeechMs = document.getElementById("cfgBargeInSpeechMs");
+    const cfgPostActionCooldownMs = document.getElementById("cfgPostActionCooldownMs");
+    const cfgStepDelayMs = document.getElementById("cfgStepDelayMs");
     const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
     const cfgExcludedApps = document.getElementById("cfgExcludedApps");
     const cfgAppNotes = document.getElementById("cfgAppNotes");
     const cfgCustomAliases = document.getElementById("cfgCustomAliases");
+    const privacyRulesWarning = document.getElementById("privacyRulesWarning");
     let loadedUserConfig = null;
     let currentPermissionMode = "auto";
 
@@ -798,15 +1155,20 @@
     }
 
     function parseKvLines(text, sep) {
-      const out = {};
+      const map = {};
+      const skipped = [];
       for (const raw of parseLineList(text)) {
         const idx = raw.indexOf(sep);
-        if (idx <= 0) continue;
+        if (idx <= 0) {
+          skipped.push(raw);
+          continue;
+        }
         const k = raw.slice(0, idx).trim();
         const v = raw.slice(idx + sep.length).trim();
-        if (k && v) out[k] = v;
+        if (k && v) map[k] = v;
+        else skipped.push(raw);
       }
-      return out;
+      return { map, skipped };
     }
 
     function formatKvLines(obj, sep) {
@@ -858,6 +1220,10 @@
         cfgAutoStartup.checked = Boolean(loadedUserConfig.auto_startup);
         cfgLiveModel.value = (loadedUserConfig.live_model || "").trim() || "gemini-live-duplex-1";
         cfgVadRmsThreshold.value = loadedUserConfig.vad_rms_threshold ?? 0.025;
+        if (cfgEndpointSilenceMs) cfgEndpointSilenceMs.value = loadedUserConfig.endpoint_silence_ms ?? 850;
+        if (cfgBargeInSpeechMs) cfgBargeInSpeechMs.value = loadedUserConfig.barge_in_speech_ms ?? 450;
+        if (cfgPostActionCooldownMs) cfgPostActionCooldownMs.value = loadedUserConfig.post_action_cooldown_ms ?? 650;
+        if (cfgStepDelayMs) cfgStepDelayMs.value = loadedUserConfig.step_delay_ms ?? 80;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
         syncPermissionButtons(loadedUserConfig.permission_mode || "auto");
         if (cfgExcludedApps) {
@@ -879,8 +1245,33 @@
       if (!invoke) return;
       const base = loadedUserConfig ? { ...loadedUserConfig } : {};
       const vad = Number.parseFloat(cfgVadRmsThreshold.value);
+      const endpointSilenceRaw = cfgEndpointSilenceMs ? Number.parseInt(cfgEndpointSilenceMs.value, 10) : NaN;
+      const endpointSilence = Number.isFinite(endpointSilenceRaw)
+        ? Math.min(2500, Math.max(300, endpointSilenceRaw))
+        : (base.endpoint_silence_ms ?? 850);
+      const bargeIn = cfgBargeInSpeechMs ? Number.parseInt(cfgBargeInSpeechMs.value, 10) : NaN;
+      const cooldown = cfgPostActionCooldownMs ? Number.parseInt(cfgPostActionCooldownMs.value, 10) : NaN;
+      const stepDelay = cfgStepDelayMs ? Number.parseInt(cfgStepDelayMs.value, 10) : NaN;
       const steps = Number.parseInt(cfgMaxAgentSteps.value, 10);
       const modelVal = cfgLiveModel.value.trim() || "gemini-live-duplex-1";
+      const parsedNotes = cfgAppNotes ? parseKvLines(cfgAppNotes.value, ":") : { map: base.app_notes || {}, skipped: [] };
+      const parsedAliases = cfgCustomAliases ? parseKvLines(cfgCustomAliases.value, "=>") : { map: base.custom_aliases || {}, skipped: [] };
+      const warnings = [];
+      if (parsedNotes.skipped.length) {
+        warnings.push(`Skipped ${parsedNotes.skipped.length} malformed app note line${parsedNotes.skipped.length === 1 ? "" : "s"} (expected "app: instruction")`);
+      }
+      if (parsedAliases.skipped.length) {
+        warnings.push(`Skipped ${parsedAliases.skipped.length} malformed alias line${parsedAliases.skipped.length === 1 ? "" : "s"} (expected "phrase => command")`);
+      }
+      if (privacyRulesWarning) {
+        if (warnings.length) {
+          privacyRulesWarning.textContent = warnings.join(" · ");
+          privacyRulesWarning.classList.remove("hidden");
+        } else {
+          privacyRulesWarning.textContent = "";
+          privacyRulesWarning.classList.add("hidden");
+        }
+      }
       const merged = {
         ...base,
         fast_path_enabled: Boolean(cfgFastPathEnabled.checked),
@@ -891,17 +1282,25 @@
         auto_startup: Boolean(cfgAutoStartup.checked),
         live_model: modelVal,
         vad_rms_threshold: Number.isFinite(vad) ? vad : base.vad_rms_threshold,
+        endpoint_silence_ms: endpointSilence,
+        barge_in_speech_ms: Number.isFinite(bargeIn) ? bargeIn : (base.barge_in_speech_ms ?? 450),
+        post_action_cooldown_ms: Number.isFinite(cooldown) ? cooldown : (base.post_action_cooldown_ms ?? 650),
+        step_delay_ms: Number.isFinite(stepDelay) ? stepDelay : (base.step_delay_ms ?? 80),
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
         permission_mode: currentPermissionMode,
         excluded_apps: cfgExcludedApps ? parseLineList(cfgExcludedApps.value) : (base.excluded_apps || []),
-        app_notes: cfgAppNotes ? parseKvLines(cfgAppNotes.value, ":") : (base.app_notes || {}),
-        custom_aliases: cfgCustomAliases ? parseKvLines(cfgCustomAliases.value, "=>") : (base.custom_aliases || {}),
+        app_notes: parsedNotes.map,
+        custom_aliases: parsedAliases.map,
       };
       try {
         await invoke("save_user_config", { config: merged });
         loadedUserConfig = merged;
         cfgLiveModel.value = modelVal;
-        setSettingsStatus(label, "ok");
+        if (warnings.length) {
+          setSettingsStatus(`${label} · ${warnings.length} warning${warnings.length === 1 ? "" : "s"}`, "error");
+        } else {
+          setSettingsStatus(label, "ok");
+        }
       } catch (err) {
         setSettingsStatus(`Error: ${err}`, "error");
       }
@@ -927,6 +1326,10 @@
       cfgAutoStartup,
       cfgLiveModel,
       cfgVadRmsThreshold,
+      cfgEndpointSilenceMs,
+      cfgBargeInSpeechMs,
+      cfgPostActionCooldownMs,
+      cfgStepDelayMs,
       cfgMaxAgentSteps,
       cfgExcludedApps,
       cfgAppNotes,
@@ -953,12 +1356,43 @@
       onboardingCard?.classList.remove("hidden");
       switchPage("command");
     });
-    document.getElementById("tryDemoBtn")?.addEventListener("click", () => {
-      appendLog("info", "Dry-run preview (no API key needed): \"open Calculator\"");
-      appendLog("action", "Preview: launch \"calc.exe\" (local fast path · 0 API calls · mouse untouched)");
-      appendLog("info", "Done: Ready to add your API key in Ctrl+3 or run a local quick chip.");
+    document.querySelectorAll(".onb-mode-pick").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const picked = btn.dataset.mode;
+        if (!picked) return;
+        state.mode = picked;
+        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === picked));
+        localStorage.setItem("zd.onb.mode", "1");
+        updateOnboardingProgress();
+        if (invoke) {
+          try { await invoke("set_mode", { mode: picked }); }
+          catch (err) { appendLog("error", `Mode change failed: ${err}`); }
+        }
+      });
+    });
+    document.getElementById("tryDemoBtn")?.addEventListener("click", async () => {
+      const demoGoal = "what time is it";
+      localStorage.setItem("zd.onb.demo", "1");
+      updateOnboardingProgress();
+      appendLog("info", `Dry-run demo: "${demoGoal}"`);
       const status = document.getElementById("statusText");
-      if (status) status.textContent = "Preview complete";
+      if (!invoke) {
+        appendLog("error", "Backend unavailable.");
+        return;
+      }
+      const prevMode = state.mode;
+      try {
+        if (prevMode !== "DryRun") {
+          await invoke("set_mode", { mode: "DryRun" });
+        }
+        await invoke("submit_goal", { goal: demoGoal });
+        if (prevMode !== "DryRun") {
+          await invoke("set_mode", { mode: prevMode });
+        }
+        if (status) status.textContent = "Running dry-run demo...";
+      } catch (err) {
+        appendLog("error", `Dry-run demo failed: ${err}`);
+      }
     });
 
     const cfgOpacity = document.getElementById("cfgOpacity");
@@ -999,12 +1433,24 @@
         state.activeProvider = boot.active_provider;
         state.activeModel = boot.active_model;
         state.providers = boot.providers || [];
+        if (boot.app_version) {
+          if (menuVersionText) menuVersionText.textContent = `Version ${boot.app_version}`;
+          if (updateStatusText) updateStatusText.textContent = `v${boot.app_version}`;
+        }
+        syncOnboardingApiKeyState();
+        const isFirstRun = localStorage.getItem("zd.onboarded") !== "1";
+        const hasAnyKey = (state.providers || []).some((p) => Boolean(p.has_key));
+        if (isFirstRun && !hasAnyKey && state.mode === "Drive") {
+          state.mode = "DryRun";
+          try { await invoke("set_mode", { mode: "DryRun" }); } catch (_) {}
+        }
         document.getElementById("diskLogPath").textContent = boot.log_path;
         document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
         selectProviderCard(boot.active_provider);
         loadUserConfig();
         refreshUia();
+        refreshRoutines();
         runUpdateCheck(false);
         setInterval(() => runUpdateCheck(false), 6 * 60 * 60 * 1000);
       } catch (e) {
@@ -1023,6 +1469,11 @@
         if (!p) return;
         if (p.kind === "status") {
           document.getElementById("statusText").textContent = p.message;
+          if (isIdleStatusMessage(p.message)) {
+            setAgentRunning(false);
+          } else {
+            setAgentRunning(true);
+          }
           if (p.message === "Approved action." || p.message === "Action cancelled.") {
             pendingActionId = null;
             document.getElementById("approvalCard").classList.add("hidden");
@@ -1033,19 +1484,24 @@
           refreshUia();
         } else if (p.kind === "error") {
           pendingActionId = null;
+          setAgentRunning(false);
           document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Error";
           appendLog("error", p.message);
         } else if (p.kind === "aborted") {
           pendingActionId = null;
+          setAgentRunning(false);
           document.getElementById("approvalCard").classList.add("hidden");
           document.getElementById("statusText").textContent = "Aborted";
-          appendLog("error", `ABORTED: ${p.message}`);
+          appendLog("abort", `ABORTED: ${p.message}`);
         } else if (p.kind === "confirm") {
           pendingActionId = typeof p.action_id === "number" ? p.action_id : null;
+          setAgentRunning(true);
           document.getElementById("approvalCommand").textContent = p.line;
           document.getElementById("approvalReason").textContent = p.reason;
-          document.getElementById("approvalRiskBadge").textContent = p.tier;
+          const riskBadge = document.getElementById("approvalRiskBadge");
+          riskBadge.textContent = friendlyTierLabel(p.tier);
+          riskBadge.title = p.tier || "";
           document.getElementById("approvalCard").classList.remove("hidden");
           appendLog("info", `Awaiting approval (${p.tier}): ${p.line}`);
         }

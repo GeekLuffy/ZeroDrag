@@ -4,7 +4,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.2.2-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.2.2)
+[![Release](https://img.shields.io/badge/Release-v1.3.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.3.0)
 [![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
 [![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -12,7 +12,7 @@
 [![GitHub Stars](https://img.shields.io/github/stars/GeekLuffy/ZeroDrag?style=flat-square&labelColor=242426&color=f5b041)](https://github.com/GeekLuffy/ZeroDrag/stargazers)
 
 <h3>Talk. It drives Windows.</h3>
-<p>An open-source Windows 11 alternative to OpenAI Skydive, compiled to a <strong>single ~7.1 MB pure-Rust executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
+<p>An open-source Windows 11 alternative to OpenAI Skydive, compiled to a <strong>single ~7.3 MB pure-Rust executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
 
 <p>
   <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download zerodrag.exe</strong></a> ·
@@ -28,7 +28,7 @@
 
 <br />
 
-<img src="assets/zerodrag-demo.gif" alt="ZeroDrag live demo — voice command, cursor automation, pre-JPEG password redaction, and 7.1 MB Rust binary" width="840" />
+<img src="assets/zerodrag-demo.gif" alt="ZeroDrag live demo — voice command, cursor automation, pre-JPEG password redaction, and 7.3 MB Rust binary" width="840" />
 
 </div>
 
@@ -42,7 +42,7 @@ Most desktop agents ship hundreds of megabytes of Python environments, browser c
 | :--- | :--- | :--- | :--- |
 | **Platform** | macOS first (Pro rollout) | Cross-platform wrapper | **Windows 11 native** |
 | **Pricing & License** | $100–$500/mo Pro (closed) | Varies | **Free, MIT open source** |
-| **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **Single ~7.1 MB `.exe`** |
+| **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **Single ~7.3 MB `.exe`** |
 | **Common commands** | Cloud round-trip | Cloud LLM round-trip | **Local `<50 ms` fast-path** (0 API calls) |
 | **Models** | OpenAI only | Usually 1–2 providers | **BYOK + Local (Ollama / LM Studio / vLLM)** |
 | **API key storage** | Account-bound | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
@@ -76,8 +76,9 @@ ZeroDrag is a single native binary organized as a clean **6-crate Cargo workspac
   - **Guide**: Highlights where to click without ever touching your mouse or keyboard.
   - **Permissions (`Request Review | Auto | Turbo`)**: Choose confirmation level in Settings; approve or deny directly from the **inline Dynamic Island** pill without switching windows.
 - **Background Mode, Private Capture & Excluded Apps** — Toggle **Background mode** in Settings to send clicks without hijacking your physical mouse pointer *(mutually exclusive with cursor glide)*, enable **Private capture** to mask everything outside the active window, and add **Excluded apps** to redact sensitive windows on every frame.
-- **Saved Routines, Per-App Notes & Aliases** — Manage **Excluded apps**, **Per-app notes**, and **Custom aliases** in **Privacy & Rules**, and replay secret-free saved routines from **`Ctrl+4`** when live screen elements match unambiguously.
-- **In-App Streaming Auto-Updater & `--doctor` CLI** — Bottom-right update toast with release notes and changelog link, in-process SHA-256 streaming self-updates with rollback, zero-key onboarding dry-run preview (**See it work first**), and `zerodrag.exe --doctor` readiness checks (`readiness.json`).
+- **Saved Routines, Per-App Notes & Aliases** — Manage **Excluded apps**, **Per-app notes**, and **Custom aliases** in **Privacy & Rules**, auto-record successful tasks into `routines.json`, create/preview routines on **`Ctrl+4`**, and launch top 3 pinned routines right from Command.
+- **Usage & Savings Ledger (`Ctrl+2`)** — Built-in token, cost, and local fast-path savings dashboard with per-model breakdown, frame-skip counts, and disk log tailing/search (`tail_logs` / `open_log_dir`).
+- **In-App Streaming Auto-Updater & Interactive Onboarding** — Bottom-right update toast with release notes, HTTPS/SHA-256 verified streaming updates (`100 MiB` cap), one-click **Restart Now** (`relaunch_app`), interactive 3-step setup guide with safe **Dry-Run** default, and `zerodrag.exe --doctor` readiness checks including a 20-token API ping.
 - **Customizable Workspace & Compact HUD** — Dark & light themes with true window transparency (`70%–100%`), CSS `zoom` UI scale (`90%–110%`), compact/comfortable density, 5 AA-contrast accent colors, system tray support, Dynamic Island status/approval pill, and an always-on-top **`Ctrl+H`** compact capsule HUD.
 
 ---

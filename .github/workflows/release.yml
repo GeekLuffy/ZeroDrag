@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build & Publish Windows Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml and tauri.conf.json
+        shell: pwsh
+        run: |
+          $tagVersion = "$env:GITHUB_REF_NAME" -replace '^v', ''
+          $cargoText = Get-Content -Raw Cargo.toml
+          if ($cargoText -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not find [workspace.package].version in Cargo.toml"
+          }
+          $cargoVersion = $Matches[1]
+          $tauriConfig = Get-Content -Raw crates/zerodrag-app/tauri.conf.json | ConvertFrom-Json
+          $tauriVersion = $tauriConfig.version
+
+          Write-Host "Tag version:        $tagVersion"
+          Write-Host "Cargo.toml version: $cargoVersion"
+          Write-Host "tauri.conf version: $tauriVersion"
+
+          if ($tagVersion -ne $cargoVersion) {
+            throw "Tag version ($tagVersion) does not match Cargo.toml version ($cargoVersion)"
+          }
+          if ($tagVersion -ne $tauriVersion) {
+            throw "Tag version ($tagVersion) does not match tauri.conf.json version ($tauriVersion)"
+          }
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release -p zerodrag-app
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $exePath = "target/release/zerodrag.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Expected release binary not found at $exePath"
+          }
+          $hash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  zerodrag.exe" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/release/zerodrag.exe
+            SHA256SUMS.txt

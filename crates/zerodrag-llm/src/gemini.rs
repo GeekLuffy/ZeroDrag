@@ -644,7 +644,7 @@ impl Default for LiveSetupConfig {
         Self {
             model: format!("models/{DEFAULT_GEMINI_MODEL}"),
             system_instruction: None,
-            response_modalities: vec!["AUDIO".to_string()],
+            response_modalities: vec!["TEXT".to_string()],
             voice_name: None,
             tools: Vec::new(),
         }
@@ -755,23 +755,39 @@ pub fn build_jpeg_frame_message(jpeg_bytes: &[u8]) -> serde_json::Value {
     })
 }
 
-/// Parses a JSON text frame received from the Gemini Multimodal Live WebSocket.
-pub fn parse_live_server_event(
+/// Builds a `realtimeInput` message signaling end of the current audio stream.
+pub fn build_audio_stream_end_message() -> serde_json::Value {
+    serde_json::json!({
+        "realtimeInput": {
+            "audioStreamEnd": true
+        }
+    })
+}
+
+/// Parses a JSON text frame received from the Gemini Multimodal Live WebSocket
+/// into one or more ordered `LiveServerEvent`s without dropping sibling fields.
+pub fn parse_live_server_events(
     raw_json: &str,
     api_key: &str,
-) -> Result<LiveServerEvent, ProviderError> {
+) -> Result<Vec<LiveServerEvent>, ProviderError> {
     let value: serde_json::Value = serde_json::from_str(raw_json)
         .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
 
     if value.get("setupComplete").is_some() {
-        return Ok(LiveServerEvent::SetupComplete);
+        return Ok(vec![LiveServerEvent::SetupComplete]);
     }
 
     if let Some(sc) = value.get("serverContent") {
+        let mut events = Vec::new();
         let turn_complete = sc
             .get("turnComplete")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let interrupted = sc
+            .get("interrupted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
         if let Some(tr) = sc.get("inputTranscription")
             && let Some(text) = tr.get("text").and_then(|t| t.as_str())
         {
@@ -780,24 +796,18 @@ pub fn parse_live_server_event(
                 .and_then(|f| f.as_bool())
                 .unwrap_or(false)
                 || turn_complete;
-            return Ok(LiveServerEvent::InputTranscription {
+            events.push(LiveServerEvent::InputTranscription {
                 text: text.to_string(),
                 finished,
             });
-        }
-        if let Some(tr) = sc.get("interimInputTranscription")
+        } else if let Some(tr) = sc.get("interimInputTranscription")
             && let Some(text) = tr.get("text").and_then(|t| t.as_str())
         {
-            return Ok(LiveServerEvent::InputTranscription {
+            events.push(LiveServerEvent::InputTranscription {
                 text: text.to_string(),
                 finished: turn_complete,
             });
         }
-
-        let interrupted = sc
-            .get("interrupted")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
 
         let mut model_parts = Vec::new();
         if let Some(parts) = sc
@@ -834,11 +844,15 @@ pub fn parse_live_server_event(
             }
         }
 
-        return Ok(LiveServerEvent::ServerContent {
-            model_parts,
-            turn_complete,
-            interrupted,
-        });
+        if interrupted || !model_parts.is_empty() || events.is_empty() {
+            events.push(LiveServerEvent::ServerContent {
+                model_parts,
+                turn_complete,
+                interrupted,
+            });
+        }
+
+        return Ok(events);
     }
 
     if let Some(tc) = value.get("toolCall") {
@@ -861,7 +875,7 @@ pub fn parse_live_server_event(
                 });
             }
         }
-        return Ok(LiveServerEvent::ToolCall { function_calls });
+        return Ok(vec![LiveServerEvent::ToolCall { function_calls }]);
     }
 
     if let Some(cancel) = value.get("toolCallCancellation") {
@@ -874,10 +888,38 @@ pub fn parse_live_server_event(
                     .collect()
             })
             .unwrap_or_default();
-        return Ok(LiveServerEvent::ToolCallCancellation { ids });
+        return Ok(vec![LiveServerEvent::ToolCallCancellation { ids }]);
     }
 
-    Ok(LiveServerEvent::Unknown(value))
+    Ok(vec![LiveServerEvent::Unknown(value)])
+}
+
+/// Parses a JSON text frame received from the Gemini Multimodal Live WebSocket.
+pub fn parse_live_server_event(
+    raw_json: &str,
+    api_key: &str,
+) -> Result<LiveServerEvent, ProviderError> {
+    let mut events = parse_live_server_events(raw_json, api_key)?;
+    if events.len() > 1
+        && let Some(idx) = events.iter().position(|ev| {
+            matches!(
+                ev,
+                LiveServerEvent::ServerContent {
+                    interrupted: true,
+                    ..
+                }
+            ) || matches!(
+                ev,
+                LiveServerEvent::ServerContent { model_parts, .. } if !model_parts.is_empty()
+            )
+        })
+    {
+        return Ok(events.swap_remove(idx));
+    }
+    Ok(events
+        .into_iter()
+        .next()
+        .unwrap_or(LiveServerEvent::Unknown(serde_json::Value::Null)))
 }
 
 /// WebSocket client for Gemini Multimodal Live (`BidiGenerateContent`).
@@ -1030,6 +1072,44 @@ fn format_live_model_name(model: &str) -> String {
     }
 }
 
+fn is_critical_live_event(ev: &Result<LiveServerEvent, String>) -> bool {
+    match ev {
+        Err(_) => true,
+        Ok(LiveServerEvent::SetupComplete)
+        | Ok(LiveServerEvent::ToolCall { .. })
+        | Ok(LiveServerEvent::ToolCallCancellation { .. }) => true,
+        Ok(LiveServerEvent::InputTranscription { finished: true, .. }) => true,
+        Ok(LiveServerEvent::ServerContent {
+            turn_complete,
+            interrupted,
+            ..
+        }) => *turn_complete || *interrupted,
+        _ => false,
+    }
+}
+
+async fn forward_live_event(
+    in_tx: &tokio::sync::mpsc::Sender<Result<LiveServerEvent, String>>,
+    ev: Result<LiveServerEvent, String>,
+) -> bool {
+    let critical = is_critical_live_event(&ev);
+    match in_tx.try_send(ev) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(ev)) => {
+            if critical {
+                tracing::warn!(
+                    "Gemini Live inbound channel full; awaiting delivery of critical event"
+                );
+                in_tx.send(ev).await.is_ok()
+            } else {
+                tracing::warn!("Gemini Live inbound channel full; dropping non-critical event");
+                true
+            }
+        }
+    }
+}
+
 /// Full-duplex WebSocket session for Gemini Multimodal Live (`BidiGenerateContent`).
 ///
 /// Decouples outbound audio/frame writes from inbound server event reads via a
@@ -1093,25 +1173,54 @@ impl GeminiLiveSession {
                     maybe_in = ws.next() => {
                         match maybe_in {
                             Some(Ok(Message::Text(text))) => {
-                                let ev = parse_live_server_event(text.as_ref(), &api_key)
-                                    .map_err(|e| e.to_string());
-                                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) =
-                                    in_tx.try_send(ev)
-                                {
-                                    break;
+                                match parse_live_server_events(text.as_ref(), &api_key) {
+                                    Ok(events) => {
+                                        let mut closed = false;
+                                        for ev in events {
+                                            if !forward_live_event(&in_tx, Ok(ev)).await {
+                                                closed = true;
+                                                break;
+                                            }
+                                        }
+                                        if closed {
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        if !forward_live_event(&in_tx, Err(e.to_string())).await {
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             Some(Ok(Message::Binary(bin))) => {
-                                let ev = std::str::from_utf8(bin.as_ref())
+                                let parsed = std::str::from_utf8(bin.as_ref())
                                     .map_err(|e| {
                                         ProviderError::Transport(sanitize_error(&e.to_string(), &api_key))
                                             .to_string()
                                     })
-                                    .and_then(|t| parse_live_server_event(t, &api_key).map_err(|e| e.to_string()));
-                                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) =
-                                    in_tx.try_send(ev)
-                                {
-                                    break;
+                                    .and_then(|t| {
+                                        parse_live_server_events(t, &api_key)
+                                            .map_err(|e| e.to_string())
+                                    });
+                                match parsed {
+                                    Ok(events) => {
+                                        let mut closed = false;
+                                        for ev in events {
+                                            if !forward_live_event(&in_tx, Ok(ev)).await {
+                                                closed = true;
+                                                break;
+                                            }
+                                        }
+                                        if closed {
+                                            break;
+                                        }
+                                    }
+                                    Err(e) => {
+                                        if !forward_live_event(&in_tx, Err(e)).await {
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                             Some(Ok(Message::Ping(payload))) => {
@@ -1167,6 +1276,14 @@ impl GeminiLiveSession {
             .map_err(|_| "live session closed".to_string())
     }
 
+    pub async fn send_audio_stream_end(&mut self) -> Result<(), String> {
+        let msg = build_audio_stream_end_message();
+        self.out_tx
+            .send(msg)
+            .await
+            .map_err(|_| "live session closed".to_string())
+    }
+
     pub async fn send_jpeg_frame(&mut self, jpeg: &[u8]) -> Result<(), String> {
         let msg = build_jpeg_frame_message(jpeg);
         self.out_tx
@@ -1204,6 +1321,16 @@ impl GeminiLiveSession {
             .send(msg)
             .await
             .map_err(|_| "live session closed".to_string())
+    }
+
+    /// Drains any stale inbound events currently buffered in `in_rx`.
+    /// Returns the number of discarded events.
+    pub fn drain_pending_events(&mut self) -> usize {
+        let mut drained = 0;
+        while self.in_rx.try_recv().is_ok() {
+            drained += 1;
+        }
+        drained
     }
 
     pub async fn next_event(&mut self) -> Option<Result<LiveServerEvent, String>> {
@@ -1275,7 +1402,7 @@ mod tests {
         let cfg = LiveSetupConfig {
             model: "models/gemini-2.5-flash-native-audio-preview-12-2025".to_string(),
             system_instruction: Some("Assist the user on Windows.".to_string()),
-            response_modalities: vec!["AUDIO".to_string()],
+            response_modalities: vec!["TEXT".to_string()],
             voice_name: Some("Aoede".to_string()),
             tools: vec![serde_json::json!({ "functionDeclarations": [] })],
         };
@@ -1287,7 +1414,7 @@ mod tests {
         );
         assert_eq!(
             setup["setup"]["generationConfig"]["responseModalities"][0],
-            "AUDIO"
+            "TEXT"
         );
         assert_eq!(
             setup["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
@@ -1560,6 +1687,64 @@ mod tests {
     async fn live_session_rejects_empty_api_key() {
         let res = GeminiLiveSession::connect("   ", DEFAULT_GEMINI_MODEL).await;
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn default_live_setup_uses_text_response_modality() {
+        let cfg = LiveSetupConfig::default();
+        assert_eq!(cfg.response_modalities, vec!["TEXT".to_string()]);
+        let setup = build_live_setup_message(&cfg);
+        assert_eq!(
+            setup["setup"]["generationConfig"]["responseModalities"][0],
+            "TEXT"
+        );
+    }
+
+    #[test]
+    fn build_audio_stream_end_message_matches_protocol() {
+        let msg = build_audio_stream_end_message();
+        assert_eq!(msg["realtimeInput"]["audioStreamEnd"], true);
+    }
+
+    #[test]
+    fn parse_live_server_events_preserves_siblings_with_input_transcription() {
+        let json = r#"{
+            "serverContent": {
+                "inputTranscription": {
+                    "text": "stop that",
+                    "finished": true
+                },
+                "interrupted": true,
+                "modelTurn": {
+                    "parts": [{"text": "Okay"}]
+                }
+            }
+        }"#;
+        let events = parse_live_server_events(json, "k").unwrap();
+        assert_eq!(
+            events,
+            vec![
+                LiveServerEvent::InputTranscription {
+                    text: "stop that".to_string(),
+                    finished: true,
+                },
+                LiveServerEvent::ServerContent {
+                    model_parts: vec![LiveContentPart::Text("Okay".to_string())],
+                    turn_complete: false,
+                    interrupted: true,
+                },
+            ]
+        );
+
+        let single = parse_live_server_event(json, "k").unwrap();
+        assert_eq!(
+            single,
+            LiveServerEvent::ServerContent {
+                model_parts: vec![LiveContentPart::Text("Okay".to_string())],
+                turn_complete: false,
+                interrupted: true,
+            }
+        );
     }
 }
 

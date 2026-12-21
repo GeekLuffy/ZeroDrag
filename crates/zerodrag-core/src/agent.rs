@@ -1,11 +1,21 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 use crate::{
     AgentMode, CapturedFrame, InputInjector, SafetyDecision, SafetyGate, ScreenSource, UiElement,
     UiaProvider, parse_action_line, uia_diff,
 };
+
+/// Per-step phase durations captured during [`AgentLoop::run_step`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StepTiming {
+    pub capture_ms: u64,
+    pub uia_ms: u64,
+    pub llm_ms: u64,
+    pub exec_ms: u64,
+}
 
 /// Events emitted by the agent loop to the UI / tray / overlay.
 #[derive(Debug, Clone)]
@@ -61,6 +71,7 @@ where
     pub done_rejected_once: bool,
     pub excluded_rects: Vec<[i32; 4]>,
     pub last_fg_hwnd: Option<isize>,
+    pub last_step_timing: Option<StepTiming>,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -70,13 +81,48 @@ where
     P: PlannerBackend,
     I: InputInjector,
 {
-    fn fnv1a_64(bytes: &[u8]) -> u64 {
+    fn pack_frame_signature(hwnd: Option<isize>, elements: &[UiElement], jpeg_len: usize) -> u64 {
         let mut hash: u64 = 0xcbf29ce484222325;
-        for &b in bytes {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x100000001b3);
+        let feed_bytes = |h: &mut u64, bytes: &[u8]| {
+            for &b in bytes {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x100000001b3);
+            }
+        };
+        feed_bytes(&mut hash, &hwnd.unwrap_or(0).to_le_bytes());
+        feed_bytes(&mut hash, &(elements.len() as u32).to_le_bytes());
+        for el in elements {
+            feed_bytes(&mut hash, el.name.as_bytes());
+            feed_bytes(&mut hash, &[0]);
+            feed_bytes(&mut hash, el.control_type.as_bytes());
+            feed_bytes(&mut hash, &[0]);
+            for coord in el.bounds {
+                feed_bytes(&mut hash, &coord.to_le_bytes());
+            }
+            feed_bytes(
+                &mut hash,
+                &[u8::from(el.is_enabled), u8::from(el.is_password)],
+            );
         }
-        hash
+        let ctx_hash32 = ((hash >> 32) ^ hash) as u32;
+        let len32 = u32::try_from(jpeg_len).unwrap_or(u32::MAX);
+        (u64::from(ctx_hash32) << 32) | u64::from(len32)
+    }
+
+    fn frame_signature_changed(prev: u64, cur: u64) -> bool {
+        if (prev >> 32) != (cur >> 32) {
+            return true;
+        }
+        let prev_len = prev as u32 as u64;
+        let cur_len = cur as u32 as u64;
+        if prev_len == 0 && cur_len == 0 {
+            return false;
+        }
+        let max_len = prev_len.max(cur_len);
+        let diff = prev_len.abs_diff(cur_len);
+        // Ignore sub-1.5% JPEG size jitter (e.g. blinking cursors/clock ticks)
+        // when the foreground HWND and UIA snapshot are unchanged.
+        diff.saturating_mul(1000) > max_len.saturating_mul(15)
     }
 
     fn raw_step_line(entry: &str) -> &str {
@@ -87,14 +133,6 @@ where
             return entry;
         }
         rest.split_once("] ").map(|(_, line)| line).unwrap_or(entry)
-    }
-
-    fn prev_step_proc(entry: &str) -> Option<&str> {
-        let (num, rest) = entry.split_once(". [")?;
-        if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        rest.split_once("] ").map(|(proc_name, _)| proc_name)
     }
 
     fn is_mutating_command(cmd: &crate::ActionCommand) -> bool {
@@ -145,10 +183,61 @@ where
             return Ok(false);
         }
 
-        let frame = self.screen.next_frame().await?;
+        self.last_step_timing = None;
+
+        // Overlap screen capture with UIA queries. When cached_elements is empty (step 1),
+        // run snapshot_foreground() and list_windows() concurrently with next_frame().
+        // When cached_elements is populated, overlap next_frame() with list_windows() and
+        // only re-snapshot foreground elements when a new frame arrives so unchanged steps
+        // keep reusing cached_elements without extra UIA work.
+        let (frame, capture_ms, prefetched_fresh, windows, mut uia_ms) =
+            if self.cached_elements.is_empty() {
+                let capture_fut = async {
+                    let t = Instant::now();
+                    let res = self.screen.next_frame().await;
+                    (res, t.elapsed().as_millis() as u64)
+                };
+                let uia_fut = async {
+                    let t = Instant::now();
+                    let res = tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
+                    (res, t.elapsed().as_millis() as u64)
+                };
+                let ((frame_res, cap_ms), ((fresh_res, windows_res), u_ms)) =
+                    tokio::join!(capture_fut, uia_fut);
+                let frame = frame_res?;
+                (
+                    frame,
+                    cap_ms,
+                    Some(fresh_res),
+                    windows_res.unwrap_or_default(),
+                    u_ms,
+                )
+            } else {
+                let capture_fut = async {
+                    let t = Instant::now();
+                    let res = self.screen.next_frame().await;
+                    (res, t.elapsed().as_millis() as u64)
+                };
+                let windows_fut = async {
+                    let t = Instant::now();
+                    let res = self.uia.list_windows().await;
+                    (res, t.elapsed().as_millis() as u64)
+                };
+                let ((frame_res, cap_ms), (windows_res, u_ms)) =
+                    tokio::join!(capture_fut, windows_fut);
+                let frame = frame_res?;
+                (frame, cap_ms, None, windows_res.unwrap_or_default(), u_ms)
+            };
+
         if let Some(ref f) = frame
             && f.secure_desktop_active
         {
+            self.last_step_timing = Some(StepTiming {
+                capture_ms,
+                uia_ms,
+                llm_ms: 0,
+                exec_ms: 0,
+            });
             let _ = self
                 .events
                 .send(AgentEvent::Status("Paused: Secure Desktop active".into()))
@@ -157,11 +246,28 @@ where
             return Ok(true);
         }
 
-        let prev_elements = self.cached_elements.clone();
-        let (elements, windows) = if let Some(ref f) = frame {
-            let (fresh_res, windows_res) =
-                tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
-            let fresh = match fresh_res {
+        let fg_win = windows.iter().find(|w| w.is_foreground);
+        let cur_hwnd = fg_win.map(|w| w.hwnd).filter(|&h| h != 0);
+        let fg_proc = fg_win
+            .map(|w| w.process_name.as_str())
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or("desktop");
+
+        if cur_hwnd.is_some() {
+            self.last_fg_hwnd = cur_hwnd;
+        }
+
+        let elements = if frame.is_some() {
+            let fresh_res = match prefetched_fresh {
+                Some(res) => res,
+                None => {
+                    let t = Instant::now();
+                    let res = self.uia.snapshot_foreground().await;
+                    uia_ms = uia_ms.saturating_add(t.elapsed().as_millis() as u64);
+                    res
+                }
+            };
+            match fresh_res {
                 Ok(elements) => {
                     let mut pw_rects: Vec<[i32; 4]> = elements
                         .iter()
@@ -179,24 +285,25 @@ where
                         .await;
                     self.cached_elements.clone()
                 }
-            };
-            self.last_frame_hash = Some(Self::fnv1a_64(&f.jpeg_bytes));
-            (fresh, windows_res.unwrap_or_default())
+            }
         } else if !self.cached_elements.is_empty() {
-            (
-                self.cached_elements.clone(),
-                self.uia.list_windows().await.unwrap_or_default(),
-            )
+            self.cached_elements.clone()
         } else {
-            let (fresh_res, windows_res) =
-                tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
-            let fresh = fresh_res.unwrap_or_default();
-            (fresh, windows_res.unwrap_or_default())
+            prefetched_fresh
+                .unwrap_or_else(|| Ok(Vec::new()))
+                .unwrap_or_default()
         };
+        if let Some(ref f) = frame {
+            self.last_frame_hash = Some(Self::pack_frame_signature(
+                cur_hwnd,
+                &elements,
+                f.jpeg_bytes.len(),
+            ));
+        }
         let frame_changed = self
             .prev_frame_hash
             .zip(self.last_frame_hash)
-            .map(|(a, b)| a != b)
+            .map(|(a, b)| Self::frame_signature_changed(a, b))
             .unwrap_or(true);
         if frame.is_some() && self.prev_frame_hash.is_some() {
             self.last_mutating_no_change = !frame_changed;
@@ -207,34 +314,10 @@ where
             self.last_mutating_no_change = false;
         }
 
-        let fg_win = windows.iter().find(|w| w.is_foreground);
-        let cur_hwnd = fg_win.map(|w| w.hwnd).filter(|&h| h != 0);
-        let fg_proc = fg_win
-            .map(|w| w.process_name.as_str())
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or("desktop");
-
-        let same_foreground_window = match (self.last_fg_hwnd, cur_hwnd) {
-            (Some(prev), Some(cur)) => prev == cur,
-            _ => self
-                .step_history
-                .last()
-                .and_then(|entry| Self::prev_step_proc(entry))
-                .is_some_and(|prev_proc| prev_proc == fg_proc),
-        };
-        if cur_hwnd.is_some() {
-            self.last_fg_hwnd = cur_hwnd;
-        }
-
-        let ui_section = if same_foreground_window
-            && let Some(delta) = uia_diff::compute_uia_delta(&prev_elements, &elements, 64)
-        {
-            Some(format!(
-                "<foreground_elements_delta>\n{delta}\n</foreground_elements_delta>"
-            ))
-        } else {
-            // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
-            // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
+        // Always send ranked <foreground_elements> on stateless turns so unchanged #IDs remain visible.
+        // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
+        // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
+        let ui_section = {
             let mut ranked: Vec<(usize, &crate::UiElement)> = elements
                 .iter()
                 .enumerate()
@@ -244,7 +327,7 @@ where
                 let in_content_area = e.bounds[1] >= 120;
                 let is_primary_interactive = matches!(
                     e.control_type.as_str(),
-                    "Link" | "Button" | "Edit" | "ListItem" | "MenuItem"
+                    "Hyperlink" | "Button" | "Edit" | "ListItem" | "MenuItem"
                 );
                 (
                     u8::from(!in_content_area),
@@ -313,6 +396,7 @@ where
         }
         let ui_summary = sections.join("\n\n");
 
+        let llm_start = Instant::now();
         let mut line = self
             .planner
             .plan_next_line(goal, frame.as_ref(), &ui_summary)
@@ -332,6 +416,13 @@ where
                 parse_action_line(&line).map_err(|e| e.to_string())?
             }
         };
+        let llm_ms = llm_start.elapsed().as_millis() as u64;
+        self.last_step_timing = Some(StepTiming {
+            capture_ms,
+            uia_ms,
+            llm_ms,
+            exec_ms: 0,
+        });
 
         let is_exact_repeat = self
             .step_history
@@ -445,7 +536,16 @@ where
                 }
                 let mutating = Self::is_mutating_command(&cmd);
                 let hash_before_exec = self.last_frame_hash;
-                if let Err(e) = self.execute_command(&cmd, &elements).await {
+                let exec_start = Instant::now();
+                let exec_res = self.execute_command(&cmd, &elements).await;
+                let exec_ms = exec_start.elapsed().as_millis() as u64;
+                self.last_step_timing = Some(StepTiming {
+                    capture_ms,
+                    uia_ms,
+                    llm_ms,
+                    exec_ms,
+                });
+                if let Err(e) = exec_res {
                     if Self::is_fatal_exec_error(&e) || self.abort_flag.load(Ordering::SeqCst) {
                         return Err(e);
                     }
@@ -534,7 +634,18 @@ where
                 }
                 bounds
             }
-            Ok(None) | Err(_) => initial.bounds,
+            Ok(None) => {
+                return Err(format!(
+                    "aborted: element #{id} ({}) could not be re-verified before action",
+                    initial.name
+                ));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "aborted: bounds verification failed for element #{id} ({}): {err}",
+                    initial.name
+                ));
+            }
         };
 
         let width = verified[2] - verified[0];
@@ -624,6 +735,7 @@ mod tests {
             done_rejected_once: false,
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
+            last_step_timing: None,
         };
 
         let cont = agent.run_step("test").await.unwrap();
@@ -661,6 +773,14 @@ mod tests {
                     is_enabled: true,
                     is_password: false,
                 }])
+            }
+            async fn verify_element_bounds(
+                &self,
+                _name: &str,
+                _control_type: &str,
+                expected_bounds: Option<[i32; 4]>,
+            ) -> Result<Option<[i32; 4]>, String> {
+                Ok(expected_bounds)
             }
         }
 
@@ -727,6 +847,7 @@ mod tests {
             done_rejected_once: false,
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
+            last_step_timing: None,
         };
 
         assert!(agent.run_step("save file").await.unwrap());
@@ -739,8 +860,183 @@ mod tests {
         let summaries = agent.planner.summaries.lock().unwrap();
         assert_eq!(summaries.len(), 2);
         assert!(summaries[0].contains("#1 [Button] \"Save\""));
-        assert!(summaries[1].contains("<foreground_elements_delta>"));
-        assert!(summaries[1].contains("no foreground UI changes since last step"));
+        assert!(summaries[1].contains("<foreground_elements>"));
+        assert!(summaries[1].contains("#1 [Button] \"Save\""));
+        assert!(!summaries[1].contains("<foreground_elements_delta>"));
+    }
+
+    #[tokio::test]
+    async fn ranks_hyperlinks_ahead_of_non_interactive_text() {
+        struct MixedUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for MixedUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(vec![
+                    UiElement {
+                        name: "Static heading".to_string(),
+                        control_type: "Text".to_string(),
+                        bounds: [10, 150, 200, 180],
+                        is_enabled: true,
+                        is_password: false,
+                    },
+                    UiElement {
+                        name: "Docs link".to_string(),
+                        control_type: "Hyperlink".to_string(),
+                        bounds: [10, 200, 120, 230],
+                        is_enabled: true,
+                        is_password: false,
+                    },
+                ])
+            }
+        }
+
+        struct CapturingPlanner {
+            summaries: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl PlannerBackend for CapturingPlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                ui_summary: &str,
+            ) -> Result<String, String> {
+                self.summaries.lock().unwrap().push(ui_summary.to_string());
+                Ok("wait 10".to_string())
+            }
+        }
+
+        let (tx, _rx) = mpsc::channel(8);
+        let mut agent = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: MockScreen,
+            uia: MixedUia,
+            planner: CapturingPlanner {
+                summaries: Mutex::new(Vec::new()),
+            },
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
+            excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
+            last_step_timing: None,
+        };
+
+        assert!(agent.run_step("open docs").await.unwrap());
+        let summaries = agent.planner.summaries.lock().unwrap();
+        let hyperlink_pos = summaries[0].find("#2 [Hyperlink] \"Docs link\"").unwrap();
+        let text_pos = summaries[0].find("#1 [Text] \"Static heading\"").unwrap();
+        assert!(hyperlink_pos < text_pos);
+    }
+
+    #[tokio::test]
+    async fn resolve_verified_center_fails_closed_on_missing_or_error_bounds() {
+        struct UnverifiedUia {
+            fail_err: bool,
+        }
+        #[async_trait::async_trait]
+        impl UiaProvider for UnverifiedUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn verify_element_bounds(
+                &self,
+                _name: &str,
+                _control_type: &str,
+                _expected_bounds: Option<[i32; 4]>,
+            ) -> Result<Option<[i32; 4]>, String> {
+                if self.fail_err {
+                    Err("UIA disconnected".into())
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let snapshot = vec![UiElement {
+            name: "Submit".to_string(),
+            control_type: "Button".to_string(),
+            bounds: [10, 150, 110, 190],
+            is_enabled: true,
+            is_password: false,
+        }];
+
+        let (tx1, _rx1) = mpsc::channel(8);
+        let agent_none = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: MockScreen,
+            uia: UnverifiedUia { fail_err: false },
+            planner: MockPlanner("done"),
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx1,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
+            excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
+            last_step_timing: None,
+        };
+        let err_none = agent_none
+            .resolve_verified_center(1, &snapshot)
+            .await
+            .unwrap_err();
+        assert!(err_none.contains("could not be re-verified"));
+
+        let (tx2, _rx2) = mpsc::channel(8);
+        let agent_err = AgentLoop {
+            mode: AgentMode::Drive,
+            screen: MockScreen,
+            uia: UnverifiedUia { fail_err: true },
+            planner: MockPlanner("done"),
+            injector: MockInjector {
+                executed: Mutex::new(vec![]),
+                released: AtomicBool::new(false),
+            },
+            gate: SafetyGate,
+            abort_flag: Arc::new(AtomicBool::new(false)),
+            events: tx2,
+            step_history: Vec::new(),
+            cached_elements: Vec::new(),
+            last_frame_hash: None,
+            prev_frame_hash: None,
+            feedback: Vec::new(),
+            repeat_streak: 0,
+            consecutive_errors: 0,
+            last_mutating_no_change: false,
+            done_rejected_once: false,
+            excluded_rects: Vec::new(),
+            last_fg_hwnd: None,
+            last_step_timing: None,
+        };
+        let err_disc = agent_err
+            .resolve_verified_center(1, &snapshot)
+            .await
+            .unwrap_err();
+        assert!(err_disc.contains("UIA disconnected"));
     }
 
     #[tokio::test]
@@ -799,6 +1095,7 @@ mod tests {
             done_rejected_once: false,
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
+            last_step_timing: None,
         };
 
         assert!(agent.run_step("oscillate").await.unwrap());
@@ -876,6 +1173,7 @@ mod tests {
             done_rejected_once: false,
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
+            last_step_timing: None,
         };
 
         assert!(agent.run_step("click target").await.unwrap());
@@ -913,13 +1211,13 @@ mod tests {
                     Some(CapturedFrame {
                         width: 100,
                         height: 100,
-                        jpeg_bytes: bytes::Bytes::from_static(b"frame-1"),
+                        jpeg_bytes: bytes::Bytes::from(vec![0u8; 100]),
                         secure_desktop_active: false,
                     }),
                     Some(CapturedFrame {
                         width: 100,
                         height: 100,
-                        jpeg_bytes: bytes::Bytes::from_static(b"frame-2"),
+                        jpeg_bytes: bytes::Bytes::from(vec![0u8; 140]),
                         secure_desktop_active: false,
                     }),
                 ]),
@@ -944,6 +1242,7 @@ mod tests {
             done_rejected_once: false,
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
+            last_step_timing: None,
         };
 
         assert!(agent.run_step("scroll down").await.unwrap());
@@ -992,6 +1291,7 @@ mod tests {
             done_rejected_once: false,
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
+            last_step_timing: None,
         };
 
         assert!(agent.run_step("click button").await.unwrap());
@@ -1084,6 +1384,7 @@ mod tests {
             done_rejected_once: false,
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
+            last_step_timing: None,
         };
 
         assert!(agent.run_step("submit form").await.unwrap());
@@ -1097,5 +1398,76 @@ mod tests {
         assert_eq!(summaries.len(), 3);
         assert!(summaries[2].contains("<feedback>"));
         assert!(summaries[2].contains("Last action produced no visible change."));
+    }
+
+    #[test]
+    fn ignores_tiny_jpeg_jitter_with_identical_hwnd_and_uia() {
+        let elements = vec![UiElement {
+            name: "Submit".to_string(),
+            control_type: "Button".to_string(),
+            bounds: [10, 150, 110, 190],
+            is_enabled: true,
+            is_password: false,
+        }];
+        let sig_a =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &elements,
+                10_000,
+            );
+        // 0.5% JPEG byte jitter with identical HWND and UIA stays unchanged.
+        let sig_jitter =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &elements,
+                10_050,
+            );
+        assert!(
+            !AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a, sig_jitter
+            )
+        );
+
+        // >1.5% JPEG size delta counts as changed.
+        let sig_resized =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &elements,
+                10_300,
+            );
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a,
+                sig_resized
+            )
+        );
+
+        // HWND change counts as changed even with identical JPEG length and UIA.
+        let sig_hwnd =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(99),
+                &elements,
+                10_000,
+            );
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a, sig_hwnd
+            )
+        );
+
+        // UIA change counts as changed even with identical HWND and JPEG length.
+        let mut changed_elements = elements;
+        changed_elements[0].name = "Saved".to_string();
+        let sig_uia =
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::pack_frame_signature(
+                Some(42),
+                &changed_elements,
+                10_000,
+            );
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::frame_signature_changed(
+                sig_a, sig_uia
+            )
+        );
     }
 }
