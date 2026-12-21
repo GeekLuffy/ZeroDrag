@@ -285,7 +285,28 @@ fn parse_xy(verb: &str, rest: &str) -> Result<(i32, i32), DslError> {
 fn unquote(s: &str) -> String {
     let trimmed = s.trim();
     if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        trimmed[1..trimmed.len() - 1].to_string()
+        let inner = &trimmed[1..trimmed.len() - 1];
+        if !inner.contains('\\') {
+            return inner.to_string();
+        }
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
     } else {
         trimmed.to_string()
     }
@@ -444,5 +465,27 @@ mod tests {
             parse_action_line("run_ps"),
             Err(DslError::InvalidArgs(_, _))
         ));
+    }
+
+    #[test]
+    fn unquote_unescapes_quotes_and_backslashes_without_breaking_paths() {
+        assert_eq!(
+            parse_action_line(r#"type "say \"hi\"""#).unwrap(),
+            ActionCommand::Type {
+                text: "say \"hi\"".into()
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"type "C:\\Users\\demo\\file.txt""#).unwrap(),
+            ActionCommand::Type {
+                text: r"C:\Users\demo\file.txt".into()
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"run_ps "Get-Item C:\new\test.txt""#).unwrap(),
+            ActionCommand::RunPowershellSafe {
+                script: r"Get-Item C:\new\test.txt".into()
+            }
+        );
     }
 }
