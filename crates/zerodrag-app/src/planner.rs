@@ -187,7 +187,7 @@ const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSCRIBE_RETRY_BACKOFF: Duration = Duration::from_millis(300);
 const TRANSCRIBE_MAX_ATTEMPTS: usize = 2;
 
-const PLANNER_TIMEOUT: Duration = Duration::from_secs(15);
+const PLANNER_TIMEOUT: Duration = Duration::from_secs(10);
 const PLANNER_MAX_ATTEMPTS: usize = 2;
 
 type CachedGeminiClient = (String, String, String, GeminiClient);
@@ -568,7 +568,7 @@ impl PlannerBackend for MultiProviderPlanner {
                     }),
                     generation_config: Some(GenerationConfig {
                         temperature: Some(0.0),
-                        max_output_tokens: Some(256),
+                        max_output_tokens: Some(96),
                     }),
                 };
 
@@ -611,7 +611,7 @@ impl PlannerBackend for MultiProviderPlanner {
                     }
 
                     if attempt + 1 < PLANNER_MAX_ATTEMPTS {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                 }
 

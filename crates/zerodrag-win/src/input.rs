@@ -6,7 +6,7 @@ use zerodrag_core::{ActionCommand, InputInjector, MediaAction, SnapDirection};
 use crate::hooks::{SafetyHookState, ZERODRAG_EXTRA_INFO};
 
 /// Inter-keystroke pacing delay to prevent dropped characters in Electron/Win32 apps.
-const TYPE_PACING_MS: u64 = 15;
+const TYPE_PACING_MS: u64 = 4;
 
 /// Trims trailing horizontal whitespace and strips a trailing enter sequence
 /// (`\r\n`, `\n`, `\\r\\n`, `\\n`, or case-insensitive `{enter}`).
@@ -509,7 +509,7 @@ impl InputInjector for WinInputInjector {
             }
             ActionCommand::LaunchApp { target } => {
                 crate::app_resolver::launch_app(target, shell_open)?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
                 let _ = crate::uia::focus_window_by_query(target);
                 Ok(())
             }
