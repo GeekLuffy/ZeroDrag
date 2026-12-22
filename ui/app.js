@@ -1376,6 +1376,15 @@
       saveUserConfigNow("Saved · restart for runtime");
     });
 
+    document.querySelectorAll(".voice-preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (cfgVadRmsThreshold && btn.dataset.vad) cfgVadRmsThreshold.value = btn.dataset.vad;
+        if (cfgEndpointSilenceMs && btn.dataset.silence) cfgEndpointSilenceMs.value = btn.dataset.silence;
+        document.querySelectorAll(".voice-preset-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        saveUserConfigNow(`Applied ${btn.textContent.trim()} preset`);
+      });
+    });
+
     // Onboarding dismiss, reopen, jump to Ctrl+3, and zero-key dry-run preview
     const onboardingCard = document.getElementById("onboardingCard");
     document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {

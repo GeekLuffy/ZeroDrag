@@ -475,7 +475,7 @@ pub fn spawn_runtime_workers(
                     let mut ptt_buf: Vec<i16> = Vec::new();
                     let mut ptt_active = false;
 
-                    let (stt_tx, mut stt_rx) = mpsc::channel::<(Vec<i16>, bool)>(2);
+                    let (stt_tx, mut stt_rx) = mpsc::channel::<(Vec<i16>, bool)>(4);
                     let stt_ui_tx = voice_ui_tx.clone();
                     let stt_goal_tx = voice_goal_tx.clone();
                     let stt_mode = Arc::clone(&active_mode);
@@ -712,7 +712,15 @@ pub fn spawn_runtime_workers(
                         };
                         let was_barge_in = pending_barge_in;
                         pending_barge_in = false;
-                        if stt_tx.try_send((utterance, was_barge_in)).is_err() {
+                        // Skip non-barge-in continuous speech while actively driving to avoid
+                        // queueing stale utterances that only fire after the current task finishes.
+                        if !was_barge_in
+                            && voice_safety.agent_driving.load(Ordering::SeqCst)
+                            && stt_tx.capacity() == 0
+                        {
+                            continue;
+                        }
+                        if stt_tx.try_send((utterance, was_barge_in)).is_err() && was_barge_in {
                             append_log("WARN", "Transcription queue full; dropped stale utterance");
                         }
                     }

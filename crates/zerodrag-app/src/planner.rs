@@ -532,6 +532,7 @@ impl PlannerBackend for MultiProviderPlanner {
         };
 
         let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
+        let mut reported_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
         let raw = match cfg.provider {
             ProviderKind::Gemini => {
                 let key = cfg
@@ -616,6 +617,7 @@ impl PlannerBackend for MultiProviderPlanner {
                 }
 
                 if !final_text.trim().is_empty() {
+                    reported_usage = client.take_last_usage();
                     final_text
                 } else {
                     let stream_err =
@@ -698,18 +700,31 @@ impl PlannerBackend for MultiProviderPlanner {
             }
         };
 
-        let included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
-        let input_text_tokens = crate::usage::estimate_text_tokens(&system_prompt)
-            .saturating_add(crate::usage::estimate_text_tokens(&user_prompt));
-        let output_tokens = crate::usage::estimate_text_tokens(&raw);
-        crate::usage::record_llm_call(
-            &provider_label,
-            &cfg.model,
-            input_text_tokens,
-            included_image,
-            output_tokens,
-            0,
-        );
+        if let Some(u) = reported_usage
+            && (u.prompt_tokens > 0 || u.candidates_tokens > 0)
+        {
+            crate::usage::record_llm_call(
+                &provider_label,
+                &cfg.model,
+                u.prompt_tokens,
+                false,
+                u.candidates_tokens,
+                u.cached_tokens,
+            );
+        } else {
+            let included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
+            let input_text_tokens = crate::usage::estimate_text_tokens(&system_prompt)
+                .saturating_add(crate::usage::estimate_text_tokens(&user_prompt));
+            let output_tokens = crate::usage::estimate_text_tokens(&raw);
+            crate::usage::record_llm_call(
+                &provider_label,
+                &cfg.model,
+                input_text_tokens,
+                included_image,
+                output_tokens,
+                0,
+            );
+        }
 
         normalize_single_command(&raw)
     }

@@ -2662,3 +2662,33 @@ body.hud-mode .brand-menu {
 [data-density="compact"] .onb-tile {
   padding: 7px 8px;
 }
+
+/* Wave C: Collapsible advanced settings accordion */
+.settings-advanced {
+  margin-top: 10px;
+}
+
+.settings-advanced > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 6px 2px;
+  user-select: none;
+  list-style: none;
+}
+
+.settings-advanced > summary::before {
+  content: "▸ ";
+  display: inline-block;
+  transition: transform 140ms var(--ease-ui);
+}
+
+.settings-advanced[open] > summary::before {
+  content: "▾ ";
+}
+
+.settings-advanced[open] > summary {
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
