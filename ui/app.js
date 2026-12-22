@@ -19,6 +19,7 @@
     running: false,
     fastPath: null,
     logs: [],
+    routines: [],
   };
 
   function friendlyTierLabel(tier) {
@@ -209,7 +210,10 @@
       loadUsageSummary();
       if (state.logsTab === "raw") renderStreams();
     }
-    if (page === "command") refreshUia();
+    if (page === "command") {
+      refreshUia();
+      document.getElementById("goalInput")?.focus();
+    }
     if (page === "settings") reloadSettings?.();
   }
 
@@ -636,6 +640,7 @@
     if (!container || !invoke) return;
     try {
       const routines = await invoke("list_routines");
+      state.routines = Array.isArray(routines) ? routines : [];
       const pinnedRow = document.getElementById("commandRoutinesRow");
       if (pinnedRow) {
         const top = Array.isArray(routines) ? routines.slice(0, 3) : [];
@@ -910,14 +915,40 @@
       document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
     });
 
-    document.getElementById("goalInput").addEventListener("input", renderRoute);
+    const goalInput = document.getElementById("goalInput");
+    const goalHistory = [];
+    let goalHistoryIdx = -1;
+    let goalHistoryDraft = "";
+    function pushGoalHistory(goal) {
+      if (goal && goalHistory[0] !== goal) {
+        goalHistory.unshift(goal);
+        if (goalHistory.length > 50) goalHistory.pop();
+      }
+      goalHistoryIdx = -1;
+      goalHistoryDraft = "";
+    }
+    goalInput.addEventListener("input", renderRoute);
+    goalInput.addEventListener("keydown", (e) => {
+      if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || !goalHistory.length) return;
+      e.preventDefault();
+      if (e.key === "ArrowUp") {
+        if (goalHistoryIdx === -1) goalHistoryDraft = goalInput.value;
+        goalHistoryIdx = Math.min(goalHistory.length - 1, goalHistoryIdx + 1);
+        goalInput.value = goalHistory[goalHistoryIdx];
+      } else if (goalHistoryIdx > -1) {
+        goalHistoryIdx -= 1;
+        goalInput.value = goalHistoryIdx === -1 ? goalHistoryDraft : goalHistory[goalHistoryIdx];
+      }
+      goalInput.setSelectionRange(goalInput.value.length, goalInput.value.length);
+      renderRoute();
+    });
     // Goal submission & quick chips
     document.getElementById("goalForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const input = document.getElementById("goalInput");
-      const goal = input.value.trim();
+      const goal = goalInput.value.trim();
       if (!goal || !invoke) return;
-      input.value = "";
+      pushGoalHistory(goal);
+      goalInput.value = "";
       renderRoute();
       setAgentRunning(true);
       appendLog("info", `Goal: ${goal}`);
@@ -925,13 +956,120 @@
         await invoke("submit_goal", { goal });
       } catch (err) {
         setAgentRunning(false);
+        if (!goalInput.value) {
+          goalInput.value = goal;
+          renderRoute();
+        }
         appendLog("error", `Submit goal failed: ${err}`);
       }
     });
 
+    // Command Palette (#openPalette / Ctrl+K -> #commandPicker)
+    const commandPicker = document.getElementById("commandPicker");
+    const pickerInput = document.getElementById("pickerInput");
+    const pickerOptions = document.getElementById("pickerOptions");
+    let pickerIdx = 0;
+    let filteredPickerItems = [];
+    function getPickerItems() {
+      const quick = Array.from(document.querySelectorAll(".chip[data-goal]")).map((el) => ({
+        kind: "Command",
+        label: el.textContent.trim(),
+        goal: el.dataset.goal,
+      }));
+      const routines = (state.routines || [])
+        .map((r) => ({
+          kind: "Routine",
+          label: r.request || r.target || "Saved routine",
+          goal: r.request || "",
+        }))
+        .filter((x) => x.goal);
+      const nav = [
+        { kind: "Page", label: "Usage & Logs (Ctrl+2)", action: () => switchPage("logs") },
+        { kind: "Page", label: "BYOK & Models (Ctrl+3)", action: () => switchPage("byok") },
+        { kind: "Page", label: "Windows & Safety (Ctrl+4)", action: () => switchPage("windows") },
+        { kind: "Page", label: "Settings (Ctrl+5)", action: () => switchPage("settings") },
+        { kind: "View", label: "Toggle Compact HUD (Ctrl+H)", action: () => setHudMode(!hudActive) },
+      ];
+      return [...quick, ...routines, ...nav];
+    }
+    function applyPickerItem(item) {
+      if (!item) return;
+      commandPicker?.close();
+      if (item.action) {
+        item.action();
+        return;
+      }
+      if (hudActive) setHudMode(false);
+      if (state.activePage !== "command") switchPage("command");
+      goalInput.value = item.goal;
+      goalInput.focus();
+      goalInput.setSelectionRange(goalInput.value.length, goalInput.value.length);
+      renderRoute();
+    }
+    function renderPickerOptions() {
+      if (!pickerOptions) return;
+      const q = (pickerInput?.value || "").trim().toLowerCase();
+      filteredPickerItems = getPickerItems().filter(
+        (it) => !q || `${it.kind} ${it.label} ${it.goal || ""}`.toLowerCase().includes(q)
+      );
+      pickerIdx = Math.max(0, Math.min(pickerIdx, filteredPickerItems.length - 1));
+      pickerOptions.innerHTML = filteredPickerItems.length
+        ? filteredPickerItems
+            .map(
+              (it, i) =>
+                `<button type="button" class="picker-option${i === pickerIdx ? " active" : ""}" data-picker-idx="${i}">` +
+                `<span class="picker-option-label">${escHtml(it.label)}</span>` +
+                `<span class="picker-option-kind">${escHtml(it.kind)}</span></button>`
+            )
+            .join("")
+        : `<div class="empty-state">No matching commands or pages.</div>`;
+    }
+    function openCommandPicker() {
+      if (!commandPicker || commandPicker.open) return;
+      pickerIdx = 0;
+      if (pickerInput) pickerInput.value = "";
+      renderPickerOptions();
+      commandPicker.showModal();
+      pickerInput?.focus();
+    }
+    document.getElementById("openPalette")?.addEventListener("click", openCommandPicker);
+    window.addEventListener("keydown", (e) => {
+      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openCommandPicker();
+      }
+    });
+    pickerInput?.addEventListener("input", () => {
+      pickerIdx = 0;
+      renderPickerOptions();
+    });
+    pickerInput?.addEventListener("keydown", (e) => {
+      if (!filteredPickerItems.length) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        pickerIdx = (pickerIdx + 1) % filteredPickerItems.length;
+        renderPickerOptions();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        pickerIdx = (pickerIdx - 1 + filteredPickerItems.length) % filteredPickerItems.length;
+        renderPickerOptions();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        applyPickerItem(filteredPickerItems[pickerIdx]);
+      }
+    });
+    pickerOptions?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-picker-idx]");
+      if (btn) applyPickerItem(filteredPickerItems[Number(btn.dataset.pickerIdx)]);
+    });
+    commandPicker?.addEventListener("click", (e) => {
+      if (e.target === commandPicker) commandPicker.close();
+    });
+
     document.getElementById("stopAgentBtn").addEventListener("click", async () => {
       appendLog("abort", "Stop requested from UI");
-      setStatus("Stopping...");
+      const statusText = document.getElementById("statusText");
+      if (statusText) statusText.textContent = "Stopping...";
       if (invoke) {
         try {
           await invoke("abort_agent");
@@ -1647,6 +1785,27 @@
         document.getElementById("rawLogsPanel")?.classList.toggle("hidden", tab !== "raw");
         if (tab === "raw") renderStreams();
       });
+    });
+
+    document.getElementById("settingsSearchInput")?.addEventListener("input", (e) => {
+      const q = String(e.target.value || "").trim().toLowerCase();
+      document.querySelectorAll(".settings-pane").forEach((pane) => {
+        let matches = 0;
+        pane.querySelectorAll(".setting-row, .perm-option").forEach((row) => {
+          const hit = !q || (row.textContent || "").toLowerCase().includes(q);
+          row.classList.toggle("hidden", !hit);
+          if (hit) matches++;
+        });
+        if (q) {
+          pane.classList.toggle("active", matches > 0);
+        }
+      });
+      if (!q) {
+        const activeTab = document.querySelector(".settings-nav-item.active")?.dataset.settingsTab || "general";
+        document.querySelectorAll(".settings-pane").forEach((pane) => {
+          pane.classList.toggle("active", pane.dataset.settingsPane === activeTab);
+        });
+      }
     });
 
     // Onboarding dismiss, reopen, jump to Ctrl+3, and zero-key dry-run preview

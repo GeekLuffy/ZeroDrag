@@ -68,11 +68,18 @@
                   <span id="statusText" aria-live="polite">Ready</span>
                 </span>
               </div>
-              <svg id="signalArt" viewBox="0 0 460 88" preserveAspectRatio="none" aria-hidden="true">
-                <defs>
-                  <linearGradient id="signalInk"><stop stop-color="currentColor" stop-opacity="0"/><stop offset=".36" stop-color="currentColor"/><stop offset=".78" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity=".1"/></linearGradient>
-                </defs>
-              </svg>
+              <div class="command-hero-right">
+                <button id="activeModelPill" type="button" class="pill pill-model" title="Choose a model (Ctrl+3)">Choose model</button>
+                <button id="voiceToggleBtn" class="pill pill-voice" type="button" data-tip="Turn continuous voice listening on or off" title="Start or Stop ZeroDrag voice listening">
+                  <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="11" rx="3"/>
+                    <path d="M5 11a7 7 0 0 0 14 0"/>
+                    <line x1="12" y1="18" x2="12" y2="21"/>
+                  </svg>
+                  <span class="voice-dot"></span>
+                  <span id="voiceLabel">Voice</span>
+                </button>
+              </div>
             </div>
 
             <div class="composer-card">
@@ -88,28 +95,15 @@
                 <button id="stopAgentBtn" type="button" class="btn btn-danger hidden" data-tip="Stop the running task (or press Esc twice)" title="Stop current task (Esc×2)">Stop</button>
               </form>
               <div class="quick-row launchers">
-                <button type="button" class="chip" data-goal="open Gmail"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6l9 7 9-7M3 5h18v14H3Z"/></svg>Gmail</button>
-                <button type="button" class="chip" data-goal="open Google Meet"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12v12H3Zm12 4 6-3v10l-6-3"/></svg>Meet</button>
-                <button type="button" class="chip" data-goal="open Google Sheets"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5Zm0 8h14M5 16h14m-7-5v10"/></svg>Sheets</button>
-                <button type="button" class="chip" data-goal="open Calculator"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2h14v20H5ZM8 6h8M8 11h1m3 0h1m3 0h.1M8 15h1m3 0h1m3 0h.1M8 18h1m3 0h1m3 0h.1"/></svg>Calculator</button>
-                <button type="button" class="chip" data-goal="open YouTube"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5h12q4 0 4 7t-4 7H6q-4 0-4-7t4-7Zm4 4v6l5-3Z"/></svg>YouTube</button>
-                <button type="button" class="chip" data-goal="describe what is on my screen"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3Zm6 17h6m-3-4v4M8 10l2 2 5-5"/></svg>Describe Screen</button>
-                <button type="button" class="chip" id="openPalette" title="Browse commands (Ctrl+K)"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4a7 7 0 1 0 .01 0M16 16l5 5"/></svg>More</button>
+                <button type="button" class="chip" data-goal="open Gmail">Gmail</button>
+                <button type="button" class="chip" data-goal="open Google Meet">Meet</button>
+                <button type="button" class="chip" data-goal="open Google Sheets">Sheets</button>
+                <button type="button" class="chip" data-goal="open Calculator">Calculator</button>
+                <button type="button" class="chip" data-goal="open YouTube">YouTube</button>
+                <button type="button" class="chip" data-goal="describe what is on my screen">Describe Screen</button>
+                <button type="button" class="chip" id="openPalette" title="Browse commands (Ctrl+K)">More</button>
               </div>
               <div class="route-strip">
-              <div class="command-hero-right">
-                <button id="activeModelPill" type="button" class="pill pill-model" title="Choose a model (Ctrl+3)">Choose model</button>
-                <button id="voiceToggleBtn" class="pill pill-voice" type="button" data-tip="Turn continuous voice listening on or off" title="Start or Stop ZeroDrag voice listening">
-                  <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="3" width="6" height="11" rx="3"/>
-                    <path d="M5 11a7 7 0 0 0 14 0"/>
-                    <line x1="12" y1="18" x2="12" y2="21"/>
-                  </svg>
-                  <span class="voice-dot"></span>
-                  <span id="voiceLabel">Voice</span>
-                </button>
-              </div>
-
                 <button type="button" id="routeSettings" title="Open fast path settings">
                   <span class="route-indicator" aria-hidden="true"></span>
                   <span id="routeLabel">Checking routing</span>
@@ -367,22 +361,22 @@
               <span>Safety Guards</span>
               <span class="badge badge-emerald">Active</span>
             </div>
-            <div class="safety-cards">
+            <div class="safety-cards safety-grid">
               <div class="info-row">
-                <span>Emergency Stop</span>
-                <span class="badge badge-danger">Press Esc twice</span>
+                <span class="safety-label">Emergency Stop</span>
+                <span class="badge badge-danger">Esc × 2</span>
               </div>
               <div class="info-row">
-                <span>API Key Storage</span>
+                <span class="safety-label">API Key Storage</span>
                 <span class="badge badge-emerald">Windows Vault</span>
               </div>
               <div class="info-row">
-                <span>Password Privacy</span>
+                <span class="safety-label">Password Privacy</span>
                 <span class="badge badge-emerald">Auto-hidden</span>
               </div>
               <div class="info-row">
-                <span>Push-to-Talk</span>
-                <span class="badge badge-emerald">Hold Right Ctrl</span>
+                <span class="safety-label">Push-to-Talk</span>
+                <span class="badge badge-emerald">Right Ctrl</span>
               </div>
             </div>
 
@@ -390,17 +384,20 @@
               <span>Saved Routines</span>
               <button id="refreshRoutinesBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
             </div>
-            <form id="newRoutineForm" class="form-stack" style="margin-bottom: 10px;">
-              <div class="row-actions" style="gap: 6px;">
-                <input id="routineRequestInput" type="text" placeholder="Request (e.g. play lofi)" aria-label="Routine request" style="flex: 1;" />
-                <input id="routineTargetInput" type="text" placeholder="Target (e.g. Spotify)" aria-label="Routine target" style="flex: 1;" />
-              </div>
-              <textarea id="routineStepsInput" class="setting-textarea" rows="2" placeholder="Steps (one per line, e.g. Click Button: Play or Plan)"></textarea>
-              <div class="row-actions" style="justify-content: space-between; align-items: center;">
-                <span id="routineFormStatus" class="feedback-msg"></span>
-                <button id="saveRoutineBtn" type="submit" class="btn btn-xs btn-primary">New Routine</button>
-              </div>
-            </form>
+            <details class="routine-creator">
+              <summary>+ Add routine manually</summary>
+              <form id="newRoutineForm" class="form-stack routine-form">
+                <div class="routine-input-pair">
+                  <input id="routineRequestInput" type="text" placeholder="Request (e.g. play lofi)" aria-label="Routine request" />
+                  <input id="routineTargetInput" type="text" placeholder="Target (e.g. Spotify)" aria-label="Routine target" />
+                </div>
+                <textarea id="routineStepsInput" class="setting-textarea" rows="2" placeholder="Steps (one per line, e.g. Click Button: Play or Plan)"></textarea>
+                <div class="routine-form-foot">
+                  <span id="routineFormStatus" class="feedback-msg"></span>
+                  <button id="saveRoutineBtn" type="submit" class="btn btn-xs btn-primary">Save Routine</button>
+                </div>
+              </form>
+            </details>
             <div id="routineList" class="routine-list">
               <div class="empty-state">No saved routines yet.</div>
             </div>
@@ -411,6 +408,7 @@
       <section id="page-settings" class="page" aria-label="Settings">
         <div class="settings-shell">
           <aside class="settings-nav" aria-label="Settings Sections">
+            <input id="settingsSearchInput" class="settings-search" type="search" placeholder="Search settings..." aria-label="Search settings" autocomplete="off" />
             <div class="settings-nav-group">Preferences</div>
             <button class="settings-nav-item active" type="button" data-settings-tab="general">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -850,14 +848,14 @@
           <rect x="3" y="14" width="7" height="7" rx="1.6"/>
           <rect x="14" y="14" width="7" height="7" rx="1.6"/>
         </svg>
-      <span class="nav-text">Command</span></button>
+      </button>
       <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Usage and logs">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M18 20V10"/>
           <path d="M12 20V4"/>
           <path d="M6 20v-6"/>
         </svg>
-      <span class="nav-text">Usage</span></button>
+      </button>
       <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="Models and providers">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="8" cy="15" r="4"/>
@@ -865,18 +863,18 @@
           <path d="M17 6l3 3"/>
           <path d="M15 8l2 2"/>
         </svg>
-      <span class="nav-text">Models</span></button>
+      </button>
       <button class="dock-item" type="button" data-page="windows" data-shortcut="Ctrl+4" data-label="Windows (Ctrl+4)" aria-label="Windows">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
         </svg>
-      <span class="nav-text">Windows</span></button>
+      </button>
       <button class="dock-item" type="button" data-page="settings" data-shortcut="Ctrl+5" data-label="Settings (Ctrl+5)" aria-label="Settings">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
-      <span class="nav-text">Settings</span></button>
+      </button>
       <span class="dock-sep" aria-hidden="true"></span>
       <button id="hudToggleBtn" class="dock-item dock-item-accent" type="button" data-label="Compact HUD (Ctrl+H)" aria-label="Toggle Compact HUD">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
