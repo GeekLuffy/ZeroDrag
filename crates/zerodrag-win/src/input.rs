@@ -509,8 +509,17 @@ impl InputInjector for WinInputInjector {
             }
             ActionCommand::LaunchApp { target } => {
                 crate::app_resolver::launch_app(target, shell_open)?;
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                let _ = crate::uia::focus_window_by_query(target);
+                let deadline = std::time::Instant::now() + Duration::from_millis(4000);
+                loop {
+                    self.ensure_safe()?;
+                    if crate::uia::focus_window_by_query(target).is_ok() {
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
                 Ok(())
             }
             ActionCommand::ClipboardRead => read_clipboard_text().map(|_| ()),
