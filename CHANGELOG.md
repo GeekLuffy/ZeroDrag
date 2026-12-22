@@ -2,6 +2,17 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.3.1] - 2026-12-22
+
+### Performance & Fast-Path
+- **Spotify Play/Search Fast-Path**: Added deterministic `"play <query> in/on spotify"` and `"search spotify for <query>"` sequence (`launch "Spotify"` -> `focus "Spotify"` -> `press "ctrl+k"` -> `type "<query>{ENTER}"`), cutting Spotify searches from ~43 s / 9 LLM calls to ~1 s local with zero API cost.
+- **Broadened Local Fast-Paths & Typo Fixes**: Added Google/web search fast-paths (`google <q>`, `search google for <q>`, `search web for <q>`, `search for <q>`), app typo normalization (`spofity`/`spotfy`/`calc`/`vs code`/`edge`), and stopword guards blocking bogus `launch "and"` / `launch "it"` calls.
+- **Lower Latency**: Tightened `PLANNER_TIMEOUT` (`15 s` -> `10 s`), `max_output_tokens` (`256` -> `96`), retry backoff (`200 ms` -> `100 ms`), `TYPE_PACING_MS` (`15 ms` -> `4 ms`), `LaunchApp` focus settle (`300 ms` -> `150 ms`), and added a `1200 ms` wall-clock cap on `uia.snapshot_foreground()`.
+
+### Fixes
+- **Normalized Lone `type "{ENTER}"`**: Converts standalone `type "{ENTER}"` into `press "enter"` so it never becomes a silent no-op.
+- **Demo Mode & Local Clock**: Fixed `#tryDemoBtn` so it respects the active mode (`Drive` stays `Drive`), and resolved `"what time is it"` / `"what date is it"` locally via Win32 `GetLocalTime`.
+
 ## [1.3.0] - 2026-12-22
 
 ### Grounding, Performance & Vision
