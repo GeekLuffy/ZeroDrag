@@ -7,8 +7,10 @@
     mode: "Drive",
     voiceEnabled: false,
     activePage: "command",
+    logsTab: "overview",
     logFilter: "all",
     logSearch: "",
+    lastGoal: "",
     diskLogsLoaded: false,
     providers: [],
     selectedProvider: "Gemini",
@@ -205,6 +207,7 @@
     if (page === "logs") {
       if (!state.diskLogsLoaded) loadDiskLogs();
       loadUsageSummary();
+      if (state.logsTab === "raw") renderStreams();
     }
     if (page === "command") refreshUia();
     if (page === "settings") reloadSettings?.();
@@ -358,31 +361,74 @@
     const entry = { kind, text, ts: new Date().toLocaleTimeString() };
     state.logs.push(entry);
     if (state.logs.length > 250) state.logs.shift();
-    renderStreams();
+    if (typeof text === "string" && text.startsWith("Goal: ")) {
+      const g = text.slice(6).trim();
+      if (g) {
+        state.lastGoal = g;
+        document.getElementById("saveLastRoutineBtn")?.classList.remove("hidden");
+      }
+    }
+    prependStreamEntry(entry);
+  }
+
+  function makeStreamNode(entry, isLatest) {
+    const el = document.createElement("div");
+    el.className = `stream-item ${entry.kind}${isLatest ? " latest" : ""}`;
+    el.textContent = `[${entry.ts}] ${entry.text}`;
+    return el;
+  }
+
+  function prependStreamEntry(entry) {
+    const stepStream = document.getElementById("stepStream");
+    if (stepStream) {
+      stepStream.querySelector(".empty-state")?.remove();
+      stepStream.querySelector(".latest")?.classList.remove("latest");
+      stepStream.prepend(makeStreamNode(entry, true));
+      while (stepStream.children.length > 24) {
+        stepStream.lastElementChild?.remove();
+      }
+    }
+    const logStream = document.getElementById("logStream");
+    if (logStream && state.activePage === "logs" && state.logsTab === "raw") {
+      const query = (state.logSearch || "").trim().toLowerCase();
+      const matchesFilter = state.logFilter === "all" || entry.kind === state.logFilter;
+      const matchesSearch = !query || String(entry.text || "").toLowerCase().includes(query);
+      if (matchesFilter && matchesSearch) {
+        logStream.querySelector(".empty-state")?.remove();
+        logStream.prepend(makeStreamNode(entry, false));
+        while (logStream.children.length > 250) {
+          logStream.lastElementChild?.remove();
+        }
+      }
+    }
   }
 
   function renderStreams() {
     const stepStream = document.getElementById("stepStream");
     const logStream = document.getElementById("logStream");
 
-    const recent = state.logs.slice(-24).reverse();
-    stepStream.innerHTML = recent.length
-      ? recent
-          .map(
-            (l, i) =>
-              `<div class="stream-item ${escHtml(l.kind)}${i === 0 ? " latest" : ""}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`
-          )
-          .join("")
-      : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
+    if (stepStream) {
+      const recent = state.logs.slice(-24).reverse();
+      stepStream.innerHTML = recent.length
+        ? recent
+            .map(
+              (l, i) =>
+                `<div class="stream-item ${escHtml(l.kind)}${i === 0 ? " latest" : ""}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`
+            )
+            .join("")
+        : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
+    }
 
-    const query = (state.logSearch || "").trim().toLowerCase();
-    const filtered = state.logs
-      .filter((l) => (state.logFilter === "all" || l.kind === state.logFilter) && (!query || String(l.text || "").toLowerCase().includes(query)))
-      .slice()
-      .reverse();
-    logStream.innerHTML = filtered.length
-      ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
-      : `<div class="empty-state">No log entries matching filter.</div>`;
+    if (logStream) {
+      const query = (state.logSearch || "").trim().toLowerCase();
+      const filtered = state.logs
+        .filter((l) => (state.logFilter === "all" || l.kind === state.logFilter) && (!query || String(l.text || "").toLowerCase().includes(query)))
+        .slice()
+        .reverse();
+      logStream.innerHTML = filtered.length
+        ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
+        : `<div class="empty-state">No log entries matching filter.</div>`;
+    }
   }
 
   function renderProviders() {
@@ -1527,6 +1573,44 @@
         if (cfgEndpointSilenceMs && btn.dataset.silence) cfgEndpointSilenceMs.value = btn.dataset.silence;
         document.querySelectorAll(".voice-preset-btn").forEach((b) => b.classList.toggle("active", b === btn));
         saveUserConfigNow(`Applied ${btn.textContent.trim()} preset`);
+      });
+    });
+
+    document.getElementById("resetVoiceDefaultsBtn")?.addEventListener("click", () => {
+      if (cfgVadRmsThreshold) cfgVadRmsThreshold.value = "0.025";
+      if (cfgEndpointSilenceMs) cfgEndpointSilenceMs.value = "850";
+      if (cfgBargeInSpeechMs) cfgBargeInSpeechMs.value = "450";
+      if (cfgPostActionCooldownMs) cfgPostActionCooldownMs.value = "650";
+      if (cfgStepDelayMs) cfgStepDelayMs.value = "80";
+      document.querySelectorAll(".voice-preset-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.vad === "0.025" && b.dataset.silence === "850");
+      });
+      saveUserConfigNow("Voice defaults restored");
+    });
+
+    document.getElementById("saveLastRoutineBtn")?.addEventListener("click", async () => {
+      if (!state.lastGoal) return;
+      try {
+        await invoke("save_routine", { request: state.lastGoal, target: "Command", steps: [] });
+        appendLog("info", `Saved routine: "${state.lastGoal}"`);
+        refreshRoutines();
+      } catch (err) {
+        appendLog("error", `Routine save failed: ${err}`);
+      }
+    });
+
+    document.querySelectorAll(".logs-subtab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.logsTab || "overview";
+        state.logsTab = tab;
+        document.querySelectorAll(".logs-subtab").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        document.getElementById("usageShell")?.classList.toggle("hidden", tab !== "overview");
+        document.getElementById("rawLogsPanel")?.classList.toggle("hidden", tab !== "raw");
+        if (tab === "raw") renderStreams();
       });
     });
 

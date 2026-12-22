@@ -2781,3 +2781,14 @@ body.hud-mode .route-strip {
   border: 1px solid var(--border-strong);
 }
 #modelDiscoveryStatus { overflow-wrap: anywhere; }
+
+.logs-subtabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.logs-subtab {
+  padding: 5px 12px;
+  font-size: 12px;
+}
