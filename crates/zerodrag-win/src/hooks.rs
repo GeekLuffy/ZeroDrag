@@ -43,6 +43,23 @@ impl AbortReason {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum InputOrigin {
+    Physical,
+    ZeroDrag,
+    OtherInjected,
+}
+
+pub fn input_origin(injected: bool, extra: usize) -> InputOrigin {
+    if extra == ZERODRAG_EXTRA_INFO {
+        InputOrigin::ZeroDrag
+    } else if injected {
+        InputOrigin::OtherInjected
+    } else {
+        InputOrigin::Physical
+    }
+}
+
 /// Lock-free safety state shared between the dedicated `WH_KEYBOARD_LL` / `WH_MOUSE_LL`
 /// hook thread and the async agent loop.
 #[derive(Debug, Default)]
@@ -53,12 +70,27 @@ pub struct SafetyHookState {
     pub ptt_held: AtomicBool,
     abort_reason: AtomicU8,
     abort_gen: AtomicU64,
+    approval_down: AtomicBool,
+    approval_seq: AtomicU64,
     esc_down: AtomicBool,
     driving_armed_ms: AtomicU64,
     last_esc_ms: AtomicU64,
 }
 
 impl SafetyHookState {
+    pub fn approval_sequence(&self) -> u64 {
+        self.approval_seq.load(Ordering::SeqCst)
+    }
+
+    fn approval_key(&self, origin: InputOrigin, down: bool) {
+        if origin != InputOrigin::Physical {
+            return;
+        }
+        if !self.approval_down.swap(down, Ordering::SeqCst) && down {
+            self.approval_seq.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     pub fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -158,7 +190,7 @@ mod win_impl {
     use std::thread::{self, JoinHandle};
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RCONTROL};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_F8, VK_RCONTROL};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
         LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SetWindowsHookExW,
@@ -171,11 +203,14 @@ mod win_impl {
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
             let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-            let injected =
-                (kb.flags.0 & LLKHF_INJECTED.0) != 0 || kb.dwExtraInfo == ZERODRAG_EXTRA_INFO;
-
-            if !injected && let Some(state) = HOOK_STATE.get() {
+            let origin = input_origin(kb.flags.0 & LLKHF_INJECTED.0 != 0, kb.dwExtraInfo);
+            if origin == InputOrigin::Physical
+                && let Some(state) = HOOK_STATE.get()
+            {
                 let msg = wparam.0 as u32;
+                if kb.vkCode == VK_F8.0 as u32 {
+                    state.approval_key(origin, matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN));
+                }
                 if kb.vkCode == VK_RCONTROL.0 as u32 {
                     match msg {
                         WM_KEYDOWN | WM_SYSKEYDOWN => state.record_ptt_key(true),
@@ -201,10 +236,8 @@ mod win_impl {
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
             let ms = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-            let injected =
-                (ms.flags & LLMHF_INJECTED) != 0 || ms.dwExtraInfo == ZERODRAG_EXTRA_INFO;
-
-            if !injected {
+            let origin = input_origin(ms.flags & LLMHF_INJECTED != 0, ms.dwExtraInfo);
+            if origin == InputOrigin::Physical {
                 let msg = wparam.0 as u32;
                 if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN)
                     && let Some(state) = HOOK_STATE.get()
@@ -373,4 +406,28 @@ mod tests {
         state.reset();
         assert!(!state.is_ptt_held());
     }
+}
+
+#[test]
+fn approval_requires_a_new_physical_edge() {
+    let state = SafetyHookState::new();
+    assert_eq!(
+        input_origin(true, ZERODRAG_EXTRA_INFO),
+        InputOrigin::ZeroDrag
+    );
+    assert_eq!(input_origin(true, 0), InputOrigin::OtherInjected);
+    for source in [
+        input_origin(true, 0),
+        input_origin(false, ZERODRAG_EXTRA_INFO),
+    ] {
+        state.approval_key(source, true);
+    }
+    assert_eq!(state.approval_sequence(), 0);
+    state.approval_key(input_origin(false, 0), true);
+    state.approval_key(InputOrigin::OtherInjected, false);
+    state.approval_key(InputOrigin::Physical, true);
+    assert_eq!(state.approval_sequence(), 1);
+    state.approval_key(InputOrigin::Physical, false);
+    state.approval_key(InputOrigin::Physical, true);
+    assert_eq!(state.approval_sequence(), 2);
 }

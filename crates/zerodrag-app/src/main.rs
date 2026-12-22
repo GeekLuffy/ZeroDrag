@@ -4,6 +4,7 @@ mod config;
 mod doctor;
 mod live;
 mod mcp;
+mod models;
 mod planner;
 mod runtime;
 mod updater;
@@ -39,6 +40,7 @@ enum RunMode {
     Gui,
     HeadlessDemo { goal: String },
     Mcp,
+    Connect(String),
     Doctor,
 }
 
@@ -48,6 +50,13 @@ where
 {
     let mut iter = args.into_iter().skip(1);
     while let Some(arg) = iter.next() {
+        if arg == "connect" {
+            return RunMode::Connect(
+                iter.next()
+                    .filter(|_| iter.next().is_none())
+                    .unwrap_or_default(),
+            );
+        }
         if arg == "--mcp" {
             return RunMode::Mcp;
         }
@@ -148,6 +157,7 @@ struct BootstrapStateDto {
     voice_enabled: bool,
     active_provider: String,
     active_model: String,
+    smart_fallback_model: String,
     log_path: String,
     providers: Vec<ProviderInfoDto>,
 }
@@ -208,6 +218,7 @@ async fn get_bootstrap_state(
         voice_enabled: state.voice_enabled.load(Ordering::SeqCst),
         active_provider: format!("{:?}", cfg.provider),
         active_model: cfg.model,
+        smart_fallback_model: cfg.smart_fallback_model,
         log_path: log_file_path().to_string_lossy().to_string(),
         providers,
     })
@@ -240,7 +251,11 @@ fn get_user_config() -> crate::config::UserConfig {
 }
 
 #[tauri::command]
-fn save_user_config(config: crate::config::UserConfig) -> Result<(), String> {
+fn save_user_config(mut config: crate::config::UserConfig) -> Result<(), String> {
+    let saved = config::load_user_config();
+    config.model_provider = saved.model_provider;
+    config.fast_model = saved.fast_model;
+    config.smart_fallback_model = saved.smart_fallback_model;
     crate::config::save_user_config(&config)?;
     zerodrag_core::set_active_permission_mode(config.permission_mode);
     crate::config::set_auto_startup(config.auto_startup)
@@ -374,20 +389,31 @@ async fn approve_pending_action(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    let pending = {
-        let mut guard = state
-            .pending_action
-            .lock()
-            .map_err(|_| "pending_action lock poisoned".to_string())?;
-        if let Some(req_id) = action_id
-            && guard.as_ref().is_some_and(|p| p.id != req_id)
+    let id = action_id.ok_or("Missing approval ID")?;
+    let safety = &state.safety_state;
+    let generation = safety.abort_gen();
+    let initial = safety.approval_sequence();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let pending = loop {
         {
-            return Ok(());
+            let mut guard = state
+                .pending_action
+                .lock()
+                .map_err(|_| "Pending action unavailable")?;
+            if guard.as_ref().map(|p| p.id) != Some(id) {
+                return Ok(());
+            }
+            if safety.is_aborted() || generation != safety.abort_gen() {
+                return Err("Approval cancelled".into());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Physical F8 confirmation timed out".into());
+            }
+            if safety.approval_sequence() != initial {
+                break guard.take().ok_or("Confirmation expired")?;
+            }
         }
-        guard.take()
-    };
-    let Some(pending) = pending else {
-        return Ok(());
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     };
     let line = pending.line;
     let _ = app.emit(
@@ -510,7 +536,21 @@ fn preview_local_steps(
 }
 
 #[tauri::command]
+async fn list_available_models(
+    provider: String,
+    base_url: Option<String>,
+) -> Result<Vec<String>, String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        models::list(parse_provider_kind(&provider)?, base_url.as_deref()),
+    )
+    .await
+    .map_err(|_| "Model discovery timed out")?
+}
+
+#[tauri::command]
 async fn select_provider_model(
+    smart_fallback_model: Option<String>,
     provider: String,
     model: String,
     base_url: Option<String>,
@@ -519,7 +559,24 @@ async fn select_provider_model(
     let kind = parse_provider_kind(&provider)?;
     let key = vault::read_secret(provider_vault_id(&kind), "default").ok();
     let mut cfg = state.planner_config.write().await;
-    cfg.model = resolve_model(&kind, &model);
+    let fast = resolve_model(&kind, &model);
+    let smart = smart_fallback_model.unwrap_or_default().trim().to_owned();
+    let preset = default_presets().into_iter().find(|p| p.kind == kind);
+    let standard = base_url.as_deref().is_none_or(|url| {
+        preset
+            .as_ref()
+            .is_some_and(|p| p.default_base_url.trim_end_matches('/') == url.trim_end_matches('/'))
+    });
+    // Never restore a custom endpoint's selection against a different server.
+    if standard {
+        let mut saved = config::load_user_config();
+        saved.model_provider = format!("{kind:?}");
+        saved.fast_model = fast.clone();
+        saved.smart_fallback_model = smart.clone();
+        config::save_user_config(&saved)?;
+    }
+    cfg.model = fast;
+    cfg.smart_fallback_model = smart;
     cfg.provider = kind;
     cfg.base_url = base_url;
     cfg.api_key = key;
@@ -675,6 +732,13 @@ fn main() {
 
     match parse_args(std::env::args()) {
         RunMode::HeadlessDemo { goal } => run_headless_demo(goal),
+        RunMode::Connect(target) => {
+            if let Err(error) = mcp::connect(&target) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            println!("Registered ZeroDrag for {target}. Restart the client to reload its tools.");
+        }
         RunMode::Mcp => run_mcp(),
         RunMode::Doctor => run_doctor_cli(),
         RunMode::Gui => run_gui(),
@@ -731,6 +795,7 @@ fn run_headless_demo(goal: String) {
         let planner_config = Arc::new(RwLock::new(PlannerConfig {
             provider: ProviderKind::Gemini,
             model: DEFAULT_GEMINI_MODEL.to_string(),
+            smart_fallback_model: String::new(),
             api_key: Some(api_key),
             base_url: None,
         }));
@@ -761,10 +826,13 @@ fn run_gui() {
     // Start paused so ZeroDrag only listens when explicitly started.
     let voice_enabled = Arc::new(AtomicBool::new(false));
     let active_mode = Arc::new(Mutex::new("Drive".to_string()));
-    let initial_key = vault::read_secret("gemini", "default").ok();
+    let saved = config::load_user_config();
+    let provider = parse_provider_kind(&saved.model_provider).unwrap_or(ProviderKind::Gemini);
+    let initial_key = vault::read_secret(provider_vault_id(&provider), "default").ok();
     let planner_config = Arc::new(RwLock::new(PlannerConfig {
-        provider: ProviderKind::Gemini,
-        model: DEFAULT_GEMINI_MODEL.to_string(),
+        model: resolve_model(&provider, &saved.fast_model),
+        smart_fallback_model: saved.smart_fallback_model,
+        provider,
         api_key: initial_key,
         base_url: None,
     }));
@@ -818,6 +886,7 @@ fn run_gui() {
             approve_pending_action,
             reject_pending_action,
             save_provider_key,
+            list_available_models,
             select_provider_model,
             preview_local_steps,
             list_windows,

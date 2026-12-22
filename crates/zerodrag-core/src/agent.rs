@@ -60,6 +60,11 @@ pub enum AgentEvent {
 /// Abstract planner interface so `zerodrag-core` stays decoupled from HTTP/LLM crates.
 #[async_trait::async_trait]
 pub trait PlannerBackend: Send + Sync {
+    fn set_recovery(&mut self, _enabled: bool) {}
+    fn has_smart_fallback(&self) -> bool {
+        false
+    }
+
     async fn plan_next_line(
         &self,
         goal: &str,
@@ -127,6 +132,7 @@ where
     pub feedback: Vec<String>,
     pub repeat_streak: usize,
     pub consecutive_errors: usize,
+    pub stalled_actions: usize,
     pub last_mutating_no_change: bool,
     pub done_rejected_once: bool,
     pub excluded_rects: Vec<[i32; 4]>,
@@ -338,6 +344,7 @@ where
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("desktop");
 
+        let window_changed = self.last_fg_hwnd.zip(cur_hwnd).is_some_and(|(a, b)| a != b);
         if cur_hwnd.is_some() {
             self.last_fg_hwnd = cur_hwnd;
         }
@@ -389,12 +396,27 @@ where
                 f.jpeg_bytes.len(),
             ));
         }
-        let frame_changed = self
+        let signature_changed = self
             .prev_frame_hash
             .zip(self.last_frame_hash)
             .map(|(a, b)| Self::frame_signature_changed(a, b))
             .unwrap_or(true);
-        if frame.is_some() && self.prev_frame_hash.is_some() {
+        let pixels = self.screen.take_progress();
+        let frame_changed = window_changed || pixels.unwrap_or(signature_changed);
+        if pixels.is_some() {
+            self.stalled_actions = if frame_changed {
+                0
+            } else {
+                self.stalled_actions + 1
+            };
+            if self.stalled_actions >= 3 {
+                let _ = self.events.send(AgentEvent::Status("Paused: three actions produced no visible progress. Check the target before resuming.".into())).await;
+                return Ok(false);
+            }
+        } else if window_changed || (frame.is_some() && signature_changed) {
+            self.stalled_actions = 0;
+        }
+        if pixels.is_some() || (frame.is_some() && self.prev_frame_hash.is_some()) {
             self.last_mutating_no_change = !frame_changed;
             if frame_changed {
                 self.done_rejected_once = false;
@@ -421,6 +443,9 @@ where
             }
         };
 
+        if pixels == Some(false) && !window_changed {
+            self.push_feedback("No pixel change at the last target. Verify the intended control before acting again.");
+        }
         let win_list = windows
             .iter()
             .take(16)
@@ -465,6 +490,9 @@ where
         }
         let ui_summary = sections.join("\n\n");
 
+        self.planner.set_recovery(
+            self.stalled_actions >= 2 || self.consecutive_errors >= 2 || self.repeat_streak >= 2,
+        );
         let llm_start = Instant::now();
         let mut line = self
             .planner
@@ -484,6 +512,13 @@ where
                     .planner
                     .plan_next_line(goal, frame.as_ref(), &retry_summary)
                     .await?;
+                if parse_plan(&line, 1).is_err() && self.planner.has_smart_fallback() {
+                    self.planner.set_recovery(true);
+                    line = self
+                        .planner
+                        .plan_next_line(goal, frame.as_ref(), &retry_summary)
+                        .await?;
+                }
                 parse_plan(&line, 1)?
             }
         };
@@ -639,6 +674,23 @@ where
                         self.push_feedback(format!("Previous command failed: {e}"));
                         let _ = self.events.send(AgentEvent::Error(e)).await;
                         return Ok(true);
+                    }
+                    if mutating {
+                        use crate::ActionCommand::*;
+                        let bounds = match &cmd {
+                            ClickElement { id } | TypeElement { id, .. } => id
+                                .checked_sub(1)
+                                .and_then(|i| self.cached_elements.get(i))
+                                .map(|e| e.bounds),
+                            Click { x, y } | DoubleClick { x, y } | RightClick { x, y } => Some([
+                                x.saturating_sub(32),
+                                y.saturating_sub(32),
+                                x.saturating_add(32),
+                                y.saturating_add(32),
+                            ]),
+                            _ => None,
+                        };
+                        self.screen.watch_progress(bounds);
                     }
                     self.consecutive_errors = 0;
                     let fg_proc = if changed_context { "system" } else { fg_proc };
@@ -846,12 +898,20 @@ mod tests {
         AgentLoop<MockScreen, MockUia, MockPlanner, I>,
         mpsc::Receiver<AgentEvent>,
     ) {
+        test_agent(MockScreen, MockPlanner(plan), injector)
+    }
+
+    fn test_agent<S: ScreenSource, P: PlannerBackend, I: InputInjector>(
+        screen: S,
+        planner: P,
+        injector: I,
+    ) -> (AgentLoop<S, MockUia, P, I>, mpsc::Receiver<AgentEvent>) {
         let (tx, rx) = mpsc::channel(8);
         let agent = AgentLoop {
             mode: AgentMode::Drive,
-            screen: MockScreen,
+            screen,
             uia: MockUia,
-            planner: MockPlanner(plan),
+            planner,
             injector,
             gate: SafetyGate,
             abort_flag: Arc::new(AtomicBool::new(false)),
@@ -863,6 +923,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -871,6 +932,59 @@ mod tests {
         };
 
         (agent, rx)
+    }
+
+    #[tokio::test]
+    async fn three_stalls_pause_before_fourth_call() {
+        struct Deferred(bool);
+        #[async_trait::async_trait]
+        impl ScreenSource for Deferred {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(None)
+            }
+            fn watch_progress(&mut self, bounds: Option<[i32; 4]>) {
+                assert!(bounds.is_some());
+                self.0 = true;
+            }
+            fn take_progress(&mut self) -> Option<bool> {
+                std::mem::take(&mut self.0).then_some(false)
+            }
+        }
+        struct Turns(bool, Mutex<Vec<bool>>);
+        #[async_trait::async_trait]
+        impl PlannerBackend for Turns {
+            fn set_recovery(&mut self, enabled: bool) {
+                self.0 = enabled;
+            }
+            async fn plan_next_line(
+                &self,
+                _: &str,
+                _: Option<&CapturedFrame>,
+                _: &str,
+            ) -> Result<String, String> {
+                let mut calls = self.1.lock().unwrap();
+                calls.push(self.0);
+                Ok(format!("click {} 100", calls.len() * 100))
+            }
+        }
+        let (mut agent, mut rx) = test_agent(
+            Deferred(false),
+            Turns(false, Mutex::new(vec![])),
+            mock_injector(),
+        );
+        for _ in 0..3 {
+            assert!(agent.run_step("test").await.unwrap());
+        }
+        assert!(!agent.run_step("test").await.unwrap());
+        assert_eq!(*agent.planner.1.lock().unwrap(), [false, false, true]);
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 3);
+        let mut paused = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Status(s) = ev {
+                paused |= s.starts_with("Paused:");
+            }
+        }
+        assert!(paused);
     }
 
     fn mock_injector() -> MockInjector {
@@ -1078,6 +1192,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1163,6 +1278,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1229,6 +1345,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1261,6 +1378,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1326,6 +1444,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1404,6 +1523,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1473,6 +1593,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1522,6 +1643,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),
@@ -1615,6 +1737,7 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
             excluded_rects: Vec::new(),

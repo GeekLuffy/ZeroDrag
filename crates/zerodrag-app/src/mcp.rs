@@ -602,3 +602,164 @@ mod tests {
         assert_eq!(parsed["id"], 9);
     }
 }
+
+fn merge_server(root: &mut Value, target: &str, exe: &str) -> Result<bool, String> {
+    fn section<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Value, String> {
+        let obj = root
+            .as_object_mut()
+            .ok_or("Expected a JSON object in MCP config")?;
+        let entry = obj.entry(key).or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            return Err(format!("Invalid MCP section {key}"));
+        }
+        Ok(entry)
+    }
+    let (servers, entry) = if target == "opencode" {
+        let mcp = section(root, "mcp")?;
+        let legacy = mcp.get("servers").is_none()
+            && mcp
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|v| v.get("type").is_some());
+        let servers = if legacy {
+            mcp
+        } else {
+            section(mcp, "servers")?
+        };
+        (servers, json!({"type":"local","command":[exe,"--mcp"]}))
+    } else {
+        (
+            section(root, "mcpServers")?,
+            json!({"command":exe,"args":["--mcp"]}),
+        )
+    };
+    if let Some(existing) = servers.get("zerodrag") {
+        if existing == &entry {
+            return Ok(false);
+        }
+        return Err("A different ZeroDrag entry already exists. No changes made.".into());
+    }
+    servers["zerodrag"] = entry;
+    Ok(true)
+}
+
+fn register_file(path: &std::path::Path, target: &str, exe: &str) -> Result<(), String> {
+    use std::fs;
+    use std::io::Write;
+    let read = || match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    let source = read()?;
+    let mut root: Value = match &source {
+        None => json!({}),
+        Some(bytes) => serde_json::from_slice(bytes)
+            .map_err(|_| "Existing config is not plain JSON. Left it unchanged.")?,
+    };
+    if !merge_server(&mut root, target, exe)? {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or("Missing config directory")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let tmp = parent.join(format!(".zerodrag-{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        let bytes = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        drop(file);
+        if read()? != source {
+            return Err("MCP config changed. Retry connect.".to_owned());
+        }
+        fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub fn connect(target: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe
+        .to_str()
+        .ok_or("Executable path must be valid Unicode")?;
+    let path = match target {
+        "claude-code" | "codex" => {
+            let mut cmd =
+                std::process::Command::new(if target == "codex" { "codex" } else { "claude" });
+            cmd.args(["mcp", "add"]);
+            if target == "claude-code" {
+                cmd.args(["--scope", "user", "--transport", "stdio"]);
+            }
+            let status = cmd
+                .args(["zerodrag", "--", exe, "--mcp"])
+                .status()
+                .map_err(|e| format!("Cannot start {target}: {e}"))?;
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(format!("Registration failed: {status}"))
+            };
+        }
+        "cursor" => ".cursor/mcp.json",
+        "antigravity" => ".gemini/config/mcp_config.json",
+        "opencode" => ".config/opencode/opencode.json",
+        _ => {
+            return Err(
+                "Usage: zerodrag connect <claude-code|codex|cursor|opencode|antigravity>".into(),
+            );
+        }
+    };
+    let mut path = std::env::home_dir()
+        .ok_or("Missing home directory")?
+        .join(path);
+    if target == "opencode" && path.with_extension("jsonc").is_file() {
+        if path.is_file() {
+            return Err("Multiple OpenCode config files found. No changes made.".into());
+        }
+        path.set_extension("jsonc");
+    }
+    register_file(&path, target, exe)
+}
+
+#[test]
+fn registration_preserves_other_servers_and_refuses_conflicts() {
+    for target in ["cursor", "antigravity", "opencode"] {
+        let mut cfg = json!({"settings":1,"mcpServers":{"other":{"command":"test"}}});
+        assert!(merge_server(&mut cfg, target, "app path").unwrap());
+        assert_eq!(cfg["mcpServers"]["other"]["command"], "test");
+        assert_eq!(cfg["settings"], 1);
+        assert!(!merge_server(&mut cfg, target, "app path").unwrap());
+        assert!(merge_server(&mut cfg, target, "another path").is_err());
+        if target == "opencode" {
+            assert_eq!(cfg["mcp"]["servers"]["zerodrag"]["command"][1], "--mcp");
+        } else {
+            assert_eq!(cfg["mcpServers"]["zerodrag"]["args"][0], "--mcp");
+        }
+    }
+}
+
+#[test]
+fn connect_writes_only_the_requested_entry() {
+    let dir = std::env::temp_dir().join(format!("zd-connect-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("mcp.json");
+    std::fs::write(&path, r#"{"keep":42}"#).unwrap();
+    register_file(&path, "cursor", "app path").unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let obj: Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(obj["keep"], 42);
+    assert_eq!(obj["mcpServers"]["zerodrag"]["command"], "app path");
+    assert!(register_file(&path, "cursor", "conflict").is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

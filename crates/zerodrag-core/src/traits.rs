@@ -34,6 +34,10 @@ pub struct WindowInfo {
 #[async_trait]
 pub trait ScreenSource: Send + Sync {
     async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String>;
+    fn watch_progress(&mut self, _bounds: Option<[i32; 4]>) {}
+    fn take_progress(&mut self) -> Option<bool> {
+        None
+    }
     fn set_password_rects(&self, _rects: Vec<[i32; 4]>) {}
 }
 

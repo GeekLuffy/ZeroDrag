@@ -228,12 +228,76 @@ pub fn downscale_bgra_bilinear(
     (out, dst_w, dst_h)
 }
 
+// Keep only a sparse redacted RGB grid. A watched region is consumed once,
+// including when desktop duplication reports no changed pixels.
+#[derive(Default)]
+struct PixelWatch {
+    size: (u32, u32),
+    grid: Vec<[u8; 3]>,
+    region: Option<[i32; 4]>,
+    result: Option<bool>,
+}
+
+impl PixelWatch {
+    fn update(&mut self, pixels: &[u8], width: u32, height: u32) {
+        let region = self.region.take();
+        let resized = self.size != (width, height);
+        self.size = (width, height);
+        let stride = width.div_ceil(4) as usize;
+        self.grid
+            .resize(stride * height.div_ceil(4) as usize, [0; 3]);
+        let [left, top, right, bottom] = region.unwrap_or_default();
+        let mut count = 0usize;
+        let mut changed = 0usize;
+        for y in (0..height as usize).step_by(4) {
+            let row = &pixels[y * width as usize * 4..][..width as usize * 4];
+            for (x, pixel) in row.chunks(16).enumerate() {
+                let cell = &mut self.grid[y / 4 * stride + x];
+                let rgb = [pixel[0], pixel[1], pixel[2]];
+                if region.is_some()
+                    && (top..bottom).contains(&(y as i32))
+                    && (left..right).contains(&((4 * x) as i32))
+                {
+                    count += 1;
+                    if (0..3).any(|i| rgb[i].abs_diff(cell[i]) >= 18) {
+                        changed += 1;
+                    }
+                }
+                *cell = rgb;
+            }
+        }
+        self.result = region
+            .and_then(|_| (count > 0 || resized).then_some(resized || changed * 200 >= count));
+    }
+    fn unchanged(&mut self) {
+        self.result = self.region.take().map(|_| false);
+    }
+}
+
+#[test]
+fn progress_is_scoped_to_the_clicked_area() {
+    let mut watch = PixelWatch::default();
+    let mut pixels = vec![0; 64 * 64 * 4];
+    watch.update(&pixels, 64, 64);
+    watch.region = Some([16, 16, 32, 32]);
+    pixels[0] = 255;
+    watch.update(&pixels, 64, 64);
+    assert_eq!(watch.result, Some(false));
+    watch.region = Some([16, 16, 32, 32]);
+    pixels[(16 * 64 + 16) * 4] = 255;
+    watch.update(&pixels, 64, 64);
+    assert_eq!(watch.result, Some(true));
+    watch.unchanged();
+    assert_eq!(watch.result, None);
+}
+
 /// Windows DXGI Desktop Duplication screen capture with password-box redaction
 /// and WIC JPEG encoding.
 pub struct DxgiScreenCapture {
     output_index: u32,
     acquire_timeout_ms: u32,
     password_rects: Arc<RwLock<Vec<[i32; 4]>>>,
+    watch: PixelWatch,
     private_capture: bool,
     force_next_frame: bool,
     #[cfg(windows)]
@@ -265,6 +329,7 @@ impl DxgiScreenCapture {
             output_index,
             acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
             password_rects: Arc::new(RwLock::new(Vec::new())),
+            watch: PixelWatch::default(),
             private_capture: false,
             force_next_frame: true,
             #[cfg(windows)]
@@ -281,6 +346,7 @@ impl DxgiScreenCapture {
             output_index,
             acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
             password_rects,
+            watch: PixelWatch::default(),
             private_capture: false,
             force_next_frame: true,
             #[cfg(windows)]
@@ -562,6 +628,7 @@ impl DxgiScreenCapture {
                 redact_password_rects(&mut bgra, width, height, &rects);
             }
 
+            self.watch.update(&bgra, width, height);
             let jpeg_bytes = encode_bgra_jpeg_wic(&bgra, width, height)?;
             self.force_next_frame = false;
 
@@ -703,10 +770,35 @@ fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>,
 
 #[async_trait]
 impl ScreenSource for DxgiScreenCapture {
+    fn watch_progress(&mut self, bounds: Option<[i32; 4]>) {
+        let (w, h) = self.watch.size;
+        if w == 0 || h == 0 {
+            return;
+        }
+        let [l, t, r, b] = bounds.unwrap_or([0, 0, w as i32, h as i32]);
+        self.watch.region = Some(
+            if l.max(0) < r.min(w as i32) && t.max(0) < b.min(h as i32) {
+                [l, t, r, b]
+            } else {
+                [0, 0, w as i32, h as i32]
+            },
+        );
+    }
+    fn take_progress(&mut self) -> Option<bool> {
+        self.watch.result.take()
+    }
+
     async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
         #[cfg(windows)]
         {
-            self.capture_once()
+            let frame = self.capture_once()?;
+            if frame.is_none() {
+                self.watch.unchanged();
+            }
+            if frame.as_ref().is_some_and(|f| f.secure_desktop_active) {
+                self.watch = PixelWatch::default();
+            }
+            Ok(frame)
         }
         #[cfg(not(windows))]
         {
