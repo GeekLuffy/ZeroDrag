@@ -655,6 +655,62 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         }));
     }
 
+    // Spotify search/play fast-path: runs before visual-cue guard because "play"
+    // is normally deferred to the vision planner. Always focuses Spotify before
+    // pressing Ctrl+K so Quick Search is never sent to the wrong window.
+    let spotify_query = strip_prefix_ci(trimmed, &lower, "search spotify for ")
+        .or_else(|| {
+            let body = strip_prefix_ci(trimmed, &lower, "play ")?;
+            let bl = body.to_ascii_lowercase();
+            for suffix in [" on spotify", " in spotify"] {
+                if let Some(pos) = bl.rfind(suffix)
+                    && pos + suffix.len() == bl.len()
+                {
+                    return Some(body[..pos].trim());
+                }
+            }
+            None
+        })
+        .map(str::trim);
+    if let Some(query) = spotify_query
+        && !query.is_empty()
+        && !query.to_ascii_lowercase().contains(" and ")
+        && !matches!(
+            query.to_ascii_lowercase().as_str(),
+            "it" | "this" | "that" | "something" | "music" | "a song" | "any song"
+        )
+    {
+        return Some(FastPathPlan::Sequence {
+            steps: vec![
+                FastPathStep {
+                    command: ActionCommand::LaunchApp {
+                        target: "Spotify".to_string(),
+                    },
+                    delay_ms: 450,
+                },
+                FastPathStep {
+                    command: ActionCommand::FocusWindow {
+                        title: "Spotify".to_string(),
+                    },
+                    delay_ms: 200,
+                },
+                FastPathStep {
+                    command: ActionCommand::Press {
+                        combo: "ctrl+k".to_string(),
+                    },
+                    delay_ms: 150,
+                },
+                FastPathStep {
+                    command: ActionCommand::Type {
+                        text: format!("{query}{{ENTER}}"),
+                    },
+                    delay_ms: 0,
+                },
+            ],
+            done_summary: format!("Searching Spotify for {query}"),
+        });
+    }
+
     // Guardrail: defer to the vision/reasoning planner if visual or ambiguous cues appear.
     if VISUAL_OR_AMBIGUOUS_CUES
         .iter()
@@ -781,6 +837,17 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
             " in ", " to ", " from ", " with ", " for ", " into ", " about ", " on ", " at ",
         ];
         const NON_APPS: &[&str] = &[
+            "and",
+            "or",
+            "it",
+            "this",
+            "that",
+            "the",
+            "a",
+            "an",
+            "me",
+            "up",
+            "down",
             "recording",
             "timer",
             "new tab",
@@ -1865,5 +1932,41 @@ mod tests {
                 "expected None for ambiguous phrase {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn play_in_spotify_uses_deterministic_sequence_and_blocks_stopwords() {
+        let plan = try_resolve_local("play Dooron Dooron on Spotify").expect("spotify plan");
+        let (steps, summary) = plan.into_steps();
+        assert_eq!(steps.len(), 4);
+        assert_eq!(
+            steps[0].command,
+            ActionCommand::LaunchApp {
+                target: "Spotify".into()
+            }
+        );
+        assert_eq!(
+            steps[1].command,
+            ActionCommand::FocusWindow {
+                title: "Spotify".into()
+            }
+        );
+        assert_eq!(
+            steps[2].command,
+            ActionCommand::Press {
+                combo: "ctrl+k".into()
+            }
+        );
+        assert_eq!(
+            steps[3].command,
+            ActionCommand::Type {
+                text: "Dooron Dooron{ENTER}".into()
+            }
+        );
+        assert!(summary.contains("Dooron Dooron"));
+
+        assert_eq!(try_resolve_local("play something on spotify"), None);
+        assert_eq!(try_resolve_local("open and"), None);
+        assert_eq!(try_resolve_local("launch it"), None);
     }
 }

@@ -109,9 +109,13 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
                     text: unquote(tail),
                 });
             }
-            Ok(ActionCommand::Type {
-                text: unquote(rest),
-            })
+            let text = unquote(rest);
+            if text.eq_ignore_ascii_case("{ENTER}") {
+                return Ok(ActionCommand::Press {
+                    combo: "enter".to_string(),
+                });
+            }
+            Ok(ActionCommand::Type { text })
         }
         "type_el" => {
             let mut split = rest.splitn(2, char::is_whitespace);
@@ -485,6 +489,22 @@ mod tests {
             parse_action_line(r#"run_ps "Get-Item C:\new\test.txt""#).unwrap(),
             ActionCommand::RunPowershellSafe {
                 script: r"Get-Item C:\new\test.txt".into()
+            }
+        );
+    }
+
+    #[test]
+    fn normalizes_lone_type_enter_to_press_enter() {
+        assert_eq!(
+            parse_action_line(r#"type "{ENTER}""#).unwrap(),
+            ActionCommand::Press {
+                combo: "enter".into()
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"type "{enter}""#).unwrap(),
+            ActionCommand::Press {
+                combo: "enter".into()
             }
         );
     }

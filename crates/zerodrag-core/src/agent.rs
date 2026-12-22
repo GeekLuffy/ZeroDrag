@@ -199,7 +199,15 @@ where
                 };
                 let uia_fut = async {
                     let t = Instant::now();
-                    let res = tokio::join!(self.uia.snapshot_foreground(), self.uia.list_windows());
+                    let snap_fut = async {
+                        tokio::time::timeout(
+                            std::time::Duration::from_millis(1200),
+                            self.uia.snapshot_foreground(),
+                        )
+                        .await
+                        .unwrap_or_else(|_| Err("UIA snapshot timed out after 1200ms".into()))
+                    };
+                    let res = tokio::join!(snap_fut, self.uia.list_windows());
                     (res, t.elapsed().as_millis() as u64)
                 };
                 let ((frame_res, cap_ms), ((fresh_res, windows_res), u_ms)) =
@@ -262,7 +270,12 @@ where
                 Some(res) => res,
                 None => {
                     let t = Instant::now();
-                    let res = self.uia.snapshot_foreground().await;
+                    let res = tokio::time::timeout(
+                        std::time::Duration::from_millis(1200),
+                        self.uia.snapshot_foreground(),
+                    )
+                    .await
+                    .unwrap_or_else(|_| Err("UIA snapshot timed out after 1200ms".into()));
                     uia_ms = uia_ms.saturating_add(t.elapsed().as_millis() as u64);
                     res
                 }
