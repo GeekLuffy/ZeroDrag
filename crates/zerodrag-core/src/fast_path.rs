@@ -720,16 +720,30 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
     }
 
     // YouTube search: "search youtube for <q>"
-    if let Some(query) = strip_prefix_ci(trimmed, &lower, "search youtube for ")
+    if let Some(query) = strip_prefix_ci(trimmed, &lower, "search youtube for ").map(str::trim)
         && !query.is_empty()
         && !query.to_ascii_lowercase().contains(" and ")
-        && !VISUAL_OR_AMBIGUOUS_CUES
-            .iter()
-            .any(|cue| contains_cue(&query.to_ascii_lowercase(), cue))
     {
         return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
             url: format!(
                 "https://www.youtube.com/results?search_query={}",
+                url_encode_query(query)
+            ),
+        }));
+    }
+
+    // Google / web search: "google <q>" / "search google for <q>" / "search for <q>"
+    if let Some(query) = strip_prefix_ci(trimmed, &lower, "search google for ")
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search web for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "search for "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "google "))
+        .map(str::trim)
+        && !query.is_empty()
+        && !query.to_ascii_lowercase().contains(" and ")
+    {
+        return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+            url: format!(
+                "https://www.google.com/search?q={}",
                 url_encode_query(query)
             ),
         }));
@@ -872,8 +886,15 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         {
             return None;
         }
+        let normalized_target = match app_lower.as_str() {
+            "spofity" | "spotfy" | "spotifiy" => "Spotify",
+            "calc" => "Calculator",
+            "vscode" | "vs code" => "code",
+            "edge" => "msedge",
+            _ => app,
+        };
         return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
-            target: app.to_string(),
+            target: normalized_target.to_string(),
         }));
     }
 
@@ -1968,5 +1989,33 @@ mod tests {
         assert_eq!(try_resolve_local("play something on spotify"), None);
         assert_eq!(try_resolve_local("open and"), None);
         assert_eq!(try_resolve_local("launch it"), None);
+    }
+
+    #[test]
+    fn broad_google_and_app_typo_fast_paths() {
+        assert_eq!(
+            try_resolve_local("google rust async tokio"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://www.google.com/search?q=rust+async+tokio".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("search for zerodrag windows"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://www.google.com/search?q=zerodrag+windows".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open spofity"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "Spotify".into()
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("launch vs code"),
+            Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "code".into()
+            }))
+        );
     }
 }
