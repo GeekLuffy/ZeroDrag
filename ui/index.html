@@ -30,6 +30,9 @@
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
+          <button id="menuReportIssueBtn" class="brand-menu-item" type="button" role="menuitem">
+            <span>Report an Issue</span>
+          </button>
         </div>
       </div>
 
@@ -247,6 +250,7 @@
               <button id="openLogDirBtn" class="btn btn-xs btn-ghost">Open Folder</button>
               <button id="copyLogsBtn" class="btn btn-xs btn-ghost">Copy</button>
               <button id="clearLogsBtn" class="btn btn-xs btn-ghost">Clear</button>
+              <button id="reportIssueLogsBtn" type="button" class="btn btn-xs btn-ghost" title="Open GitHub issue form with version &amp; model info">Report Issue</button>
             </div>
           </div>
           <div id="logStream" class="log-stream"></div>
@@ -512,6 +516,13 @@
                     <button id="openUpdateBtn" class="btn btn-xs btn-primary hidden">Update</button>
                     <button id="restartUpdateBtn" type="button" class="btn btn-xs btn-emerald hidden">Restart Now</button>
                   </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Feedback &amp; Bugs</div>
+                    <div class="setting-desc">Report a bug or slow task on GitHub (never includes keys or screenshots).</div>
+                  </div>
+                  <button id="reportIssueSettingsBtn" type="button" class="btn btn-xs btn-ghost">Report an Issue</button>
                 </div>
               </div>
             </div>
