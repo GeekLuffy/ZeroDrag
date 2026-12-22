@@ -8,6 +8,30 @@ use crate::{
     UiaProvider, parse_action_line, uia_diff,
 };
 
+// The planner uses only the first 64 controls. Keep stable snapshot IDs
+// within each priority and stop once the highest priority fills the budget.
+fn ranked_controls(elements: &[UiElement]) -> impl Iterator<Item = (usize, &UiElement)> {
+    const LIMIT: usize = 64;
+    let mut groups: [Vec<_>; 4] = std::array::from_fn(|_| Vec::new());
+    for (idx, e) in elements.iter().enumerate() {
+        if e.name.trim().is_empty() && e.control_type != "Edit" {
+            continue;
+        }
+        let primary = matches!(
+            e.control_type.as_str(),
+            "Hyperlink" | "Button" | "Edit" | "ListItem" | "MenuItem"
+        );
+        let priority = 2 * usize::from(e.bounds[1] < 120) + usize::from(!primary);
+        if groups[priority].len() < LIMIT {
+            groups[priority].push((idx, e));
+            if priority == 0 && groups[0].len() == LIMIT {
+                break;
+            }
+        }
+    }
+    groups.into_iter().flatten().take(LIMIT)
+}
+
 /// Per-step phase durations captured during [`AgentLoop::run_step`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StepTiming {
@@ -265,7 +289,7 @@ where
             self.last_fg_hwnd = cur_hwnd;
         }
 
-        let elements = if frame.is_some() {
+        let fresh = if frame.is_some() {
             let fresh_res = match prefetched_fresh {
                 Some(res) => res,
                 None => {
@@ -289,27 +313,26 @@ where
                         .collect();
                     pw_rects.extend_from_slice(&self.excluded_rects);
                     self.screen.set_password_rects(pw_rects);
-                    elements
+                    Some(elements)
                 }
                 Err(err) => {
                     let _ = self
                         .events
                         .send(AgentEvent::Error(format!("UIA snapshot failed: {err}")))
                         .await;
-                    self.cached_elements.clone()
+                    None
                 }
             }
         } else if !self.cached_elements.is_empty() {
-            self.cached_elements.clone()
+            None
         } else {
-            prefetched_fresh
-                .unwrap_or_else(|| Ok(Vec::new()))
-                .unwrap_or_default()
+            prefetched_fresh.and_then(Result::ok)
         };
+        let elements = fresh.as_ref().unwrap_or(&self.cached_elements);
         if let Some(ref f) = frame {
             self.last_frame_hash = Some(Self::pack_frame_signature(
                 cur_hwnd,
-                &elements,
+                elements,
                 f.jpeg_bytes.len(),
             ));
         }
@@ -331,27 +354,7 @@ where
         // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
         // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
         let ui_section = {
-            let mut ranked: Vec<(usize, &crate::UiElement)> = elements
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| !e.name.trim().is_empty() || e.control_type == "Edit")
-                .collect();
-            ranked.sort_by_key(|(idx, e)| {
-                let in_content_area = e.bounds[1] >= 120;
-                let is_primary_interactive = matches!(
-                    e.control_type.as_str(),
-                    "Hyperlink" | "Button" | "Edit" | "ListItem" | "MenuItem"
-                );
-                (
-                    u8::from(!in_content_area),
-                    u8::from(!is_primary_interactive),
-                    *idx,
-                )
-            });
-
-            let ui_list = ranked
-                .into_iter()
-                .take(64)
+            let ui_list = ranked_controls(elements)
                 .map(|(idx, e)| uia_diff::format_element_line(idx + 1, e))
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -414,7 +417,9 @@ where
             .planner
             .plan_next_line(goal, frame.as_ref(), &ui_summary)
             .await?;
-        self.cached_elements = elements.clone();
+        if let Some(snapshot) = fresh {
+            self.cached_elements = snapshot;
+        }
 
         let cmd = match parse_action_line(&line) {
             Ok(cmd) => cmd,
@@ -550,7 +555,7 @@ where
                 let mutating = Self::is_mutating_command(&cmd);
                 let hash_before_exec = self.last_frame_hash;
                 let exec_start = Instant::now();
-                let exec_res = self.execute_command(&cmd, &elements).await;
+                let exec_res = self.execute_command(&cmd, &self.cached_elements).await;
                 let exec_ms = exec_start.elapsed().as_millis() as u64;
                 self.last_step_timing = Some(StepTiming {
                     capture_ms,
@@ -673,6 +678,43 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranked_controls_match_full_sort_and_preserve_ids() {
+        let items: Vec<_> = (0..1200)
+            .map(|i| UiElement {
+                name: if i % 3 == 0 {
+                    String::new()
+                } else {
+                    i.to_string()
+                },
+                control_type: ["Text", "Button", "Edit", "MenuItem", "Image"][i % 5].into(),
+                bounds: [0, (i % 240) as i32, 10, 250],
+                is_enabled: true,
+                is_password: false,
+            })
+            .collect();
+        for n in [0, 1, 63, 64, 65, 121, 180, 256, 1200] {
+            let mut ids: Vec<_> = (0..n)
+                .filter(|&i| !items[i].name.is_empty() || items[i].control_type == "Edit")
+                .collect();
+            ids.sort_by_key(|&i| {
+                (
+                    items[i].bounds[1] < 120,
+                    matches!(items[i].control_type.as_str(), "Text" | "Image"),
+                    i,
+                )
+            });
+            ids.truncate(64);
+            assert_eq!(
+                ranked_controls(&items[..n])
+                    .map(|x| x.0)
+                    .collect::<Vec<_>>(),
+                ids
+            );
+        }
+    }
+
     use crate::{ActionCommand, UiElement};
     use std::sync::Mutex;
 
