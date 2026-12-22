@@ -297,6 +297,8 @@ pub struct DxgiScreenCapture {
     output_index: u32,
     acquire_timeout_ms: u32,
     password_rects: Arc<RwLock<Vec<[i32; 4]>>>,
+    excluded_rects: Vec<[i32; 4]>,
+    excluded_apps: Vec<String>,
     watch: PixelWatch,
     private_capture: bool,
     force_next_frame: bool,
@@ -306,6 +308,7 @@ pub struct DxgiScreenCapture {
 
 #[cfg(windows)]
 struct DxgiState {
+    origin: [i32; 2],
     device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     duplication: windows::Win32::Graphics::Dxgi::IDXGIOutputDuplication,
@@ -322,13 +325,29 @@ unsafe impl Send for DxgiState {}
 #[cfg(windows)]
 unsafe impl Sync for DxgiState {}
 
+fn output_rect([l, t, r, b]: [i32; 4], [x, y]: [i32; 2]) -> [i32; 4] {
+    [
+        l.saturating_sub(x),
+        t.saturating_sub(y),
+        r.saturating_sub(x),
+        b.saturating_sub(y),
+    ]
+}
+
 impl DxgiScreenCapture {
+    pub fn with_excluded_apps(mut self, apps: Vec<String>) -> Self {
+        self.excluded_apps = apps;
+        self
+    }
+
     /// Creates a new DXGI screen capture targeting the specified display output index.
     pub fn new(output_index: u32) -> Self {
         Self {
             output_index,
             acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
             password_rects: Arc::new(RwLock::new(Vec::new())),
+            excluded_rects: Vec::new(),
+            excluded_apps: Vec::new(),
             watch: PixelWatch::default(),
             private_capture: false,
             force_next_frame: true,
@@ -346,6 +365,8 @@ impl DxgiScreenCapture {
             output_index,
             acquire_timeout_ms: DEFAULT_ACQUIRE_TIMEOUT_MS,
             password_rects,
+            excluded_rects: Vec::new(),
+            excluded_apps: Vec::new(),
             watch: PixelWatch::default(),
             private_capture: false,
             force_next_frame: true,
@@ -426,7 +447,18 @@ impl DxgiScreenCapture {
 
             let desc = duplication.GetDesc();
 
+            let bounds = output
+                .GetDesc()
+                .map_err(|_| "Cannot resolve capture output bounds")?
+                .DesktopCoordinates;
+            if desc.Rotation != windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION_IDENTITY
+                || bounds.right - bounds.left != desc.ModeDesc.Width as i32
+                || bounds.bottom - bounds.top != desc.ModeDesc.Height as i32
+            {
+                return Err("Cannot safely map redaction on this display orientation".into());
+            }
             self.state = Some(DxgiState {
+                origin: [bounds.left, bounds.top],
                 device,
                 context,
                 duplication,
@@ -618,14 +650,27 @@ impl DxgiScreenCapture {
                 state.context.Unmap(staging, 0);
             }
 
-            if self.private_capture
-                && let Some(keep) = foreground_window_rect()
-            {
-                mask_outside_rect(&mut bgra, width, height, keep);
+            if self.private_capture {
+                let keep =
+                    foreground_window_rect().ok_or("Private capture requires foreground bounds")?;
+                mask_outside_rect(&mut bgra, width, height, output_rect(keep, state.origin));
             }
-
-            if let Ok(rects) = self.password_rects.read() {
-                redact_password_rects(&mut bgra, width, height, &rects);
+            {
+                let passwords = self
+                    .password_rects
+                    .read()
+                    .map_err(|_| "Password masks unavailable")?;
+                for &rect in passwords.iter().chain(&self.excluded_rects) {
+                    if rect[0] >= rect[2] || rect[1] >= rect[3] {
+                        return Err("Invalid redaction bounds".into());
+                    }
+                    redact_password_rects(
+                        &mut bgra,
+                        width,
+                        height,
+                        &[output_rect(rect, state.origin)],
+                    );
+                }
             }
 
             self.watch.update(&bgra, width, height);
@@ -770,11 +815,27 @@ fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>,
 
 #[async_trait]
 impl ScreenSource for DxgiScreenCapture {
+    fn requires_privacy_preflight(&self) -> bool {
+        true
+    }
+    fn excluded_apps(&self) -> &[String] {
+        &self.excluded_apps
+    }
+    fn private_capture(&self) -> bool {
+        self.private_capture
+    }
+    fn set_excluded_rects(&mut self, rects: Vec<[i32; 4]>) {
+        self.excluded_rects = rects;
+    }
+
     fn watch_progress(&mut self, bounds: Option<[i32; 4]>) {
         let (w, h) = self.watch.size;
         if w == 0 || h == 0 {
             return;
         }
+        #[cfg(windows)]
+        let bounds =
+            bounds.and_then(|rect| self.state.as_ref().map(|s| output_rect(rect, s.origin)));
         let [l, t, r, b] = bounds.unwrap_or([0, 0, w as i32, h as i32]);
         self.watch.region = Some(
             if l.max(0) < r.min(w as i32) && t.max(0) < b.min(h as i32) {
@@ -814,6 +875,19 @@ impl ScreenSource for DxgiScreenCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masks_use_output_coordinates_and_separate_storage() {
+        assert_eq!(
+            output_rect([-1900, 150, -1800, 200], [-1920, 100]),
+            [20, 50, 120, 100]
+        );
+        let mut capture = DxgiScreenCapture::new(0);
+        capture.set_excluded_rects(vec![[10, 20, 30, 40]]);
+        capture.set_password_rects(vec![[50, 60, 70, 80]]);
+        capture.set_password_rects(vec![]);
+        assert_eq!(capture.excluded_rects, vec![[10, 20, 30, 40]]);
+    }
 
     #[test]
     fn mask_outside_rect_keeps_only_foreground_window() {

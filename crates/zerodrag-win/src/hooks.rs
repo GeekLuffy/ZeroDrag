@@ -71,6 +71,8 @@ pub struct SafetyHookState {
     abort_reason: AtomicU8,
     abort_gen: AtomicU64,
     approval_down: AtomicBool,
+    approval_armed: AtomicBool,
+    swallow_f8: AtomicBool,
     approval_seq: AtomicU64,
     esc_down: AtomicBool,
     driving_armed_ms: AtomicU64,
@@ -82,13 +84,31 @@ impl SafetyHookState {
         self.approval_seq.load(Ordering::SeqCst)
     }
 
-    fn approval_key(&self, origin: InputOrigin, down: bool) {
+    pub fn arm_approval(&self) -> Result<u64, String> {
+        let seq = self.approval_sequence();
+        self.approval_armed
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| "Another approval is already waiting")?;
+        Ok(seq)
+    }
+
+    pub fn disarm_approval(&self) {
+        self.approval_armed.store(false, Ordering::SeqCst);
+    }
+
+    fn approval_key(&self, origin: InputOrigin, down: bool) -> bool {
         if origin != InputOrigin::Physical {
-            return;
+            return false;
         }
-        if !self.approval_down.swap(down, Ordering::SeqCst) && down {
+        let held = self.approval_down.swap(down, Ordering::SeqCst);
+        if !down {
+            return self.swallow_f8.swap(false, Ordering::SeqCst);
+        }
+        if !held && self.approval_armed.load(Ordering::SeqCst) {
+            self.swallow_f8.store(true, Ordering::SeqCst);
             self.approval_seq.fetch_add(1, Ordering::SeqCst);
         }
+        self.swallow_f8.load(Ordering::SeqCst)
     }
 
     pub fn new() -> Arc<Self> {
@@ -126,6 +146,8 @@ impl SafetyHookState {
     }
 
     pub fn reset(&self) {
+        self.disarm_approval();
+        self.approval_down.store(false, Ordering::SeqCst);
         self.aborted.store(false, Ordering::SeqCst);
         self.abort_reason
             .store(AbortReason::None as u8, Ordering::SeqCst);
@@ -208,8 +230,10 @@ mod win_impl {
                 && let Some(state) = HOOK_STATE.get()
             {
                 let msg = wparam.0 as u32;
-                if kb.vkCode == VK_F8.0 as u32 {
-                    state.approval_key(origin, matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN));
+                if kb.vkCode == VK_F8.0 as u32
+                    && state.approval_key(origin, matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN))
+                {
+                    return LRESULT(1);
                 }
                 if kb.vkCode == VK_RCONTROL.0 as u32 {
                     match msg {
@@ -422,7 +446,7 @@ fn approval_requires_a_new_physical_edge() {
     ] {
         state.approval_key(source, true);
     }
-    assert_eq!(state.approval_sequence(), 0);
+    assert_eq!(state.arm_approval().unwrap(), 0);
     state.approval_key(input_origin(false, 0), true);
     state.approval_key(InputOrigin::OtherInjected, false);
     state.approval_key(InputOrigin::Physical, true);
@@ -430,4 +454,19 @@ fn approval_requires_a_new_physical_edge() {
     state.approval_key(InputOrigin::Physical, false);
     state.approval_key(InputOrigin::Physical, true);
     assert_eq!(state.approval_sequence(), 2);
+}
+
+#[test]
+fn f8_is_consumed_only_for_an_armed_approval() {
+    let state = SafetyHookState::new();
+    assert!(!state.approval_key(InputOrigin::Physical, true));
+    state.reset();
+    assert_eq!(state.arm_approval().unwrap(), 0);
+    assert!(!state.approval_key(InputOrigin::OtherInjected, true));
+    assert_eq!(state.approval_sequence(), 0);
+    assert!(state.approval_key(InputOrigin::Physical, true));
+    state.disarm_approval();
+    assert!(state.approval_key(InputOrigin::Physical, false));
+    assert!(!state.approval_key(InputOrigin::Physical, true));
+    assert_eq!(state.approval_sequence(), 1);
 }

@@ -586,6 +586,15 @@ impl AutoGain {
         let sum_sq: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
         let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
 
+        let g = self.update(rms);
+        if (g - 1.0).abs() > 0.01 {
+            for s in samples.iter_mut() {
+                *s = (*s * g).clamp(-1.0, 1.0);
+            }
+        }
+    }
+
+    pub fn update(&mut self, rms: f32) -> f32 {
         let desired_gain = if rms >= self.min_active_rms {
             (self.target_rms / rms).clamp(1.0, self.max_gain)
         } else {
@@ -601,12 +610,7 @@ impl AutoGain {
         self.current_gain = (self.current_gain + (desired_gain - self.current_gain) * alpha)
             .clamp(1.0, self.max_gain);
 
-        let g = self.current_gain;
-        if (g - 1.0).abs() > 0.01 {
-            for s in samples.iter_mut() {
-                *s = (*s * g).clamp(-1.0, 1.0);
-            }
-        }
+        self.current_gain
     }
 }
 
@@ -692,7 +696,7 @@ impl WasapiCapture {
                         }
                     }
 
-                    match capture.poll_pcm16() {
+                    match capture.poll_samples(false) {
                         Ok(samples) if !samples.is_empty() => {
                             if tx.blocking_send(samples).is_err() {
                                 break;
@@ -786,10 +790,17 @@ impl WasapiCapture {
 
     /// Reads all currently queued audio packets, downsamples to `config.sample_rate_hz`, and returns PCM-16.
     pub fn poll_pcm16(&mut self) -> Result<Vec<i16>, String> {
+        self.poll_samples(true)
+    }
+
+    // The voice worker needs unmodified samples for noise estimation.
+    fn poll_samples(&mut self, apply_gain: bool) -> Result<Vec<i16>, String> {
         #[cfg(windows)]
         {
             let mut mono_f32 = self.inner.read_available_mono_f32()?;
-            self.auto_gain.process_in_place(&mut mono_f32);
+            if apply_gain {
+                self.auto_gain.process_in_place(&mut mono_f32);
+            }
             Ok(self
                 .resampler
                 .process(&mono_f32, self.src_sample_rate, self.config.sample_rate_hz))
@@ -1366,6 +1377,21 @@ mod tests {
         assert!(!should_reopen_device("dev-a", Some("dev-a")));
         assert!(should_reopen_device("dev-a", Some("dev-b")));
         assert!(should_reopen_device("", Some("dev-b")));
+    }
+
+    #[test]
+    fn pre_gain_detection_ignores_boosted_noise() {
+        let mut gate = NoiseGateVad::new(AudioConfig {
+            vad_rms_threshold: 0.025,
+            ..AudioConfig::default()
+        });
+        let mut gain = AutoGain::default();
+        let frame = [320_i16; 320];
+        for _ in 0..20 {
+            gain.update(compute_rms_i16(&frame));
+            assert!(gate.process_frame(&frame, VoiceState::Listening).is_empty());
+        }
+        assert!(gain.current_gain() * compute_rms_i16(&frame) > 0.025);
     }
 
     #[test]

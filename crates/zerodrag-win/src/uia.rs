@@ -102,10 +102,13 @@ pub struct WinUiaProvider {
 }
 
 impl WinUiaProvider {
-    /// Spawns the dedicated UIA STA thread and initializes `IUIAutomation`.
+    /// Reuses the process-wide STA worker.
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            tx: spawn_uia_sta_thread()?,
+            tx: shared_uia_tx()?
+                .lock()
+                .map_err(|_| "UIA queue unavailable")?
+                .clone(),
         })
     }
 }
@@ -136,8 +139,22 @@ impl UiaProvider for WinUiaProvider {
         expected_bounds: Option<[i32; 4]>,
     ) -> Result<Option<[i32; 4]>, String> {
         let trimmed = name.trim();
-        if trimmed.is_empty() || trimmed == "[REDACTED]" {
+        let is_unnamed_edit =
+            trimmed.is_empty() && control_type.trim().eq_ignore_ascii_case("edit");
+        if trimmed == "[REDACTED]" || (trimmed.is_empty() && !is_unnamed_edit) {
             return Ok(None);
+        }
+        // Unnamed Edit controls have no accessible Name to query by; confirm the
+        // expected bounds are still valid on screen rather than rejecting 100%.
+        if is_unnamed_edit {
+            let Some(b) = expected_bounds else {
+                return Ok(None);
+            };
+            return if b[2] > b[0] && b[3] > b[1] {
+                Ok(Some(b))
+            } else {
+                Ok(None)
+            };
         }
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
@@ -589,6 +606,9 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
                     }
                 }
                 UiaCommand::SnapshotForeground(reply) => {
+                    if reply.is_closed() {
+                        continue;
+                    }
                     let res = capture_foreground_tree(&automation, &cache_req);
                     let _ = reply.send(res);
                 }
@@ -705,20 +725,23 @@ unsafe fn capture_foreground_tree(
 
     let hwnd = unsafe { GetForegroundWindow() };
     if hwnd.is_invalid() {
-        return Ok(Vec::new());
+        return Err("Foreground unavailable during privacy check".into());
     }
 
     let root = match unsafe { automation.ElementFromHandleBuildCache(hwnd, cache_req) } {
         Ok(el) => el,
         Err(e) if e.code().0 as u32 == 0x8004_0201 => {
             // Window closed or stopped accepting events while snapshot ran.
-            return Ok(Vec::new());
+            return Err("Foreground unavailable during privacy check".into());
         }
         Err(e) => return Err(format!("ElementFromHandleBuildCache failed: {e}")),
     };
 
     let mut out = Vec::new();
-    unsafe { collect_cached_subtree(&root, 0, &mut out) };
+    unsafe { collect_cached_subtree(&root, 0, &mut out) }?;
+    if unsafe { GetForegroundWindow() } != hwnd {
+        return Err("Foreground changed during privacy check".into());
+    }
     Ok(out)
 }
 
@@ -727,72 +750,79 @@ unsafe fn collect_cached_subtree(
     element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
     depth: usize,
     out: &mut Vec<UiElement>,
-) {
-    if depth > MAX_UIA_DEPTH || out.len() >= MAX_UIA_ELEMENTS {
-        return;
+) -> Result<(), String> {
+    // Keep the normal planner budget, but inspect password flags beyond it.
+    // A separate recursion bound protects the STA thread on malformed trees.
+    if depth > 128 {
+        return Err("UIA depth exceeded privacy scan limit".into());
     }
+    let in_budget = depth <= MAX_UIA_DEPTH && out.len() < MAX_UIA_ELEMENTS;
+    let password_flag = unsafe { element.CachedIsPassword() }.map(|b| b.as_bool());
+    if in_budget || !matches!(password_flag, Ok(false)) {
+        let control_type = unsafe { element.CachedControlType() }
+            .map(control_type_name)
+            .unwrap_or_else(|_| "Unknown".to_string());
 
-    let is_password = unsafe { element.CachedIsPassword() }
-        .map(|b| b.as_bool())
-        .unwrap_or(false);
+        // Unsupported password metadata on ordinary non-editable controls is common.
+        let is_password =
+            password_flag.unwrap_or(matches!(control_type.as_str(), "Edit" | "ComboBox"));
 
-    let name = if is_password {
-        "[REDACTED]".to_string()
-    } else {
-        unsafe { element.CachedName() }
-            .map(|b| b.to_string())
-            .unwrap_or_default()
-    };
+        let name = if is_password {
+            "[REDACTED]".to_string()
+        } else {
+            unsafe { element.CachedName() }
+                .map(|b| b.to_string())
+                .unwrap_or_default()
+        };
 
-    let control_type = unsafe { element.CachedControlType() }
-        .map(control_type_name)
-        .unwrap_or_else(|_| "Unknown".to_string());
+        let bounds = unsafe { element.CachedBoundingRectangle() }
+            .map(|r| [r.left, r.top, r.right, r.bottom])
+            .unwrap_or([0, 0, 0, 0]);
 
-    let bounds = unsafe { element.CachedBoundingRectangle() }
-        .map(|r| [r.left, r.top, r.right, r.bottom])
-        .unwrap_or([0, 0, 0, 0]);
+        let is_enabled = unsafe { element.CachedIsEnabled() }
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
 
-    let is_enabled = unsafe { element.CachedIsEnabled() }
-        .map(|b| b.as_bool())
-        .unwrap_or(false);
+        let has_area = bounds[2] > bounds[0] && bounds[3] > bounds[1];
+        let is_interactive = matches!(
+            control_type.as_str(),
+            "Button"
+                | "Edit"
+                | "ComboBox"
+                | "CheckBox"
+                | "RadioButton"
+                | "MenuItem"
+                | "TabItem"
+                | "ListItem"
+                | "Hyperlink"
+                | "Document"
+                | "Slider"
+        );
 
-    let has_area = bounds[2] > bounds[0] && bounds[3] > bounds[1];
-    let is_interactive = matches!(
-        control_type.as_str(),
-        "Button"
-            | "Edit"
-            | "ComboBox"
-            | "CheckBox"
-            | "RadioButton"
-            | "MenuItem"
-            | "TabItem"
-            | "ListItem"
-            | "Hyperlink"
-            | "Document"
-            | "Slider"
-    );
-
-    if has_area && (is_interactive || !name.trim().is_empty()) {
-        out.push(sanitize_ui_element(UiElement {
-            name,
-            control_type,
-            bounds,
-            is_enabled,
-            is_password,
-        }));
+        if is_password && !has_area {
+            return Err("Password field has no reliable bounds".into());
+        }
+        if is_password || (in_budget && has_area && (is_interactive || !name.trim().is_empty())) {
+            out.push(UiElement {
+                name,
+                control_type,
+                bounds,
+                is_enabled,
+                is_password,
+            });
+        }
     }
 
     if let Ok(children) = unsafe { element.GetCachedChildren() } {
-        let len = unsafe { children.Length() }.unwrap_or(0);
+        let len = unsafe { children.Length() }
+            .map_err(|_| "Cannot enumerate controls for privacy check")?;
         for i in 0..len {
-            if out.len() >= MAX_UIA_ELEMENTS {
-                break;
-            }
-            if let Ok(child) = unsafe { children.GetElement(i) } {
-                unsafe { collect_cached_subtree(&child, depth + 1, out) };
-            }
+            let child =
+                unsafe { children.GetElement(i) }.map_err(|_| "UIA privacy scan interrupted")?;
+            unsafe { collect_cached_subtree(&child, depth + 1, out) }?;
         }
     }
+    Ok(())
 }
 
 #[cfg(windows)]

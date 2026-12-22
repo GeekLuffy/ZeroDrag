@@ -28,28 +28,7 @@ fn strip_trailing_enter(text: &str) -> (&str, bool) {
     (trimmed, false)
 }
 
-/// Validates an `OpenUrl` target before passing it to `ShellExecuteW`.
-fn validate_open_url(url: &str) -> Result<(), String> {
-    let lower = url.to_ascii_lowercase();
-    let rest = if let Some(r) = lower.strip_prefix("https://") {
-        r
-    } else if let Some(r) = lower.strip_prefix("http://") {
-        r
-    } else {
-        return Err(format!("blocked non-HTTP URL scheme: {url}"));
-    };
-    if url
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '<' | '>'))
-    {
-        return Err(format!("blocked malformed URL: {url}"));
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err(format!("blocked unsafe URL authority: {url}"));
-    }
-    Ok(())
-}
+use zerodrag_core::safety::validate_open_url;
 
 /// Standard Windows mouse wheel notch delta.
 const WHEEL_DELTA: i32 = 120;
@@ -868,7 +847,16 @@ impl InputInjector for WinInputInjector {
                 self.send_vk_combo(&[0x5B, dir_vk]).await // VK_LWIN + arrow
             }
             ActionCommand::RunPowershellSafe { script } => {
-                let mut command = tokio::process::Command::new("powershell.exe");
+                let root = std::env::var_os("SystemRoot")
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .ok_or("Invalid SystemRoot")?;
+                let mut command = tokio::process::Command::new(
+                    root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+                );
+                command.kill_on_drop(true);
+                #[cfg(windows)]
+                command.creation_flags(0x08000000); // CREATE_NO_WINDOW
                 command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
                 match tokio::time::timeout(Duration::from_secs(5), command.output()).await {
                     Ok(Ok(output)) => {
@@ -1240,6 +1228,18 @@ mod tests {
     fn validate_open_url_rejects_unsafe_urls() {
         assert!(validate_open_url("https://github.com/rust-lang").is_ok());
         assert!(validate_open_url("https://www.youtube.com/@channel").is_ok());
+        for url in [
+            "http://example.com",
+            "https://127.1",
+            "https://[::1]",
+            "https://localhost",
+            "https://169.254.1.1",
+            "https://x%40example.com",
+            "https://0x7f000001",
+            "https://x.localhost",
+        ] {
+            assert!(validate_open_url(url).is_err());
+        }
         assert!(validate_open_url("ftp://example.com").is_err());
         assert!(validate_open_url("https://example.com/a b").is_err());
         assert!(validate_open_url("https://example.com\\path").is_err());
