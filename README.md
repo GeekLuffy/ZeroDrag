@@ -11,8 +11,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/GeekLuffy/ZeroDrag?style=flat-square&labelColor=242426&color=f5b041)](https://github.com/GeekLuffy/ZeroDrag/stargazers)
 
+<h1>ZeroDrag — Open-Source OpenAI Skydive Alternative for Windows</h1>
 <h3>Talk. It drives Windows.</h3>
-<p>An open-source Windows 11 alternative to OpenAI Skydive, compiled to a <strong>single ~7.3 MB pure-Rust executable</strong>.<br />No Python. No Node.js. No Docker. Zero runtime bloat.</p>
+<p>A fast, open-source <strong>Windows 11 alternative to OpenAI Skydive</strong> — a voice-and-screen <strong>desktop computer-use agent</strong> compiled to a <strong>single ~7.3 MB pure-Rust executable</strong>.<br />Local &lt;50 ms fast-path, BYOK &amp; offline Ollama support, pre-JPEG password redaction, and a built-in MCP server. No Python. No Node.js. No Docker.</p>
 
 <p>
   <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download zerodrag.exe</strong></a> ·
