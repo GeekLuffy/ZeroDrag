@@ -226,7 +226,7 @@ pub fn handle_mcp_request(raw_line: &str) -> Option<String> {
         return None;
     }
 
-    let req_id = id.unwrap_or(Value::Null);
+    let req_id = id?;
     match method {
         "initialize" => Some(jsonrpc_ok(
             req_id,
@@ -248,23 +248,85 @@ pub fn handle_mcp_request(raw_line: &str) -> Option<String> {
     }
 }
 
+fn excluded(window: &zerodrag_core::WindowInfo, apps: &[String]) -> bool {
+    let process = window.process_name.to_lowercase();
+    let title = window.title.to_lowercase();
+    apps.iter().any(|app| {
+        let key = app.trim().to_lowercase();
+        !key.is_empty() && (process.contains(&key) || title.contains(&key))
+    })
+}
+
+async fn visible_foreground(apps: &[String]) -> Option<isize> {
+    tokio::task::spawn_blocking(enumerate_visible_windows)
+        .await
+        .ok()?
+        .into_iter()
+        .find(|w| w.is_foreground && w.hwnd != 0 && !excluded(w, apps))
+        .map(|w| w.hwnd)
+}
+
 async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Value, (i64, String)> {
+    if ctx.safety_state.is_aborted() {
+        return Ok(tool_text_result("Aborted".into(), true));
+    }
+    let cfg = crate::config::load_user_config();
+    let read_only = matches!(
+        name,
+        "zerodrag_list_windows"
+            | "zerodrag_snapshot_uia"
+            | "office_read_csv"
+            | "gmail_list_threads"
+            | "gmail_get_message"
+            | "sheets_read_range"
+    );
+    if !read_only && !matches!(ctx.mode, AgentMode::Drive | AgentMode::Background) {
+        return Ok(tool_text_result(
+            "This mode permits only read-only tools".into(),
+            true,
+        ));
+    }
+    if matches!(name, "gmail_create_draft" | "sheets_update_range")
+        && !matches!(
+            SafetyGate.evaluate_workspace_write(ctx.mode, cfg.permission_mode),
+            SafetyDecision::Allow
+        )
+    {
+        return Ok(tool_text_result(
+            "Workspace write requires explicit approval".into(),
+            true,
+        ));
+    }
     match name {
         "zerodrag_list_windows" => {
-            let windows = tokio::task::spawn_blocking(enumerate_visible_windows)
+            let mut windows = tokio::task::spawn_blocking(enumerate_visible_windows)
                 .await
                 .map_err(|e| (-32603, format!("Window enumeration task failed: {e}")))?;
+            windows.retain(|w| !excluded(w, &cfg.excluded_apps));
             let json_text = serde_json::to_string_pretty(&windows)
                 .map_err(|e| (-32603, format!("Serialization failed: {e}")))?;
             Ok(tool_text_result(json_text, false))
         }
         "zerodrag_snapshot_uia" => {
+            let Some(before) = visible_foreground(&cfg.excluded_apps).await else {
+                return Ok(tool_text_result(
+                    "Foreground unavailable or excluded".into(),
+                    true,
+                ));
+            };
             let provider = match WinUiaProvider::new() {
                 Ok(p) => p,
                 Err(err) => return Ok(tool_text_result(err, true)),
             };
             match provider.snapshot_foreground().await {
-                Ok(elements) => {
+                Ok(mut elements) => {
+                    if visible_foreground(&cfg.excluded_apps).await != Some(before) {
+                        return Ok(tool_text_result(
+                            "Foreground changed or excluded".into(),
+                            true,
+                        ));
+                    }
+                    elements.retain(|e| !e.is_password);
                     let json_text = serde_json::to_string_pretty(&elements)
                         .map_err(|e| (-32603, format!("Serialization failed: {e}")))?;
                     Ok(tool_text_result(json_text, false))
@@ -296,7 +358,7 @@ async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Valu
             }
             let gate = SafetyGate;
             for step in &steps {
-                match gate.evaluate(ctx.mode, &step.command) {
+                match gate.evaluate_with_permission(ctx.mode, cfg.permission_mode, &step.command) {
                     SafetyDecision::Allow => {}
                     SafetyDecision::Block { reason } => {
                         let cmd_text = format_action_command(&step.command);
@@ -326,7 +388,8 @@ async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Valu
                     }
                 }
             }
-            let mut injector = WinInputInjector::new(Arc::clone(&ctx.safety_state));
+            let mut injector = WinInputInjector::new(Arc::clone(&ctx.safety_state))
+                .with_background_mode(ctx.mode == AgentMode::Background);
             for step in steps {
                 if ctx.safety_state.is_aborted() {
                     let cmd_text = format_action_command(&step.command);
@@ -507,13 +570,18 @@ async fn handle_mcp_line(raw_line: &str, ctx: &McpContext) -> Option<String> {
     if let Ok(req) = serde_json::from_str::<Value>(raw_line)
         && req.get("method").and_then(Value::as_str) == Some("tools/call")
     {
-        let req_id = req.get("id").cloned().unwrap_or(Value::Null);
+        let req_id = req.get("id")?.clone();
         let params = req.get("params").unwrap_or(&Value::Null);
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return Some(jsonrpc_error(req_id, -32602, "Missing tool name"));
         };
         let args = params.get("arguments").unwrap_or(&Value::Null);
-        return match execute_tool(name, args, ctx).await {
+        let generation = ctx.safety_state.abort_gen();
+        let result = execute_tool(name, args, ctx).await;
+        if ctx.safety_state.is_aborted() || ctx.safety_state.abort_gen() != generation {
+            return Some(jsonrpc_ok(req_id, tool_text_result("Aborted".into(), true)));
+        }
+        return match result {
             Ok(res) => Some(jsonrpc_ok(req_id, res)),
             Err((code, msg)) => Some(jsonrpc_error(req_id, code, msg)),
         };
@@ -763,4 +831,39 @@ fn connect_writes_only_the_requested_entry() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
+}
+
+#[tokio::test]
+async fn tools_refuse_abort_and_notifications_are_silent() {
+    let mut ctx = McpContext {
+        safety_state: SafetyHookState::new(),
+        mode: AgentMode::Guide,
+    };
+    for method in ["initialize", "tools/list", "tools/call", "unknown"] {
+        assert!(
+            handle_mcp_line(&json!({"jsonrpc":"2.0","method":method}).to_string(), &ctx)
+                .await
+                .is_none()
+        );
+    }
+    for mode in [AgentMode::Guide, AgentMode::DryRun] {
+        ctx.mode = mode;
+        for name in [
+            "gmail_create_draft",
+            "sheets_update_range",
+            "zerodrag_fast_action",
+        ] {
+            let v = execute_tool(name, &Value::Null, &ctx).await.unwrap();
+            assert!(v.to_string().contains("read-only"));
+        }
+    }
+    ctx.mode = AgentMode::Drive;
+    ctx.safety_state
+        .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
+    for tool in tools_list_result()["tools"].as_array().unwrap() {
+        let v = execute_tool(tool["name"].as_str().unwrap(), &Value::Null, &ctx)
+            .await
+            .unwrap();
+        assert!(v.to_string().contains("Aborted"));
+    }
 }

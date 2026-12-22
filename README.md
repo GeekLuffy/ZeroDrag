@@ -114,11 +114,11 @@ Bring your own API key (**BYOK**) or run completely offline. Keys are encrypted 
 | Provider | Notes |
 | :--- | :--- |
 | **Google Gemini** *(Recommended)* | Fast REST SSE planner (`gemini-3.5-flash-lite`) + persistent Live Voice WebSocket |
-| **OpenAI** | Modern GPT presets (`gpt-6-luna`, `gpt-4.1`, `gpt-4o-mini`, `o4-mini`) |
-| **Anthropic** | Claude Messages API (`claude-haiku-5.5`, `claude-sonnet-4`) |
+| **OpenAI** | Chat models (`gpt-4.1-mini`, `gpt-4.1`) |
+| **Anthropic** | Messages API (`claude-haiku-5-5`, `claude-sonnet-5-6`) |
 | **OpenRouter** | Unified multi-vendor routing |
 | **DeepSeek · Qwen · GLM · Kimi** | Region-matched OpenAI-compatible endpoints |
-| **Local (Ollama / LM Studio / vLLM)** | 100% offline via custom OpenAI-compatible URL |
+| **Local (Ollama / LM Studio / vLLM)** | Choose a saved OpenAI-compatible endpoint. Local HTTP is supported on loopback. Remote servers require HTTPS. |
 
 ---
 

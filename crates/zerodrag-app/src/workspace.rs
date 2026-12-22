@@ -128,7 +128,25 @@ fn parse_csv_records(input: &str) -> Vec<Vec<String>> {
 /// Safe local headless CSV reader returning `{ headers, rows, truncated }`.
 /// `max_rows` is clamped to at most 200 data rows.
 pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
+    let home = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .ok_or("Missing user profile")?;
+    let roots = ["Documents", "Downloads", "Desktop"].map(|dir| home.join(dir));
+    read_csv_under(path, max_rows, &roots)
+}
+
+fn read_csv_under(
+    path: &str,
+    max_rows: usize,
+    roots: &[std::path::PathBuf],
+) -> Result<Value, String> {
     let trimmed = path.trim();
+    if trimmed.starts_with(['\\', '/'])
+        || trimmed.chars().skip(2).any(|c| c == ':')
+        || !Path::new(trimmed).is_absolute()
+    {
+        return Err("CSV requires a local absolute path".into());
+    }
     if trimmed.is_empty() {
         return Err("CSV path must not be empty.".into());
     }
@@ -140,6 +158,20 @@ pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
     if !is_csv {
         return Err(format!("Only .csv files are supported (got '{trimmed}')."));
     }
+    let canonical = file_path
+        .canonicalize()
+        .map_err(|err| format!("Failed to read CSV file: {err}"))?;
+    if !roots.iter().any(|root| {
+        root.canonicalize()
+            .is_ok_and(|dir| canonical.starts_with(dir))
+    }) || !canonical
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        || !canonical.is_file()
+    {
+        return Err("CSV must be in Documents, Downloads or Desktop".into());
+    }
+    let file_path = &canonical;
     let meta = std::fs::metadata(file_path)
         .map_err(|err| format!("Failed to read CSV file '{trimmed}': {err}"))?;
     if meta.len() > MAX_CSV_BYTES {
@@ -323,7 +355,9 @@ mod tests {
         std::fs::write(&path, csv).expect("write temp csv");
 
         let path_str = path.to_str().unwrap();
-        let limited = office_read_csv(path_str, 2).expect("read csv with limit 2");
+        let roots = [std::env::temp_dir()];
+        assert!(read_csv_under(path_str, 2, &[]).is_err());
+        let limited = read_csv_under(path_str, 2, &roots).expect("read csv with limit 2");
         assert_eq!(limited["headers"], json!(["name", "note", "amount"]));
         assert_eq!(limited["rows"].as_array().unwrap().len(), 2);
         assert_eq!(
@@ -332,7 +366,7 @@ mod tests {
         );
         assert_eq!(limited["truncated"], true);
 
-        let clamped = office_read_csv(path_str, 500).expect("read csv clamped to 200");
+        let clamped = read_csv_under(path_str, 500, &roots).expect("read csv clamped to 200");
         assert_eq!(clamped["rows"].as_array().unwrap().len(), 200);
         assert_eq!(clamped["truncated"], true);
 

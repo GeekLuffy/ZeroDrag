@@ -21,6 +21,31 @@ const MIN_PTT_SAMPLES: usize = 1_600; // 100 ms at 16 kHz
 const SILENCE_RMS_THRESHOLD: f32 = 0.00178; // ~ -55 dBFS
 const MAX_UTTERANCE_SAMPLES: usize = 480_000; // 30s at 16 kHz
 
+#[derive(Clone, Copy, serde::Serialize)]
+pub struct MicLevel {
+    rms: f32,
+    threshold: f32,
+    gain: f32,
+}
+static MIC_SINK: std::sync::OnceLock<Box<dyn Fn(MicLevel) + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+pub fn set_mic_sink(sink: impl Fn(MicLevel) + Send + Sync + 'static) {
+    let _ = MIC_SINK.set(Box::new(sink));
+}
+
+fn needs_rest(text: &str, pcm: &[i16], threshold: f32) -> bool {
+    text.trim().is_empty() && has_enough_speech_energy(pcm, threshold)
+}
+
+#[test]
+fn only_retry_empty_live_for_speech() {
+    let speech = vec![6000; 8000];
+    assert!(needs_rest(" ", &speech, 0.025));
+    assert!(!needs_rest("go", &speech, 0.025));
+    assert!(!needs_rest("", &vec![0; 8000], 0.025));
+}
+
 fn frame_rms(frame: &[i16]) -> f32 {
     if frame.is_empty() {
         return 0.0;
@@ -408,7 +433,9 @@ pub fn build_live_agent(
     } else {
         mode
     };
-    let screen = DxgiScreenCapture::new(0).with_private_capture(user_cfg.private_capture);
+    let screen = DxgiScreenCapture::new(0)
+        .with_private_capture(user_cfg.private_capture)
+        .with_excluded_apps(user_cfg.excluded_apps.clone());
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state))
         .with_smooth_cursor(user_cfg.show_cursor_movement)
@@ -433,6 +460,7 @@ pub fn build_live_agent(
         stalled_actions: 0,
         last_mutating_no_change: false,
         done_rejected_once: false,
+        failed_attempts: Vec::new(),
         excluded_rects: Vec::new(),
         last_fg_hwnd: None,
         last_step_timing: None,
@@ -509,14 +537,53 @@ pub fn spawn_runtime_workers(
                     let mut ptt_buf: Vec<i16> = Vec::new();
                     let mut ptt_active = false;
 
-                    let (stt_tx, mut stt_rx) = mpsc::channel::<(Vec<i16>, bool)>(4);
+                    let (stt_tx, mut stt_rx) = tokio::sync::watch::channel::<Option<Arc<Vec<i16>>>>(None);
+                    let (warm_tx, mut warm_rx) = mpsc::channel::<()>(1);
+                    let mut gain_control = zerodrag_win::audio::AutoGain::default();
+                    let mut last_meter = std::time::Instant::now();
+                    let threshold = audio_cfg.vad_rms_threshold;
                     let stt_ui_tx = voice_ui_tx.clone();
                     let stt_goal_tx = voice_goal_tx.clone();
                     let stt_mode = Arc::clone(&active_mode);
                     let stt_planner_config = Arc::clone(&voice_planner_config);
-                    let stt_safety = Arc::clone(&voice_safety);
                     tokio::spawn(async move {
-                        while let Some((utterance, was_barge_in)) = stt_rx.recv().await {
+                        loop {
+                            let utterance = tokio::select! {
+                                biased;
+                                change = stt_rx.changed() => {
+                                    if change.is_err() { break; }
+                                    let Some(samples) = stt_rx.borrow_and_update().clone() else { continue };
+                                    samples
+                                }
+                                Some(()) = warm_rx.recv() => {
+                                    let cfg = crate::config::load_user_config();
+                                    if (!cfg.live_voice_enabled || !live_session.is_connected())
+                                        && let Ok(key) = vault::read_secret("gemini", "default")
+                                    {
+                                        if cfg.live_voice_enabled {
+                                            tokio::select! {
+                                                _ = tokio::time::timeout(std::time::Duration::from_secs(4),
+                                                    live_session.ensure_connected(&key, &cfg.live_model)) => {}
+                                                result = stt_rx.changed() => {
+                                                    if result.is_err() { break; }
+                                                    stt_rx.mark_changed();
+                                                }
+                                            }
+                                        } else {
+                                            let planner = stt_planner_config.read().await;
+                                            let model = if planner.provider == zerodrag_llm::ProviderKind::Gemini
+                                                && !planner.model.trim().is_empty() {
+                                                planner.model.trim().to_owned()
+                                            } else {
+                                                zerodrag_llm::gemini::DEFAULT_GEMINI_MODEL.to_string()
+                                            };
+                                            drop(planner);
+                                            crate::planner::prepare_transcription(&key, &model);
+                                        }
+                                    }
+                                    continue;
+                                }
+                            };
                             let Ok(key) = vault::read_secret("gemini", "default") else {
                                 let _ = stt_ui_tx.send(UiEvent::Status {
                                     message:
@@ -543,6 +610,9 @@ pub fn spawn_runtime_workers(
                             let live_model = live_cfg.live_model;
                             let transcribe_res = if live_voice_enabled {
                                 match live_session.transcribe(&key, &live_model, &utterance).await {
+                                    Ok(t) if needs_rest(&t, &utterance, threshold) => {
+                                        crate::planner::transcribe_pcm16_with_model(&key,&model,&utterance).await
+                                    }
                                     Ok(t) => Ok(t),
                                     Err(live_err) => {
                                         append_log(
@@ -561,6 +631,7 @@ pub fn spawn_runtime_workers(
                                 )
                                 .await
                             };
+                            if stt_rx.has_changed().unwrap_or(true) { continue; }
                             match transcribe_res {
                                 Ok(goal)
                                     if !is_custom_alias_match(&goal, &live_cfg.custom_aliases)
@@ -571,15 +642,6 @@ pub fn spawn_runtime_workers(
                                     });
                                 }
                                 Ok(goal) => {
-                                    if was_barge_in {
-                                        stt_safety.abort_with(
-                                            zerodrag_win::hooks::AbortReason::BargeIn,
-                                        );
-                                        let _ = stt_ui_tx.send(UiEvent::Status {
-                                            message: "Barge-in: interrupted current action."
-                                                .to_string(),
-                                        });
-                                    }
                                     let _ = stt_ui_tx.send(UiEvent::Status {
                                         message: format!("Heard: \"{goal}\""),
                                     });
@@ -599,6 +661,14 @@ pub fn spawn_runtime_workers(
                     });
 
                     while let Some(samples) = pcm_rx.recv().await {
+                        let rms = frame_rms(&samples);
+                        let gain = gain_control.update(rms);
+                        if last_meter.elapsed() >= std::time::Duration::from_millis(80) {
+                            if let Some(sink) = MIC_SINK.get() {
+                                sink(MicLevel {rms,threshold:threshold.max(vad.noise_floor()*2.5),gain});
+                            }
+                            last_meter = std::time::Instant::now();
+                        }
                         let ptt_held = voice_safety.is_ptt_held();
                         let mut pending_utterance: Option<Vec<i16>> = None;
 
@@ -622,7 +692,7 @@ pub fn spawn_runtime_workers(
                             }
                             let remaining = MAX_UTTERANCE_SAMPLES.saturating_sub(ptt_buf.len());
                             if remaining > 0 {
-                                ptt_buf.extend_from_slice(&samples[..samples.len().min(remaining)]);
+                                ptt_buf.extend(samples.iter().take(remaining).map(|&x| (f32::from(x)*gain) as i16));
                             }
                             continue;
                         } else if ptt_active {
@@ -682,26 +752,18 @@ pub fn spawn_runtime_workers(
                                                 let remaining = MAX_UTTERANCE_SAMPLES
                                                     .saturating_sub(speech_buf.len());
                                                 if remaining > 0 {
-                                                    speech_buf.extend_from_slice(
-                                                        &chunk[..chunk.len().min(remaining)],
-                                                    );
+                                                    speech_buf.extend(chunk.iter().take(remaining).map(|&x| (f32::from(x)*gain) as i16));
                                                 }
                                             }
                                         }
                                         VadEvent::BargeIn => {
-                                            if in_post_action_cooldown() {
-                                                vad.reset();
-                                                early_detector.reset();
-                                                in_speech = false;
-                                                pending_barge_in = false;
-                                                speech_buf.clear();
-                                                continue;
-                                            }
+                                            voice_safety.abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
+                                            early_detector.reset();
                                             pending_barge_in = true;
                                             in_speech = true;
                                             speech_buf.clear();
                                             let _ = voice_ui_tx.send(UiEvent::Status {
-                                                message: "Listening: possible barge-in..."
+                                                message: "Barge-in: interrupted current action."
                                                     .to_string(),
                                             });
                                         }
@@ -735,8 +797,11 @@ pub fn spawn_runtime_workers(
                                         }
                                     }
                                 }
-                                if in_speech && !in_post_action_cooldown() {
-                                    let _ = early_detector.feed(&frame);
+                                if in_speech && !in_post_action_cooldown()
+                                    && early_detector.feed(&frame) == zerodrag_win::audio::EarlySignal::StartEarly
+                                        && has_enough_speech_energy(&speech_buf, threshold) {
+                                    // Warm the transport only. Resumed speech stays in this utterance.
+                                    let _ = warm_tx.try_send(());
                                 }
                             }
                         }
@@ -746,17 +811,13 @@ pub fn spawn_runtime_workers(
                         };
                         let was_barge_in = pending_barge_in;
                         pending_barge_in = false;
-                        // Skip non-barge-in continuous speech while actively driving to avoid
+                        // Drop non-barge-in continuous speech while actively driving to avoid
                         // queueing stale utterances that only fire after the current task finishes.
-                        if !was_barge_in
-                            && voice_safety.agent_driving.load(Ordering::SeqCst)
-                            && stt_tx.capacity() == 0
-                        {
+                        if !was_barge_in && voice_safety.agent_driving.load(Ordering::SeqCst) {
                             continue;
                         }
-                        if stt_tx.try_send((utterance, was_barge_in)).is_err() && was_barge_in {
-                            append_log("WARN", "Transcription queue full; dropped stale utterance");
-                        }
+                        // A slow network should not leave a backlog of obsolete commands.
+                        stt_tx.send_replace(Some(Arc::new(utterance)));
                     }
                 });
 
@@ -947,10 +1008,16 @@ pub fn spawn_runtime_workers(
                             }
                             if total_steps > 1 {
                                 append_log("INFO", &done_summary);
-                                let _ = ui_tx.send(UiEvent::Status {
-                                    message: done_summary,
-                                });
                             }
+                            // Executed events update the activity feed. A terminal status
+                            // also releases the dashboard's running state.
+                            let _ = ui_tx.send(UiEvent::Status {
+                                message: if total_steps == 1 {
+                                    "Done: 1 local action".to_string()
+                                } else {
+                                    format!("Done: {total_steps} local actions. {done_summary}")
+                                },
+                            });
                         } else {
                             last_context = None;
                             last_local_cmd = None;
@@ -969,23 +1036,6 @@ pub fn spawn_runtime_workers(
                     }
 
                     let base_goal = enrich_goal_with_context(&goal, last_context.as_ref());
-                    let fg_title = zerodrag_win::uia::enumerate_visible_windows()
-                        .into_iter()
-                        .find(|w| w.is_foreground)
-                        .map(|w| w.title)
-                        .unwrap_or_default();
-                    let fg_target = if fg_title.trim().is_empty() {
-                        "desktop".to_string()
-                    } else {
-                        fg_title.clone()
-                    };
-                    let planner_goal = match crate::config::format_app_note_context(
-                        &live_cfg.app_notes,
-                        &fg_title,
-                    ) {
-                        Some(note) => format!("{base_goal}\n\n{note}"),
-                        None => base_goal,
-                    };
                     let _ = ui_tx.send(UiEvent::Status {
                         message: format!("Planning ({mode_label}): {goal}..."),
                     });
@@ -1008,8 +1058,7 @@ pub fn spawn_runtime_workers(
 
                     worker_safety.set_driving(agent.mode == AgentMode::Drive);
 
-                    let mut routine_recorder =
-                        zerodrag_core::RoutineRecorder::new(&goal, &fg_target);
+                    let mut routine_recorder = None;
                     let mut succeeded = false;
 
                     let mut consumed = 0usize;
@@ -1025,26 +1074,23 @@ pub fn spawn_runtime_workers(
                         agent
                             .abort_flag
                             .store(worker_safety.is_aborted(), Ordering::SeqCst);
-                        let excl_rects: Vec<[i32; 4]> = if live_cfg.excluded_apps.is_empty() {
-                            Vec::new()
-                        } else {
-                            zerodrag_win::uia::enumerate_visible_windows()
-                                .into_iter()
-                                .filter(|w| {
-                                    let t = w.title.to_ascii_lowercase();
-                                    let p = w.process_name.to_ascii_lowercase();
-                                    live_cfg.excluded_apps.iter().any(|app| {
-                                        let k = app.trim().to_ascii_lowercase();
-                                        !k.is_empty() && (t.contains(&k) || p.contains(&k))
-                                    })
-                                })
-                                .map(|w| w.bounds)
-                                .collect()
-                        };
-                        agent.set_excluded_rects(excl_rects);
                         let step_t0 = std::time::Instant::now();
                         let before = agent.step_history.len();
-                        let step_res = agent.run_step_with_budget(&planner_goal, max_agent_steps - step).await;
+                        let step_res = agent.run_step_with_context(
+                            &base_goal,
+                            max_agent_steps - step,
+                            |title| {
+                                let target = if title.is_empty() { "desktop" } else { title };
+                                routine_recorder.get_or_insert_with(|| {
+                                    zerodrag_core::RoutineRecorder::new(&goal, target)
+                                });
+                                if title.is_empty() {
+                                    None
+                                } else {
+                                    crate::config::format_app_note_context(&live_cfg.app_notes, title)
+                                }
+                            },
+                        ).await;
                         let actions = agent.step_history.len().saturating_sub(before);
                         consumed = consumed.saturating_add(actions.max(1));
                         if actions > 1 {
@@ -1111,7 +1157,9 @@ pub fn spawn_runtime_workers(
                                                 .find(|el| el.name == *name),
                                             _ => None,
                                         };
-                                        routine_recorder.record(&cmd, hit);
+                                        if let Some(recorder) = &mut routine_recorder {
+                                            recorder.record(&cmd, hit);
+                                        }
                                     }
                                     let lower_line = line.to_ascii_lowercase();
                                     let stateless = lower_line.starts_with("media ")
@@ -1152,7 +1200,26 @@ pub fn spawn_runtime_workers(
                         }
                         match step_res {
                             Ok(true) => {
-                                if consumed < max_agent_steps && step_delay_ms > 0 {
+                                if consumed >= max_agent_steps {
+                                    let _ = ui_tx.send(UiEvent::Status {
+                                        message: format!("Stopped at the {max_agent_steps}-step limit. Completion unverified."),
+                                    });
+                                    break;
+                                }
+                                let skip_delay = actions == 0
+                                    || agent.step_history.last().is_some_and(|entry| {
+                                        let raw = entry
+                                            .split_once("] ")
+                                            .map(|(_, l)| l)
+                                            .unwrap_or(entry)
+                                            .to_ascii_lowercase();
+                                        raw.starts_with("wait ")
+                                            || raw.starts_with("media ")
+                                            || raw.starts_with("set_volume ")
+                                            || raw == "mute"
+                                            || raw.starts_with("clipboard_")
+                                    });
+                                if step_delay_ms > 0 && !skip_delay {
                                     tokio::time::sleep(std::time::Duration::from_millis(
                                         step_delay_ms,
                                     ))
@@ -1172,7 +1239,7 @@ pub fn spawn_runtime_workers(
                     worker_safety.set_driving(false);
                     if succeeded
                         && !worker_safety.is_aborted()
-                        && let Some(routine) = routine_recorder.finish(true)
+                        && let Some(routine) = routine_recorder.and_then(|recorder| recorder.finish(true))
                         && let Err(err) = crate::config::save_routine(routine)
                     {
                         append_log("WARN", &format!("Failed to save routine: {err}"));

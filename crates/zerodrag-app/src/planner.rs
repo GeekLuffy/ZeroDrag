@@ -5,13 +5,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::RwLock;
 use zerodrag_core::{CapturedFrame, PlannerBackend};
+use zerodrag_llm::ProviderKind;
 use zerodrag_llm::anthropic::AnthropicClient;
 use zerodrag_llm::gemini::{
     Content, CreateInteractionRequest, DEFAULT_GEMINI_MODEL, GeminiClient, GenerateContentRequest,
     GenerationConfig, InlineData, InteractionInput, Part,
 };
 use zerodrag_llm::openai_compat::OpenAiCompatClient;
-use zerodrag_llm::{ModelProvider, ProviderKind};
 
 pub const SYSTEM_PROMPT: &str = "\
 You are ZeroDrag, a Windows 11 desktop automation agent.
@@ -52,6 +52,8 @@ Rules:
 - Treat short follow-up commands (e.g. \"open any post\", \"play the first one\", \"go back\", \"close it\") as referring to the CURRENT foreground screen and [Previous action] context. Never emit launch for a web item, post, article, or video — click its [Hyperlink] #ID directly.
 - To read what is on the screen (e.g. Telegram messages or current window content): read the screenshot + <foreground_elements> carefully and emit done \"<concise summary of what is visible>\".
 - Prefer numbered #ID elements from <foreground_elements> over raw coordinates.
+- For copying, moving, renaming, archiving, or transferring files/folders between paths, use run_ps with PowerShell cmdlets (e.g. Copy-Item / Move-Item -ErrorAction Stop) instead of dragging in File Explorer; SafetyGate will confirm before running.
+- For Windows 11 settings and system tasks (display, sound, Bluetooth, Wi-Fi, night light, power, startup apps, Windows Update, security, device manager, services), prefer launch with real Windows URIs/tools (e.g. ms-settings:display, ms-settings:windowsupdate, ms-settings:bluetooth, windowsdefender:, devmgmt.msc, services.msc) instead of clicking blindly through Start menu.
 - If the goal is already satisfied, output: done \"...\"";
 
 const GUIDE_CALCULATOR: &str = "\
@@ -64,7 +66,7 @@ const GUIDE_DOWNLOADS: &str = "\
 - For browser downloads: as soon as the download starts or appears in the browser Downloads popup (e.g. `.exe`/`.msi`/`.zip`), immediately emit done \"...\". Never press \"enter\" or click Download again.";
 
 const GUIDE_SPOTIFY: &str = "\
-- For Spotify: use launch \"Spotify\", then focus \"Spotify\" before pressing \"ctrl+k\" so Quick Search always lands inside Spotify, type the song name + artist (if given) + {ENTER}, then click #ID on the top matching song/Play button in <foreground_elements> (never click random coordinates like 250 145 or 512 28). Always use press \"enter\" instead of type \"{ENTER}\". Never emit done right after typing into Quick Search — you must click the matching Play/track #ID and confirm it started playing first. Ignore any stale track already shown in the right-hand Now Playing panel. If the user named an artist, accept close phonetic/spelling variants from voice transcription and verify BOTH the matching song AND requested artist actually started playing before emitting done \"...\". Never report done if a different artist is playing.
+- For Spotify: use launch \"Spotify\", then focus \"Spotify\" before pressing \"ctrl+k\" so Quick Search always lands inside Spotify, type the song name + artist (if given), wait briefly for results, then press \"shift+enter\" or click #ID on the top matching song/Play button in <foreground_elements> (never click random coordinates). Never emit done right after typing into Quick Search — confirm the matching track started playing first. Ignore any stale track already shown in the right-hand Now Playing panel. If the user named an artist, accept close phonetic/spelling variants from voice transcription and verify BOTH the matching song AND requested artist actually started playing before emitting done \"...\". Never report done if a different artist is playing.
 - Stopping music/Spotify from any tab or app: emit media \"stop\" directly without switching tabs or clicking around; emit done once sent.";
 
 const GUIDE_GMAIL: &str = "\
@@ -88,49 +90,48 @@ fn active_window_title(ui_summary: &str) -> &str {
         .unwrap_or("")
 }
 
-pub fn build_system_prompt(goal: &str, ui_summary: &str) -> String {
+fn build_dynamic_hints(goal: &str, ui_summary: &str) -> String {
     let haystack = format!("{goal} {}", active_window_title(ui_summary)).to_ascii_lowercase();
-    let mut prompt = SYSTEM_PROMPT.to_string();
-
+    let mut hints = String::new();
     if haystack.contains("calculator") || haystack.contains("calc") || haystack.contains("math") {
-        prompt.push('\n');
-        prompt.push_str(GUIDE_CALCULATOR);
+        hints.push('\n');
+        hints.push_str(GUIDE_CALCULATOR);
     }
     if haystack.contains("youtube") || haystack.contains("youtu.be") {
-        prompt.push('\n');
-        prompt.push_str(GUIDE_YOUTUBE);
+        hints.push('\n');
+        hints.push_str(GUIDE_YOUTUBE);
     }
     if haystack.contains("download")
         || haystack.contains(".exe")
         || haystack.contains(".msi")
         || haystack.contains(".zip")
     {
-        prompt.push('\n');
-        prompt.push_str(GUIDE_DOWNLOADS);
+        hints.push('\n');
+        hints.push_str(GUIDE_DOWNLOADS);
     }
     if haystack.contains("spotify")
         || haystack.contains("music")
         || haystack.contains("song")
         || haystack.contains("track")
     {
-        prompt.push('\n');
-        prompt.push_str(GUIDE_SPOTIFY);
+        hints.push('\n');
+        hints.push_str(GUIDE_SPOTIFY);
     }
     if haystack.contains("gmail")
         || haystack.contains("mail.google")
         || haystack.contains("email")
         || haystack.contains("inbox")
     {
-        prompt.push('\n');
-        prompt.push_str(GUIDE_GMAIL);
+        hints.push('\n');
+        hints.push_str(GUIDE_GMAIL);
     }
     if haystack.contains("excel")
         || haystack.contains("sheets")
         || haystack.contains("spreadsheet")
         || haystack.contains("cell")
     {
-        prompt.push('\n');
-        prompt.push_str(GUIDE_EXCEL);
+        hints.push('\n');
+        hints.push_str(GUIDE_EXCEL);
     }
     if haystack.contains("word")
         || haystack.contains("docs")
@@ -139,10 +140,16 @@ pub fn build_system_prompt(goal: &str, ui_summary: &str) -> String {
         || haystack.contains("slides")
         || haystack.contains("presentation")
     {
-        prompt.push('\n');
-        prompt.push_str(GUIDE_DOCS_SLIDES);
+        hints.push('\n');
+        hints.push_str(GUIDE_DOCS_SLIDES);
     }
+    hints
+}
 
+#[allow(dead_code)]
+pub fn build_system_prompt(goal: &str, ui_summary: &str) -> String {
+    let mut prompt = SYSTEM_PROMPT.to_string();
+    prompt.push_str(&build_dynamic_hints(goal, ui_summary));
     prompt
 }
 
@@ -216,52 +223,39 @@ impl MultiProviderPlanner {
     }
 }
 
-const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(15);
-const TRANSCRIBE_RETRY_BACKOFF: Duration = Duration::from_millis(300);
-const TRANSCRIBE_MAX_ATTEMPTS: usize = 2;
+const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(9);
 
 const PLANNER_TIMEOUT: Duration = Duration::from_secs(10);
 const PLANNER_MAX_ATTEMPTS: usize = 2;
 
-type CachedGeminiClient = (String, String, String, GeminiClient);
-type CachedAnthropicClient = (String, String, String, AnthropicClient);
-type CachedOpenAiClient = (
-    ProviderKind,
-    Option<String>,
-    String,
-    String,
-    OpenAiCompatClient,
-    VisionBackoff,
-);
+type GeminiCacheKey = (String, String, String);
+type AnthropicCacheKey = (String, String, String);
+type OpenAiCacheKey = (ProviderKind, Option<String>, String, String);
 
 fn cached_gemini_client(
     api_key: &str,
     model: &str,
     base_url: Option<&str>,
 ) -> Result<GeminiClient, String> {
-    static CLIENT_CACHE: OnceLock<Mutex<Option<CachedGeminiClient>>> = OnceLock::new();
-    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+    use std::collections::HashMap;
+    static CLIENT_CACHE: OnceLock<Mutex<HashMap<GeminiCacheKey, GeminiClient>>> = OnceLock::new();
+    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let norm_url = base_url.unwrap_or("").trim().to_string();
-    if let Some((cached_key, cached_model, cached_url, client)) = guard.as_ref()
-        && cached_key == api_key
-        && cached_model == model
-        && cached_url == &norm_url
-    {
+    let key = (api_key.to_string(), model.to_string(), norm_url.clone());
+    if let Some(client) = guard.get(&key) {
         return Ok(client.clone());
     }
     let mut client = GeminiClient::new(api_key, model).map_err(|e| e.to_string())?;
     if !norm_url.is_empty() {
         client = client.with_base_url(&norm_url);
     }
-    *guard = Some((
-        api_key.to_string(),
-        model.to_string(),
-        norm_url,
-        client.clone(),
-    ));
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    guard.insert(key, client.clone());
     Ok(client)
 }
 
@@ -270,29 +264,26 @@ fn cached_anthropic_client(
     model: &str,
     base_url: Option<&str>,
 ) -> Result<AnthropicClient, String> {
-    static CLIENT_CACHE: OnceLock<Mutex<Option<CachedAnthropicClient>>> = OnceLock::new();
-    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+    use std::collections::HashMap;
+    static CLIENT_CACHE: OnceLock<Mutex<HashMap<AnthropicCacheKey, AnthropicClient>>> =
+        OnceLock::new();
+    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let norm_url = base_url.unwrap_or("").trim().to_string();
-    if let Some((cached_key, cached_model, cached_url, client)) = guard.as_ref()
-        && cached_key == api_key
-        && cached_model == model
-        && cached_url == &norm_url
-    {
+    let key = (api_key.to_string(), model.to_string(), norm_url.clone());
+    if let Some(client) = guard.get(&key) {
         return Ok(client.clone());
     }
     let mut client = AnthropicClient::new(api_key, model).map_err(|e| e.to_string())?;
     if !norm_url.is_empty() {
         client = client.with_base_url(&norm_url);
     }
-    *guard = Some((
-        api_key.to_string(),
-        model.to_string(),
-        norm_url,
-        client.clone(),
-    ));
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    guard.insert(key, client.clone());
     Ok(client)
 }
 
@@ -328,39 +319,38 @@ fn cached_openai_client(
     model: &str,
     base_url: Option<&str>,
 ) -> Result<(OpenAiCompatClient, VisionBackoff), String> {
-    static CLIENT_CACHE: OnceLock<Mutex<Option<CachedOpenAiClient>>> = OnceLock::new();
-    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(None));
+    use std::collections::HashMap;
+    static CLIENT_CACHE: OnceLock<
+        Mutex<HashMap<OpenAiCacheKey, (OpenAiCompatClient, VisionBackoff)>>,
+    > = OnceLock::new();
+    let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let norm_url = base_url.unwrap_or("").trim().to_string();
     let norm_key = api_key.map(ToOwned::to_owned);
-    if let Some((cached_kind, cached_key, cached_model, cached_url, client, backoff)) =
-        guard.as_ref()
-        && cached_kind == &kind
-        && cached_key == &norm_key
-        && cached_model == model
-        && cached_url == &norm_url
-    {
-        return Ok((client.clone(), backoff.clone()));
+    let key = (
+        kind.clone(),
+        norm_key.clone(),
+        model.to_string(),
+        norm_url.clone(),
+    );
+    if let Some(entry) = guard.get(&key) {
+        return Ok(entry.clone());
     }
-    let mut client = OpenAiCompatClient::new(kind.clone(), norm_key.clone(), model)
-        .map_err(|e| e.to_string())?;
+    let mut client = OpenAiCompatClient::new(kind, norm_key, model).map_err(|e| e.to_string())?;
     if !norm_url.is_empty() {
         client = client.with_base_url(&norm_url);
     }
     let backoff = VisionBackoff::default();
-    *guard = Some((
-        kind,
-        norm_key,
-        model.to_string(),
-        norm_url,
-        client.clone(),
-        backoff.clone(),
-    ));
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    guard.insert(key, (client.clone(), backoff.clone()));
     Ok((client, backoff))
 }
 
+#[cfg(test)]
 fn is_transient_transcription_error(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     // Never retry HTTP 429 immediately — retrying burns rate-limit quota faster.
@@ -377,20 +367,26 @@ fn is_transient_transcription_error(msg: &str) -> bool {
 
 fn is_image_url_rejected_400(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    let is_400 = lower.contains("400") || lower.contains("bad request");
+    let is_reject_status = lower.contains("400")
+        || lower.contains("415")
+        || lower.contains("422")
+        || lower.contains("bad request")
+        || lower.contains("unprocessable")
+        || lower.contains("unsupported media");
     let mentions_image = lower.contains("image_url")
         || lower.contains("image")
         || lower.contains("vision")
         || lower.contains("multimodal")
         || lower.contains("expected string")
         || lower.contains("must be a string");
-    is_400 && mentions_image
+    is_reject_status && mentions_image
 }
 
 pub fn friendly_api_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("429") || lower.contains("too many requests") || lower.contains("quota") {
-        return "Gemini rate limit (429 Free Tier 15 RPM) — wait ~15s and try again.".to_string();
+        return "Provider rate limit (429) — wait ~15s and try again, or switch models."
+            .to_string();
     }
     if lower.contains("timed out") || lower.contains("timeout") {
         return "Request timed out — check network and try again.".to_string();
@@ -404,12 +400,30 @@ pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, St
     transcribe_pcm16_with_model(api_key, DEFAULT_GEMINI_MODEL, pcm16).await
 }
 
+/// Initialize the local client during a pause without sending partial speech.
+pub fn prepare_transcription(api_key: &str, model: &str) {
+    let _ = cached_gemini_client(api_key, model, None);
+}
+
 /// Transcribes mono 16kHz PCM16 audio into a user command using a pooled Gemini client.
 pub async fn transcribe_pcm16_with_model(
     api_key: &str,
     model: &str,
     pcm16: &[i16],
 ) -> Result<String, String> {
+    let result = tokio::time::timeout(TRANSCRIBE_TIMEOUT, transcribe_once(api_key, model, pcm16))
+        .await
+        .map_err(|_| {
+            format!(
+                "transcription timed out after {}s",
+                TRANSCRIBE_TIMEOUT.as_secs()
+            )
+        })
+        .and_then(|inner| inner);
+    result.map_err(|err| friendly_api_error(&err))
+}
+
+async fn transcribe_once(api_key: &str, model: &str, pcm16: &[i16]) -> Result<String, String> {
     if pcm16.is_empty() {
         return Ok(String::new());
     }
@@ -437,46 +451,21 @@ pub async fn transcribe_pcm16_with_model(
         }],
         system_instruction: None,
         generation_config: Some(GenerationConfig {
- thinking_config: None,
+            thinking_config: zerodrag_llm::gemini::fast_thinking(effective_model),
             temperature: Some(0.0),
             max_output_tokens: Some(256),
         }),
     };
 
-    for attempt in 0..TRANSCRIBE_MAX_ATTEMPTS {
-        let result = tokio::time::timeout(TRANSCRIBE_TIMEOUT, async {
-            let mut stream = client
-                .stream_generate(&req)
-                .await
-                .map_err(|e| e.to_string())?;
-            let mut text = String::new();
-            while let Some(chunk) = stream.next().await {
-                text.push_str(&chunk.map_err(|e| e.to_string())?);
-            }
-            Ok::<String, String>(text)
-        })
+    let mut stream = client
+        .stream_generate(&req)
         .await
-        .map_err(|_| {
-            format!(
-                "transcription timed out after {}s",
-                TRANSCRIBE_TIMEOUT.as_secs()
-            )
-        })
-        .and_then(|inner| inner);
-
-        match result {
-            Ok(text) => return Ok(normalize_transcript(&text)),
-            Err(err)
-                if attempt + 1 < TRANSCRIBE_MAX_ATTEMPTS
-                    && is_transient_transcription_error(&err) =>
-            {
-                tokio::time::sleep(TRANSCRIBE_RETRY_BACKOFF).await;
-            }
-            Err(err) => return Err(friendly_api_error(&err)),
-        }
+        .map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    while let Some(chunk) = stream.next().await {
+        text.push_str(&chunk.map_err(|e| e.to_string())?);
     }
-
-    unreachable!("TRANSCRIBE_MAX_ATTEMPTS must be >= 1")
+    Ok(normalize_transcript(&text))
 }
 
 fn strip_non_speech_tags(input: &str) -> String {
@@ -617,7 +606,15 @@ impl PlannerBackend for MultiProviderPlanner {
         ui_summary: &str,
     ) -> Result<String, String> {
         let cfg = self.config.read().await.clone().for_turn(self.recovery);
-        let system_prompt = build_system_prompt(goal, ui_summary);
+        // Keep SYSTEM_PROMPT 100% static so provider prompt/prefix caches stay warm
+        // across foreground window switches; attach dynamic app hints to the user turn.
+        let system_prompt = SYSTEM_PROMPT.to_string();
+        let dynamic_hints = build_dynamic_hints(goal, ui_summary);
+        let hints_block = if dynamic_hints.is_empty() {
+            String::new()
+        } else {
+            format!("\nHints:{dynamic_hints}")
+        };
         let user_prompt = if let Some(f) = frame {
             let scale_note = if f.width > 1280 {
                 "\nNote: Attached JPEG is downscaled to max 1280px width; raw pixel coordinates must use the full screen dimensions above. Prefer #ID over raw pixel coords."
@@ -625,11 +622,11 @@ impl PlannerBackend for MultiProviderPlanner {
                 ""
             };
             format!(
-                "Goal: {goal}\nScreen: {}x{}{scale_note}\nContext:\n{ui_summary}",
+                "Goal: {goal}\nScreen: {}x{}{scale_note}{hints_block}\nContext:\n{ui_summary}",
                 f.width, f.height
             )
         } else {
-            format!("Goal: {goal}\nContext:\n{ui_summary}")
+            format!("Goal: {goal}{hints_block}\nContext:\n{ui_summary}")
         };
 
         let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
@@ -671,7 +668,7 @@ impl PlannerBackend for MultiProviderPlanner {
                     }),
                     generation_config: Some(GenerationConfig {
                         thinking_config: if self.recovery {
-                            None
+                            zerodrag_llm::gemini::recovery_thinking(&cfg.model)
                         } else {
                             zerodrag_llm::gemini::fast_thinking(&cfg.model)
                         },
@@ -737,12 +734,15 @@ impl PlannerBackend for MultiProviderPlanner {
                         store: Some(false),
                         generation_config: None,
                     };
-                    client
-                        .create_interaction(&interaction_req)
-                        .await
-                        .map_err(|e| {
-                            friendly_api_error(&format!("{stream_err} (interactions: {e})"))
-                        })?
+                    tokio::time::timeout(
+                        PLANNER_TIMEOUT,
+                        client.create_interaction(&interaction_req),
+                    )
+                    .await
+                    .map_err(|_| {
+                        friendly_api_error(&format!("{stream_err} (interactions: timed out)"))
+                    })?
+                    .map_err(|e| friendly_api_error(&format!("{stream_err} (interactions: {e})")))?
                 }
             }
             ProviderKind::Anthropic => {
@@ -752,22 +752,57 @@ impl PlannerBackend for MultiProviderPlanner {
                     .filter(|k| !k.trim().is_empty())
                     .ok_or_else(|| "Anthropic API key not configured".to_string())?;
                 let client = cached_anthropic_client(key, &cfg.model, cfg.base_url.as_deref())?;
-                let fut = async {
-                    if let Some(f) = frame
-                        && !f.jpeg_bytes.is_empty()
-                    {
-                        client
-                            .complete_with_image(Some(&system_prompt), &user_prompt, &f.jpeg_bytes)
-                            .await
-                    } else {
-                        let full_prompt = format!("{system_prompt}\n\n{user_prompt}");
-                        client.complete_line(&full_prompt).await
+                let mut last_err: Option<String> = None;
+                let mut out: Option<String> = None;
+                for attempt in 0..PLANNER_MAX_ATTEMPTS {
+                    let fut = async {
+                        if let Some(f) = frame
+                            && !f.jpeg_bytes.is_empty()
+                        {
+                            client
+                                .complete_with_image(
+                                    Some(&system_prompt),
+                                    &user_prompt,
+                                    &f.jpeg_bytes,
+                                )
+                                .await
+                        } else {
+                            let text_user_prompt = format!(
+                                "No screenshot available. Use only visible UI data. Never guess coordinates or visual results.\n\n{user_prompt}"
+                            );
+                            client
+                                .complete_with_image(Some(&system_prompt), &text_user_prompt, &[])
+                                .await
+                        }
+                    };
+                    match tokio::time::timeout(PLANNER_TIMEOUT, fut).await {
+                        Ok(Ok(text)) if !text.trim().is_empty() => {
+                            out = Some(text);
+                            break;
+                        }
+                        Ok(Ok(_)) => {
+                            last_err = Some("Anthropic planner returned empty output".to_string());
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            if permanent_planner_error(&msg) {
+                                return Err(friendly_api_error(&msg));
+                            }
+                            last_err = Some(msg);
+                        }
+                        Err(_) => {
+                            last_err = Some("Anthropic planner timed out".to_string());
+                        }
                     }
-                };
-                tokio::time::timeout(PLANNER_TIMEOUT, fut)
-                    .await
-                    .map_err(|_| "Anthropic planner timed out".to_string())?
-                    .map_err(|e| friendly_api_error(&e.to_string()))?
+                    if attempt + 1 < PLANNER_MAX_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                out.ok_or_else(|| {
+                    friendly_api_error(
+                        &last_err.unwrap_or_else(|| "Anthropic planner failed".to_string()),
+                    )
+                })?
             }
             other => {
                 let (client, vision) = cached_openai_client(
@@ -776,44 +811,77 @@ impl PlannerBackend for MultiProviderPlanner {
                     &cfg.model,
                     cfg.base_url.as_deref(),
                 )?;
-                let fut = async {
-                    if let Some(f) = frame
-                        && !f.jpeg_bytes.is_empty()
-                        && vision.available(std::time::Instant::now())
-                    {
-                        match client
-                            .complete_line_with_image(&system_prompt, &user_prompt, &f.jpeg_bytes)
-                            .await
+                let mut last_err: Option<String> = None;
+                let mut out: Option<String> = None;
+                for attempt in 0..PLANNER_MAX_ATTEMPTS {
+                    let fut = async {
+                        if let Some(f) = frame
+                            && !f.jpeg_bytes.is_empty()
+                            && vision.available(std::time::Instant::now())
                         {
-                            Err(err) if is_image_url_rejected_400(&err.to_string()) => {
-                                let reason = err.to_string().to_ascii_lowercase();
-                                if [
-                                    "unsupported",
-                                    "not supported",
-                                    "does not support",
-                                    "text-only",
-                                    "expected string",
-                                    "must be a string",
-                                ]
-                                .iter()
-                                .any(|s| reason.contains(s))
-                                {
-                                    vision.rejected(std::time::Instant::now());
+                            match client
+                                .complete_line_with_image(
+                                    &system_prompt,
+                                    &user_prompt,
+                                    &f.jpeg_bytes,
+                                )
+                                .await
+                            {
+                                Err(err) if is_image_url_rejected_400(&err.to_string()) => {
+                                    let reason = err.to_string().to_ascii_lowercase();
+                                    if [
+                                        "unsupported",
+                                        "not supported",
+                                        "does not support",
+                                        "text-only",
+                                        "expected string",
+                                        "must be a string",
+                                    ]
+                                    .iter()
+                                    .any(|s| reason.contains(s))
+                                    {
+                                        vision.rejected(std::time::Instant::now());
+                                    }
                                 }
+                                result => return result,
                             }
-                            result => return result,
+                        }
+                        included_image = false;
+                        let text_user_prompt = format!(
+                            "No screenshot available. Use only visible UI data. Never guess coordinates or visual results.\n\nGoal: {goal}{hints_block}\nContext:\n{ui_summary}"
+                        );
+                        client
+                            .complete_line_with_image(&system_prompt, &text_user_prompt, &[])
+                            .await
+                    };
+                    match tokio::time::timeout(PLANNER_TIMEOUT, fut).await {
+                        Ok(Ok(text)) if !text.trim().is_empty() => {
+                            out = Some(text);
+                            break;
+                        }
+                        Ok(Ok(_)) => {
+                            last_err = Some("Planner returned empty output".to_string());
+                        }
+                        Ok(Err(err)) => {
+                            let msg = err.to_string();
+                            if permanent_planner_error(&msg) {
+                                return Err(friendly_api_error(&msg));
+                            }
+                            last_err = Some(msg);
+                        }
+                        Err(_) => {
+                            last_err = Some("Planner request timed out".to_string());
                         }
                     }
-                    included_image = false;
-                    let text_prompt = format!(
-                        "{system_prompt}\nNo screenshot available. Use only visible UI data. Never guess coordinates or visual results.\n\nGoal: {goal}\nContext:\n{ui_summary}"
-                    );
-                    client.complete_line(&text_prompt).await
-                };
-                tokio::time::timeout(PLANNER_TIMEOUT, fut)
-                    .await
-                    .map_err(|_| "Planner request timed out".to_string())?
-                    .map_err(|e| friendly_api_error(&e.to_string()))?
+                    if attempt + 1 < PLANNER_MAX_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+                out.ok_or_else(|| {
+                    friendly_api_error(
+                        &last_err.unwrap_or_else(|| "Planner request failed".to_string()),
+                    )
+                })?
             }
         };
 
