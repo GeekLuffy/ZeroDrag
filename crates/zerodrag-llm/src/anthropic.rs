@@ -436,28 +436,25 @@ impl<S> SseLineStream<S> {
         }
     }
 
-    fn drain_complete_lines(&mut self) {
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            let mut raw_line: Vec<u8> = self.buffer.drain(..=pos).collect();
-            raw_line.pop();
-            if raw_line.last() == Some(&b'\r') {
-                raw_line.pop();
-            }
-            let line = String::from_utf8_lossy(&raw_line);
-            match parse_anthropic_sse_line(&line, &self.api_key) {
+    fn feed_chunk(&mut self, chunk: &[u8]) {
+        let mut tail = std::mem::take(&mut self.buffer);
+        crate::feed_lines(&mut tail, chunk, |line| {
+            match parse_anthropic_sse_line(line, &self.api_key) {
                 Ok(Some(AnthropicSseEvent::TextDelta(text))) if !text.is_empty() => {
                     self.pending.push_back(Ok(text));
                 }
                 Ok(Some(AnthropicSseEvent::MessageStop)) => {
                     self.finished = true;
-                    break;
+                    return false;
                 }
                 Ok(_) => {}
                 Err(e) => {
                     self.pending.push_back(Err(e));
                 }
             }
-        }
+            !self.finished
+        });
+        self.buffer = tail;
     }
 }
 
@@ -478,8 +475,7 @@ where
 
             match Pin::new(&mut self.inner).poll_next(cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
-                    self.buffer.extend_from_slice(&bytes);
-                    self.drain_complete_lines();
+                    self.feed_chunk(&bytes);
                 }
                 Poll::Ready(Some(Err(e))) => {
                     let err_msg = sanitize_error(&e.to_string(), &self.api_key);
