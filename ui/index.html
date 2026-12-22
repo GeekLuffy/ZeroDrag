@@ -204,8 +204,8 @@
       <!-- Page 2: Execution Trace & Logs (Ctrl+2) -->
       <section id="page-logs" class="page" aria-label="Execution Logs">
         <div class="logs-subtabs" role="tablist" aria-label="Logs view">
-          <button type="button" class="filter-btn logs-subtab active" role="tab" aria-selected="true" data-logs-tab="overview">Overview</button>
-          <button type="button" class="filter-btn logs-subtab" role="tab" aria-selected="false" data-logs-tab="raw">Raw Logs</button>
+          <button type="button" class="logs-subtab active" role="tab" aria-selected="true" data-logs-tab="overview">Overview</button>
+          <button type="button" class="logs-subtab" role="tab" aria-selected="false" data-logs-tab="raw">Raw Logs</button>
         </div>
         <div id="usageShell" class="usage-shell panel" aria-label="Token and Cost Ledger">
           <div class="usage-head">
@@ -249,7 +249,7 @@
           </div>
         </div>
         <div id="rawLogsPanel" class="panel panel-full hidden">
-          <div class="toolbar-row">
+          <div class="toolbar-row logs-toolbar-top">
             <div class="filter-group">
               <button class="filter-btn active" data-filter="all">All</button>
               <button class="filter-btn" data-filter="info">Info</button>
@@ -257,9 +257,11 @@
               <button class="filter-btn" data-filter="abort">Abort</button>
               <button class="filter-btn" data-filter="error">Errors</button>
             </div>
-            <div class="toolbar-right">
-              <input id="logSearchInput" type="text" placeholder="Search logs..." aria-label="Search logs" autocomplete="off" style="width: 150px; padding: 4px 8px; font-size: 11.5px;" />
-              <span id="diskLogPath" class="mono-muted">%LOCALAPPDATA%\ZeroDrag\logs\zerodrag.log</span>
+            <input id="logSearchInput" class="logs-search-input" type="text" placeholder="Search logs..." aria-label="Search logs" autocomplete="off" />
+          </div>
+          <div class="toolbar-meta-row">
+            <span id="diskLogPath" class="mono-muted logs-path-trunc">%LOCALAPPDATA%\ZeroDrag\logs\zerodrag.log</span>
+            <div class="toolbar-actions">
               <button id="refreshLogsBtn" class="btn btn-xs btn-ghost">Refresh</button>
               <button id="openLogDirBtn" class="btn btn-xs btn-ghost">Open Folder</button>
               <button id="copyLogsBtn" class="btn btn-xs btn-ghost">Copy</button>

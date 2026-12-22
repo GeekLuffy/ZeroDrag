@@ -985,10 +985,10 @@
     });
 
     // Logs filters & actions
-    document.querySelectorAll(".filter-btn").forEach((btn) => {
+    document.querySelectorAll(".filter-group .filter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.logFilter = btn.dataset.filter;
-        document.querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".filter-group .filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
         renderStreams();
       });
     });

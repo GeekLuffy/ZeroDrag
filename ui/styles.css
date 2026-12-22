@@ -2423,10 +2423,10 @@ body.hud-mode .brand-menu {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 10.5px;
+  line-height: 1.35;
   color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .usage-bar {
@@ -2784,11 +2784,89 @@ body.hud-mode .route-strip {
 
 .logs-subtabs {
   display: inline-flex;
-  gap: 6px;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
   margin-bottom: 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  width: fit-content;
 }
 
 .logs-subtab {
-  padding: 5px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 5px 14px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
   font-size: 12px;
+  font-weight: 500;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.logs-subtab:hover {
+  color: var(--text-primary);
+}
+
+.logs-subtab.active {
+  background: var(--accent-primary);
+  color: var(--accent-primary-ink, #101010);
+  font-weight: 600;
+}
+
+.logs-toolbar-top {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.logs-search-input {
+  width: 190px;
+  max-width: 100%;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  border-radius: var(--radius-pill);
+}
+
+.toolbar-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.logs-path-trunc {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.toolbar-actions .btn {
+  white-space: nowrap;
+}
+
+#rawLogsPanel {
+  overflow-x: hidden;
+}
+
+.usage-card {
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+
+.usage-card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
 }
