@@ -150,6 +150,7 @@ pub fn build_system_prompt(goal: &str, ui_summary: &str) -> String {
 pub struct PlannerConfig {
     pub provider: ProviderKind,
     pub model: String,
+    pub smart_fallback_model: String,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
 }
@@ -158,6 +159,7 @@ impl Default for PlannerConfig {
     fn default() -> Self {
         Self {
             provider: ProviderKind::Gemini,
+            smart_fallback_model: String::new(),
             model: DEFAULT_GEMINI_MODEL.to_string(),
             api_key: None,
             base_url: None,
@@ -165,13 +167,41 @@ impl Default for PlannerConfig {
     }
 }
 
+impl PlannerConfig {
+    fn for_turn(mut self, recovery: bool) -> Self {
+        if recovery && !self.smart_fallback_model.trim().is_empty() {
+            self.model = self.smart_fallback_model.trim().to_owned();
+        }
+        self
+    }
+}
+
+#[test]
+fn recovery_keeps_provider_and_resumes_fast_slot() {
+    let cfg = PlannerConfig {
+        model: "fast".into(),
+        smart_fallback_model: "smart".into(),
+        ..Default::default()
+    };
+    assert_eq!(cfg.clone().for_turn(true).model, "smart");
+    assert_eq!(cfg.for_turn(false).model, "fast");
+    assert_eq!(
+        PlannerConfig::default().for_turn(true).model,
+        DEFAULT_GEMINI_MODEL
+    );
+}
+
 pub struct MultiProviderPlanner {
+    recovery: bool,
     config: Arc<RwLock<PlannerConfig>>,
 }
 
 impl MultiProviderPlanner {
     pub fn new(config: Arc<RwLock<PlannerConfig>>) -> Self {
-        Self { config }
+        Self {
+            config,
+            recovery: false,
+        }
     }
 
     #[allow(dead_code)]
@@ -179,6 +209,7 @@ impl MultiProviderPlanner {
         Self::new(Arc::new(RwLock::new(PlannerConfig {
             provider: ProviderKind::Gemini,
             model: model.into(),
+            smart_fallback_model: String::new(),
             api_key: Some(api_key.into()),
             base_url: None,
         })))
@@ -406,6 +437,7 @@ pub async fn transcribe_pcm16_with_model(
         }],
         system_instruction: None,
         generation_config: Some(GenerationConfig {
+ thinking_config: None,
             temperature: Some(0.0),
             max_output_tokens: Some(256),
         }),
@@ -567,13 +599,24 @@ fn normalize_plan(raw: &str) -> Result<String, String> {
 
 #[async_trait]
 impl PlannerBackend for MultiProviderPlanner {
+    fn has_smart_fallback(&self) -> bool {
+        !self.recovery
+            && self.config.try_read().is_ok_and(|cfg| {
+                !cfg.smart_fallback_model.trim().is_empty() && cfg.smart_fallback_model != cfg.model
+            })
+    }
+
+    fn set_recovery(&mut self, enabled: bool) {
+        self.recovery = enabled;
+    }
+
     async fn plan_next_line(
         &self,
         goal: &str,
         frame: Option<&CapturedFrame>,
         ui_summary: &str,
     ) -> Result<String, String> {
-        let cfg = self.config.read().await.clone();
+        let cfg = self.config.read().await.clone().for_turn(self.recovery);
         let system_prompt = build_system_prompt(goal, ui_summary);
         let user_prompt = if let Some(f) = frame {
             let scale_note = if f.width > 1280 {
@@ -627,8 +670,13 @@ impl PlannerBackend for MultiProviderPlanner {
                         }],
                     }),
                     generation_config: Some(GenerationConfig {
+                        thinking_config: if self.recovery {
+                            None
+                        } else {
+                            zerodrag_llm::gemini::fast_thinking(&cfg.model)
+                        },
                         temperature: Some(0.0),
-                        max_output_tokens: Some(96),
+                        max_output_tokens: Some(if self.recovery { 1024 } else { 96 }),
                     }),
                 };
 

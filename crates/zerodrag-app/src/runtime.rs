@@ -430,6 +430,7 @@ pub fn build_live_agent(
         feedback: Vec::new(),
         repeat_streak: 0,
         consecutive_errors: 0,
+        stalled_actions: 0,
         last_mutating_no_change: false,
         done_rejected_once: false,
         excluded_rects: Vec::new(),

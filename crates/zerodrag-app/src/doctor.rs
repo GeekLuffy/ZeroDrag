@@ -73,6 +73,7 @@ async fn probe_gemini_ping(api_key: &str) -> Result<u128, String> {
         contents: vec![Content::user(vec![Part::text("ping")])],
         system_instruction: None,
         generation_config: Some(GenerationConfig {
+            thinking_config: None,
             temperature: Some(0.0),
             max_output_tokens: Some(20),
         }),

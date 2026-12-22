@@ -213,10 +213,63 @@ pub struct InlineData {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GenerationConfig {
+    #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
+    pub thinking_config: Option<PlannerThinking>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     #[serde(rename = "maxOutputTokens", skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum PlannerThinking {
+    Budget {
+        #[serde(rename = "thinkingBudget")]
+        budget: u32,
+    },
+    Level {
+        #[serde(rename = "thinkingLevel")]
+        level: String,
+    },
+}
+
+pub fn fast_thinking(model: &str) -> Option<PlannerThinking> {
+    let id = model.trim_start_matches("models/");
+    match id {
+        "gemini-2.5-flash" | "gemini-2.5-flash-lite" => Some(PlannerThinking::Budget { budget: 0 }),
+        "gemini-3-flash-preview"
+        | "gemini-3.1-flash-lite"
+        | "gemini-3.1-flash-lite-preview"
+        | "gemini-3.5-flash-lite"
+        | "gemini-3.5-flash"
+        | "gemini-3.6-flash" => Some(PlannerThinking::Level {
+            level: "minimal".into(),
+        }),
+        _ => None,
+    }
+}
+
+#[test]
+fn planner_thinking_wire_format() {
+    for (model, expected) in [
+        ("gemini-2.5-flash", serde_json::json!({"thinkingBudget":0})),
+        (
+            DEFAULT_GEMINI_MODEL,
+            serde_json::json!({"thinkingLevel":"minimal"}),
+        ),
+    ] {
+        let cfg = GenerationConfig {
+            thinking_config: fast_thinking(model),
+            temperature: None,
+            max_output_tokens: None,
+        };
+        assert_eq!(
+            serde_json::to_value(cfg).unwrap()["thinkingConfig"],
+            expected
+        );
+    }
+    assert!(fast_thinking("gemini-2.5-pro").is_none());
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1412,6 +1465,7 @@ mod tests {
             ])],
             system_instruction: Some(Content::system("Be concise.")),
             generation_config: Some(GenerationConfig {
+                thinking_config: None,
                 temperature: Some(0.2),
                 max_output_tokens: Some(256),
             }),

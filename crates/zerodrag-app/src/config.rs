@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct UserConfig {
+    pub model_provider: String,
+    pub fast_model: String,
+    pub smart_fallback_model: String,
     pub fast_path_enabled: bool,
     pub vad_rms_threshold: f32,
     pub endpoint_silence_ms: u32,
@@ -29,6 +32,9 @@ pub struct UserConfig {
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
+            model_provider: "Gemini".into(),
+            fast_model: String::new(),
+            smart_fallback_model: String::new(),
             fast_path_enabled: true,
             vad_rms_threshold: 0.025,
             endpoint_silence_ms: 850,
@@ -335,6 +341,9 @@ mod tests {
     fn save_config_round_trips_all_fields() {
         let path = unique_temp_path("save_round_trip");
         let mut cfg = UserConfig {
+            model_provider: "Ollama".into(),
+            fast_model: "small".into(),
+            smart_fallback_model: "large".into(),
             fast_path_enabled: false,
             vad_rms_threshold: 0.04,
             endpoint_silence_ms: 900,

@@ -126,6 +126,15 @@ pub fn default_presets() -> Vec<ProviderPreset> {
             note: "Multi-vendor router".into(),
         },
         ProviderPreset {
+            kind: ProviderKind::LmStudio,
+            display_name: "LM Studio (Local)".into(),
+            default_base_url: "http://127.0.0.1:1234/v1".into(),
+            requires_key: false,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Discover models from the local server.".into(),
+        },
+        ProviderPreset {
             kind: ProviderKind::Ollama,
             display_name: "Ollama (Local)".into(),
             default_base_url: "http://127.0.0.1:11434/v1".into(),
