@@ -702,12 +702,18 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 },
                 FastPathStep {
                     command: ActionCommand::Type {
-                        text: format!("{query}{{ENTER}}"),
+                        text: query.to_string(),
+                    },
+                    delay_ms: 350,
+                },
+                FastPathStep {
+                    command: ActionCommand::Press {
+                        combo: "shift+enter".to_string(),
                     },
                     delay_ms: 0,
                 },
             ],
-            done_summary: format!("Searching Spotify for {query}"),
+            done_summary: format!("Playing {query} on Spotify"),
         });
     }
 
@@ -1959,7 +1965,7 @@ mod tests {
     fn play_in_spotify_uses_deterministic_sequence_and_blocks_stopwords() {
         let plan = try_resolve_local("play Dooron Dooron on Spotify").expect("spotify plan");
         let (steps, summary) = plan.into_steps();
-        assert_eq!(steps.len(), 4);
+        assert_eq!(steps.len(), 5);
         assert_eq!(
             steps[0].command,
             ActionCommand::LaunchApp {
@@ -1981,7 +1987,14 @@ mod tests {
         assert_eq!(
             steps[3].command,
             ActionCommand::Type {
-                text: "Dooron Dooron{ENTER}".into()
+                text: "Dooron Dooron".into()
+            }
+        );
+        assert_eq!(steps[3].delay_ms, 350);
+        assert_eq!(
+            steps[4].command,
+            ActionCommand::Press {
+                combo: "shift+enter".into()
             }
         );
         assert!(summary.contains("Dooron Dooron"));

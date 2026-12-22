@@ -988,6 +988,40 @@
       switchPage("settings");
       runUpdateCheck(true);
     });
+    async function openReportIssue() {
+      const version = (menuVersionText?.textContent || "Version 1.3.1").replace(/^Version\s+/i, "v");
+      const body = [
+        "### Environment",
+        `- ZeroDrag: ${version}`,
+        `- Mode: ${state.mode}`,
+        `- Provider / Model: ${state.activeProvider} / ${state.activeModel}`,
+        "",
+        "### What happened?",
+        "",
+        "### Steps to reproduce",
+        "1. ",
+        "",
+        "### Optional logs (remove anything private)",
+        "```text",
+        "```",
+      ].join("\n");
+      const url = `https://github.com/GeekLuffy/ZeroDrag/issues/new?labels=bug&body=${encodeURIComponent(body)}`;
+      if (invoke) {
+        try {
+          await invoke("open_release_url", { url });
+          return;
+        } catch (err) {
+          appendLog("error", `Open issue link failed: ${err}`);
+        }
+      }
+      window.open(url, "_blank", "noopener");
+    }
+    document.getElementById("menuReportIssueBtn")?.addEventListener("click", () => {
+      closeBrandMenu();
+      openReportIssue();
+    });
+    document.getElementById("reportIssueLogsBtn")?.addEventListener("click", openReportIssue);
+    document.getElementById("reportIssueSettingsBtn")?.addEventListener("click", openReportIssue);
     document.addEventListener("click", (e) => {
       if (brandMenu && !brandMenu.hidden && !brandMenu.contains(e.target) && !brandMenuBtn?.contains(e.target)) {
         closeBrandMenu();
@@ -1340,6 +1374,15 @@
 
     settingsSaveBtn?.addEventListener("click", () => {
       saveUserConfigNow("Saved · restart for runtime");
+    });
+
+    document.querySelectorAll(".voice-preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (cfgVadRmsThreshold && btn.dataset.vad) cfgVadRmsThreshold.value = btn.dataset.vad;
+        if (cfgEndpointSilenceMs && btn.dataset.silence) cfgEndpointSilenceMs.value = btn.dataset.silence;
+        document.querySelectorAll(".voice-preset-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        saveUserConfigNow(`Applied ${btn.textContent.trim()} preset`);
+      });
     });
 
     // Onboarding dismiss, reopen, jump to Ctrl+3, and zero-key dry-run preview

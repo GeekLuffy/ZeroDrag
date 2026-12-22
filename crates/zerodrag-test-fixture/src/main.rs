@@ -83,6 +83,8 @@ mod platform {
     const ID_NAME_EDIT: isize = 1001;
     const ID_PASSWORD_EDIT: isize = 1002;
     const ID_SUBMIT_BUTTON: isize = 1003;
+    const ID_CONFIRM_PASSWORD_EDIT: isize = 1004;
+    const ID_CLIPPED_PASSWORD_EDIT: isize = 1005;
 
     pub fn run_window(timeout_ms: Option<u32>) -> Result<(), String> {
         unsafe {
@@ -114,7 +116,7 @@ mod platform {
                 120,
                 120,
                 420,
-                220,
+                280,
                 None,
                 None,
                 Some(instance.into()),
@@ -205,6 +207,32 @@ mod platform {
                     ID_PASSWORD_EDIT,
                 );
 
+                // Second adjacent password field (e.g. Confirm Password).
+                create_child(
+                    hwnd,
+                    w!("EDIT"),
+                    w!("Secret123!"),
+                    password_style,
+                    24,
+                    108,
+                    350,
+                    28,
+                    ID_CONFIRM_PASSWORD_EDIT,
+                );
+
+                // Partially clipped password field extending beyond the right window edge.
+                create_child(
+                    hwnd,
+                    w!("EDIT"),
+                    w!("EdgeSecret9!"),
+                    password_style,
+                    340,
+                    148,
+                    160,
+                    28,
+                    ID_CLIPPED_PASSWORD_EDIT,
+                );
+
                 let button_style = WINDOW_STYLE(BS_PUSHBUTTON as u32) | WS_TABSTOP;
                 create_child(
                     hwnd,
@@ -212,7 +240,7 @@ mod platform {
                     w!("Submit"),
                     button_style,
                     24,
-                    116,
+                    196,
                     110,
                     32,
                     ID_SUBMIT_BUTTON,

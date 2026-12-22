@@ -26,9 +26,12 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.3.0</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.3.1</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
+          </button>
+          <button id="menuReportIssueBtn" class="brand-menu-item" type="button" role="menuitem">
+            <span>Report an Issue</span>
           </button>
         </div>
       </div>
@@ -247,6 +250,7 @@
               <button id="openLogDirBtn" class="btn btn-xs btn-ghost">Open Folder</button>
               <button id="copyLogsBtn" class="btn btn-xs btn-ghost">Copy</button>
               <button id="clearLogsBtn" class="btn btn-xs btn-ghost">Clear</button>
+              <button id="reportIssueLogsBtn" type="button" class="btn btn-xs btn-ghost" title="Open GitHub issue form with version &amp; model info">Report Issue</button>
             </div>
           </div>
           <div id="logStream" class="log-stream"></div>
@@ -505,13 +509,20 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.3.0</div>
+                    <div id="updateStatusText" class="setting-desc">v1.3.1</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
                     <button id="openUpdateBtn" class="btn btn-xs btn-primary hidden">Update</button>
                     <button id="restartUpdateBtn" type="button" class="btn btn-xs btn-emerald hidden">Restart Now</button>
                   </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Feedback &amp; Bugs</div>
+                    <div class="setting-desc">Report a bug or slow task on GitHub (never includes keys or screenshots).</div>
+                  </div>
+                  <button id="reportIssueSettingsBtn" type="button" class="btn btn-xs btn-ghost">Report an Issue</button>
                 </div>
               </div>
             </div>
@@ -618,42 +629,14 @@
 
                 <div class="setting-row">
                   <div class="setting-meta">
-                    <div class="setting-title">VAD RMS threshold</div>
-                    <div class="setting-desc">Higher values ignore quieter background noise in continuous mode.</div>
+                    <div class="setting-title">Room preset</div>
+                    <div class="setting-desc">Quickly tune mic sensitivity and pause wait for your room.</div>
                   </div>
-                  <input id="cfgVadRmsThreshold" class="setting-num" type="number" min="0.001" max="0.5" step="0.001" />
-                </div>
-
-                <div class="setting-row">
-                  <div class="setting-meta">
-                    <div class="setting-title">Endpoint silence (ms)</div>
-                    <div class="setting-desc">Pause duration after speech before finalizing your voice command.</div>
+                  <div class="scale-group" role="group" aria-label="Voice room preset">
+                    <button type="button" class="btn btn-xs btn-ghost voice-preset-btn" data-vad="0.015" data-silence="700">Quiet</button>
+                    <button type="button" class="btn btn-xs btn-ghost voice-preset-btn" data-vad="0.025" data-silence="850">Normal</button>
+                    <button type="button" class="btn btn-xs btn-ghost voice-preset-btn" data-vad="0.045" data-silence="1050">Noisy</button>
                   </div>
-                  <input id="cfgEndpointSilenceMs" class="setting-num" type="number" min="300" max="2500" step="50" />
-                </div>
-
-                <div class="setting-row">
-                  <div class="setting-meta">
-                    <div class="setting-title">Barge-in speech (ms)</div>
-                    <div class="setting-desc">Sustained speech needed to interrupt an active action.</div>
-                  </div>
-                  <input id="cfgBargeInSpeechMs" class="setting-num" type="number" min="100" max="3000" step="50" />
-                </div>
-
-                <div class="setting-row">
-                  <div class="setting-meta">
-                    <div class="setting-title">Post-action cooldown (ms)</div>
-                    <div class="setting-desc">Quiet period after an action to avoid picking up speaker echo.</div>
-                  </div>
-                  <input id="cfgPostActionCooldownMs" class="setting-num" type="number" min="0" max="5000" step="50" />
-                </div>
-
-                <div class="setting-row">
-                  <div class="setting-meta">
-                    <div class="setting-title">Step delay (ms)</div>
-                    <div class="setting-desc">Pause between consecutive agent actions.</div>
-                  </div>
-                  <input id="cfgStepDelayMs" class="setting-num" type="number" min="0" max="5000" step="10" />
                 </div>
 
                 <div class="setting-row">
@@ -664,6 +647,51 @@
                   <kbd class="kbd-chip">Right Ctrl</kbd>
                 </div>
               </div>
+
+              <details class="settings-advanced">
+                <summary>Advanced timing &amp; sensitivity</summary>
+                <div class="setting-group">
+                  <div class="setting-row">
+                    <div class="setting-meta">
+                      <div class="setting-title">VAD RMS threshold</div>
+                      <div class="setting-desc">Higher values ignore quieter background noise in continuous mode.</div>
+                    </div>
+                    <input id="cfgVadRmsThreshold" class="setting-num" type="number" min="0.001" max="0.5" step="0.001" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-meta">
+                      <div class="setting-title">Endpoint silence (ms)</div>
+                      <div class="setting-desc">Pause duration after speech before finalizing your voice command.</div>
+                    </div>
+                    <input id="cfgEndpointSilenceMs" class="setting-num" type="number" min="300" max="2500" step="50" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-meta">
+                      <div class="setting-title">Barge-in speech (ms)</div>
+                      <div class="setting-desc">Sustained speech needed to interrupt an active action.</div>
+                    </div>
+                    <input id="cfgBargeInSpeechMs" class="setting-num" type="number" min="100" max="3000" step="50" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-meta">
+                      <div class="setting-title">Post-action cooldown (ms)</div>
+                      <div class="setting-desc">Quiet period after an action to avoid picking up speaker echo.</div>
+                    </div>
+                    <input id="cfgPostActionCooldownMs" class="setting-num" type="number" min="0" max="5000" step="50" />
+                  </div>
+
+                  <div class="setting-row">
+                    <div class="setting-meta">
+                      <div class="setting-title">Step delay (ms)</div>
+                      <div class="setting-desc">Pause between consecutive agent actions.</div>
+                    </div>
+                    <input id="cfgStepDelayMs" class="setting-num" type="number" min="0" max="5000" step="10" />
+                  </div>
+                </div>
+              </details>
             </div>
 
             <!-- Privacy & Rules -->

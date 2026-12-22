@@ -219,12 +219,31 @@ pub struct GenerationConfig {
     pub max_output_tokens: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeminiUsage {
+    pub prompt_tokens: u64,
+    pub candidates_tokens: u64,
+    pub cached_tokens: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageMetadata {
+    #[serde(rename = "promptTokenCount", default)]
+    prompt_token_count: u64,
+    #[serde(rename = "candidatesTokenCount", default)]
+    candidates_token_count: u64,
+    #[serde(rename = "cachedContentTokenCount", default)]
+    cached_content_token_count: u64,
+}
+
 #[derive(Debug, Deserialize)]
 struct StreamGenerateContentResponse {
     #[serde(default)]
     candidates: Vec<Candidate>,
     #[serde(default)]
     error: Option<serde_json::Value>,
+    #[serde(rename = "usageMetadata", default)]
+    usage_metadata: Option<UsageMetadata>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -254,6 +273,7 @@ pub struct GeminiClient {
     api_key: String,
     base_url: String,
     model: String,
+    last_usage: std::sync::Arc<std::sync::Mutex<Option<GeminiUsage>>>,
 }
 
 impl GeminiClient {
@@ -277,7 +297,13 @@ impl GeminiClient {
             api_key,
             base_url: DEFAULT_GEMINI_BASE_URL.to_string(),
             model: normalize_gemini_model(&model.into()),
+            last_usage: std::sync::Arc::new(std::sync::Mutex::new(None)),
         })
+    }
+
+    /// Returns and clears the most recent `usageMetadata` reported by `stream_generate`.
+    pub fn take_last_usage(&self) -> Option<GeminiUsage> {
+        self.last_usage.lock().ok().and_then(|mut g| g.take())
     }
 
     pub fn model(&self) -> &str {
@@ -342,7 +368,11 @@ impl GeminiClient {
         }
 
         let byte_stream = response.bytes_stream();
-        let text_stream = SseLineStream::new(byte_stream, api_key);
+        let text_stream = SseLineStream::new(
+            byte_stream,
+            api_key,
+            std::sync::Arc::clone(&self.last_usage),
+        );
         Ok(Box::pin(text_stream))
     }
 
@@ -492,16 +522,22 @@ struct SseLineStream<S> {
     inner: S,
     buffer: Vec<u8>,
     api_key: String,
+    last_usage: std::sync::Arc<std::sync::Mutex<Option<GeminiUsage>>>,
     pending: std::collections::VecDeque<Result<String, ProviderError>>,
     finished: bool,
 }
 
 impl<S> SseLineStream<S> {
-    fn new(inner: S, api_key: String) -> Self {
+    fn new(
+        inner: S,
+        api_key: String,
+        last_usage: std::sync::Arc<std::sync::Mutex<Option<GeminiUsage>>>,
+    ) -> Self {
         Self {
             inner,
             buffer: Vec::new(),
             api_key,
+            last_usage,
             pending: std::collections::VecDeque::new(),
             finished: false,
         }
@@ -515,9 +551,24 @@ impl<S> SseLineStream<S> {
                 raw_line.pop();
             }
             let line = String::from_utf8_lossy(&raw_line);
-            match parse_gemini_sse_line(&line, &self.api_key) {
-                Ok(Some(text)) if !text.is_empty() => self.pending.push_back(Ok(text)),
-                Ok(_) => {}
+            match parse_gemini_sse_line_with_usage(&line, &self.api_key) {
+                Ok((Some(text), usage)) => {
+                    if let Some(u) = usage
+                        && let Ok(mut g) = self.last_usage.lock()
+                    {
+                        *g = Some(u);
+                    }
+                    if !text.is_empty() {
+                        self.pending.push_back(Ok(text));
+                    }
+                }
+                Ok((None, usage)) => {
+                    if let Some(u) = usage
+                        && let Ok(mut g) = self.last_usage.lock()
+                    {
+                        *g = Some(u);
+                    }
+                }
                 Err(e) => self.pending.push_back(Err(e)),
             }
         }
@@ -584,17 +635,24 @@ where
 }
 
 pub fn parse_gemini_sse_line(line: &str, api_key: &str) -> Result<Option<String>, ProviderError> {
+    parse_gemini_sse_line_with_usage(line, api_key).map(|(text, _)| text)
+}
+
+pub fn parse_gemini_sse_line_with_usage(
+    line: &str,
+    api_key: &str,
+) -> Result<(Option<String>, Option<GeminiUsage>), ProviderError> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with(':') {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let Some(data) = trimmed.strip_prefix("data:") else {
-        return Ok(None);
+        return Ok((None, None));
     };
     let json_str = data.trim();
     if json_str.is_empty() || json_str == "[DONE]" {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let parsed: StreamGenerateContentResponse = serde_json::from_str(json_str)
@@ -609,6 +667,12 @@ pub fn parse_gemini_sse_line(line: &str, api_key: &str) -> Result<Option<String>
         return Err(ProviderError::Transport(sanitize_error(&msg, api_key)));
     }
 
+    let usage = parsed.usage_metadata.map(|u| GeminiUsage {
+        prompt_tokens: u.prompt_token_count,
+        candidates_tokens: u.candidates_token_count,
+        cached_tokens: u.cached_content_token_count,
+    });
+
     let mut combined = String::new();
     for candidate in parsed.candidates {
         if let Some(content) = candidate.content {
@@ -622,11 +686,12 @@ pub fn parse_gemini_sse_line(line: &str, api_key: &str) -> Result<Option<String>
         }
     }
 
-    if combined.is_empty() {
-        Ok(None)
+    let text = if combined.is_empty() {
+        None
     } else {
-        Ok(Some(combined))
-    }
+        Some(combined)
+    };
+    Ok((text, usage))
 }
 
 /// Configuration for a Gemini Multimodal Live (`BidiGenerateContent`) session.
@@ -1857,5 +1922,21 @@ mod thought_filter_tests {
         let thought_only = r#"data: {"candidates":[{"content":{"parts":[{"text":"thinking only","thought":true}]}}]}"#;
         let out_empty = parse_gemini_sse_line(thought_only, "test-key").expect("valid sse");
         assert_eq!(out_empty, None);
+    }
+
+    #[test]
+    fn parse_gemini_sse_line_with_usage_extracts_metadata() {
+        let line = r#"data: {"candidates":[{"content":{"parts":[{"text":"done \"ok\""}]}}],"usageMetadata":{"promptTokenCount":1420,"candidatesTokenCount":12,"cachedContentTokenCount":800}}"#;
+        let (text, usage) =
+            parse_gemini_sse_line_with_usage(line, "test-key").expect("valid sse with usage");
+        assert_eq!(text.as_deref(), Some("done \"ok\""));
+        assert_eq!(
+            usage,
+            Some(GeminiUsage {
+                prompt_tokens: 1420,
+                candidates_tokens: 12,
+                cached_tokens: 800,
+            })
+        );
     }
 }

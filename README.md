@@ -4,7 +4,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.3.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.3.0)
+[![Release](https://img.shields.io/badge/Release-v1.3.1-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.3.1)
 [![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
 [![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -95,6 +95,15 @@ ZeroDrag is built around defense-in-depth—it pauses or asks whenever risk appe
 
 For deeper technical details, see [ARCHITECTURE.md](ARCHITECTURE.md) and [SECURITY.md](SECURITY.md).
 
+### Data Boundary
+
+| Mode | Data leaving your PC | Destination |
+| :--- | :--- | :--- |
+| **Local fast-path / `--doctor`** | None *(API ping only if key configured)* | Local machine |
+| **Ollama / LM Studio / vLLM** | None | `127.0.0.1` / your LAN |
+| **Cloud BYOK (Gemini / OpenAI / Anthropic / OpenRouter)** | Password-redacted frames + prompt text | Your configured API endpoint |
+| **Live Voice (WebSocket)** | Mic audio while active | Gemini Live API |
+
 ---
 
 ## Providers
@@ -121,7 +130,11 @@ Bring your own API key (**BYOK**) or run completely offline. Keys are encrypted 
    ```powershell
    Get-FileHash .\zerodrag.exe -Algorithm SHA256
    ```
-3. Launch `zerodrag.exe`, press **`Ctrl + 3`** to add your API key, and press **Start** or hold **`Right Ctrl`** to speak.
+3. Launch `zerodrag.exe` — the **3-step zero-key onboarding** starts safely in **Dry-Run** mode. Try **`See it work first`** with no API key, pick a **`Quiet / Normal / Noisy`** Voice preset in **Settings → Voice**, or press **`Ctrl + 3`** to add your key.
+4. *(Optional)* Run a quick readiness check (mic, admin/UIPI, Ollama, and 20-token API ping):
+   ```powershell
+   .\zerodrag.exe --doctor
+   ```
 
 > **Note:** ZeroDrag is not code-signed yet, so Windows SmartScreen may show a warning on first launch (*More info → Run anyway*).
 
@@ -144,16 +157,19 @@ cargo build --release -p zerodrag-app
 | `Esc × 2` | **Emergency Stop** — abort immediately & release keys |
 | `Ctrl + H` | Toggle **Compact HUD** |
 | `Ctrl + 1` | Command Workspace |
-| `Ctrl + 2` | Execution Logs |
+| `Ctrl + 2` | **Usage & Savings Ledger** + Execution Logs |
 | `Ctrl + 3` | AI Providers & BYOK |
-| `Ctrl + 4` | Open Windows & Safety |
+| `Ctrl + 4` | Open Windows, Safety & **Saved Routines** |
 | `Ctrl + 5` | Settings (General, Appearance, Voice, Privacy & Rules, Shortcuts) |
 
 ---
 
 ## MCP Server Mode
 
-Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local fast-path actions, CSV reading, and Google Workspace draft/Sheets tools to MCP clients over stdio:
+Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local fast-path actions, CSV reading, and Google Workspace draft/Sheets tools to MCP clients over stdio (shares the live **`Esc × 2`** kill switch and active config mode):
+
+- `zerodrag_list_windows` · `zerodrag_snapshot_uia` · `zerodrag_fast_action` · `office_read_csv`
+- `gmail_list_threads` · `gmail_get_message` · `gmail_create_draft` · `sheets_read_range` · `sheets_update_range`
 
 ```json
 {
