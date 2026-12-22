@@ -144,6 +144,39 @@ fn is_custom_alias_match(goal: &str, aliases: &std::collections::BTreeMap<String
         .any(|k| normalize_alias_key(k).eq_ignore_ascii_case(trimmed))
 }
 
+/// Preview only. Do not access the desktop, dispatch commands or contact a provider.
+pub fn preview_local_steps(
+    goal: String,
+    aliases: std::collections::BTreeMap<String, String>,
+) -> Option<usize> {
+    let resolved = resolve_custom_alias(&goal, &aliases);
+    let (goal, quit) = split_trailing_quit_self(&resolved);
+    if quit || goal.is_empty() {
+        return None;
+    }
+    if try_local_clock_reply(goal).is_some() {
+        return Some(0);
+    }
+    match zerodrag_core::fast_path::try_resolve_local(goal)? {
+        zerodrag_core::FastPathPlan::Single(_) => Some(1),
+        zerodrag_core::FastPathPlan::Sequence { steps, .. } => Some(steps.len()),
+    }
+}
+
+#[test]
+fn preview_counts_resolved_actions_without_execution() {
+    let aliases = std::collections::BTreeMap::from([("copy link".into(), "copy page url".into())]);
+    assert_eq!(preview_local_steps("copy link".into(), aliases), Some(2));
+    assert_eq!(
+        preview_local_steps("mute".into(), Default::default()),
+        Some(1)
+    );
+    assert_eq!(
+        preview_local_steps("describe this screen".into(), Default::default()),
+        None
+    );
+}
+
 fn resolve_custom_alias(
     goal: &str,
     aliases: &std::collections::BTreeMap<String, String>,
@@ -799,7 +832,7 @@ pub fn spawn_runtime_workers(
                         worker_safety.set_driving(effective_mode == AgentMode::Drive);
 
                         for (idx, step) in steps.into_iter().enumerate() {
-                            if worker_safety.is_aborted() {
+                            if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                                 let _ = ui_tx.send(UiEvent::Aborted {
                                     message: worker_safety.abort_message().to_string(),
                                 });
@@ -855,6 +888,14 @@ pub fn spawn_runtime_workers(
                                         }
                                         Err(err) => {
                                             append_log("ERR", &err);
+                                            // Replanning the whole goal could repeat earlier side effects.
+                                            if idx > 0 || worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
+                                                completed = false;
+                                                let _ = ui_tx.send(UiEvent::Error {
+                                                    message: format!("Stopped after {idx} of {total_steps} local actions: {err}"),
+                                                });
+                                                break;
+                                            }
                                             let _ = ui_tx.send(UiEvent::Status {
                                                 message: format!(
                                                     "Local fast-path failed ({err}); falling back to planner..."
@@ -969,7 +1010,9 @@ pub fn spawn_runtime_workers(
                         zerodrag_core::RoutineRecorder::new(&goal, &fg_target);
                     let mut succeeded = false;
 
-                    for step in 0..max_agent_steps {
+                    let mut consumed = 0usize;
+                    while consumed < max_agent_steps {
+                        let step = consumed;
                         if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                             agent.abort_flag.store(true, Ordering::SeqCst);
                             let _ = ui_tx.send(UiEvent::Aborted {
@@ -998,7 +1041,13 @@ pub fn spawn_runtime_workers(
                         };
                         agent.set_excluded_rects(excl_rects);
                         let step_t0 = std::time::Instant::now();
-                        let step_res = agent.run_step(&planner_goal).await;
+                        let before = agent.step_history.len();
+                        let step_res = agent.run_step_with_budget(&planner_goal, max_agent_steps - step).await;
+                        let actions = agent.step_history.len().saturating_sub(before);
+                        consumed = consumed.saturating_add(actions.max(1));
+                        if actions > 1 {
+                            append_log("BATCH", &format!("step={step} actions={actions}"));
+                        }
                         let total_ms = step_t0.elapsed().as_millis();
                         if let Some(t) = agent.last_step_timing {
                             append_log(
@@ -1101,7 +1150,7 @@ pub fn spawn_runtime_workers(
                         }
                         match step_res {
                             Ok(true) => {
-                                if step_delay_ms > 0 {
+                                if consumed < max_agent_steps && step_delay_ms > 0 {
                                     tokio::time::sleep(std::time::Duration::from_millis(
                                         step_delay_ms,
                                     ))

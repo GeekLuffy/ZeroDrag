@@ -102,12 +102,12 @@ fn provider_vault_id(kind: &ProviderKind) -> &'static str {
 fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
     match kind {
         ProviderKind::Gemini => vec![
-            "gemini-3.5-flash-lite",
+            DEFAULT_GEMINI_MODEL,
             "gemini-3.1-flash-lite",
             "gemini-3.5-flash",
             "gemini-3.5-pro",
         ],
-        ProviderKind::OpenAi => vec!["gpt-6-luna", "gpt-4.1", "gpt-4o-mini", "o4-mini"],
+        ProviderKind::OpenAi => vec!["gpt-4o-mini", "gpt-4.1", "gpt-6-luna", "o4-mini"],
         ProviderKind::Anthropic => vec![
             "claude-haiku-5.5",
             "claude-sonnet-4-20250514",
@@ -115,7 +115,7 @@ fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
         ],
         ProviderKind::DeepSeek => vec!["deepseek-chat", "deepseek-reasoner"],
         ProviderKind::Qwen => vec!["qwen-plus", "qwen-max"],
-        ProviderKind::Glm => vec!["glm-4-plus", "glm-4-flash"],
+        ProviderKind::Glm => vec!["glm-4-flash", "glm-4-plus"],
         ProviderKind::Kimi => vec!["moonshot-v1-8k", "moonshot-v1-32k"],
         ProviderKind::OpenRouter => vec![
             "anthropic/claude-haiku-5.5",
@@ -481,6 +481,34 @@ async fn save_provider_key(
     Ok(())
 }
 
+fn resolve_model(kind: &ProviderKind, model: &str) -> String {
+    match model.trim() {
+        "" => suggested_models_for(kind)
+            .first()
+            .copied()
+            .unwrap_or("default")
+            .to_owned(),
+        custom => custom.to_owned(),
+    }
+}
+
+#[test]
+fn model_defaults_preserve_explicit_choices() {
+    for preset in default_presets() {
+        let kind = preset.kind;
+        assert_eq!(resolve_model(&kind, "  "), suggested_models_for(&kind)[0]);
+        assert_eq!(resolve_model(&kind, " custom/model "), "custom/model");
+    }
+}
+
+#[tauri::command]
+fn preview_local_steps(
+    goal: String,
+    aliases: std::collections::BTreeMap<String, String>,
+) -> Option<usize> {
+    runtime::preview_local_steps(goal, aliases)
+}
+
 #[tauri::command]
 async fn select_provider_model(
     provider: String,
@@ -491,8 +519,8 @@ async fn select_provider_model(
     let kind = parse_provider_kind(&provider)?;
     let key = vault::read_secret(provider_vault_id(&kind), "default").ok();
     let mut cfg = state.planner_config.write().await;
+    cfg.model = resolve_model(&kind, &model);
     cfg.provider = kind;
-    cfg.model = model;
     cfg.base_url = base_url;
     cfg.api_key = key;
     Ok(())
@@ -791,6 +819,7 @@ fn run_gui() {
             reject_pending_action,
             save_provider_key,
             select_provider_model,
+            preview_local_steps,
             list_windows,
             focus_window,
             snapshot_uia,
