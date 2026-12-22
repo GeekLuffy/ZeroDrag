@@ -605,6 +605,161 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 target: "ms-settings:about".into(),
             }));
         }
+        "open night light" | "night light settings" | "night light" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:nightlight".into(),
+            }));
+        }
+        "open accessibility settings" | "accessibility settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:easeofaccess".into(),
+            }));
+        }
+        "open startup apps" | "startup apps" | "startup settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:startupapps".into(),
+            }));
+        }
+        "power settings" | "power and sleep" | "sleep settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:powersleep".into(),
+            }));
+        }
+        "open clipboard settings" | "clipboard settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:clipboard".into(),
+            }));
+        }
+        "open multitasking settings" | "multitasking settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:multitasking".into(),
+            }));
+        }
+        "open focus settings" | "do not disturb settings" | "focus assist" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:quiethours".into(),
+            }));
+        }
+        "open taskbar settings" | "taskbar settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:taskbar".into(),
+            }));
+        }
+        "open background settings" | "wallpaper settings" | "desktop background" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:personalization-background".into(),
+            }));
+        }
+        "open colors settings" | "theme settings" | "dark mode settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:colors".into(),
+            }));
+        }
+        "open lock screen settings" | "lock screen settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:lockscreen".into(),
+            }));
+        }
+        "open fonts settings" | "font settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:fonts".into(),
+            }));
+        }
+        "open mouse settings" | "mouse settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:mousetouchpad".into(),
+            }));
+        }
+        "open touchpad settings" | "touchpad settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:devices-touchpad".into(),
+            }));
+        }
+        "open keyboard settings" | "keyboard settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:keyboard".into(),
+            }));
+        }
+        "open language settings" | "language settings" | "region settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:regionlanguage".into(),
+            }));
+        }
+        "open hotspot settings" | "mobile hotspot" | "hotspot settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:network-mobilehotspot".into(),
+            }));
+        }
+        "open proxy settings" | "proxy settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:network-proxy".into(),
+            }));
+        }
+        "open microphone settings" | "microphone privacy" | "mic privacy" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:privacy-microphone".into(),
+            }));
+        }
+        "open camera settings" | "camera privacy" | "webcam privacy" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:privacy-webcam".into(),
+            }));
+        }
+        "open location settings" | "location privacy" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:privacy-location".into(),
+            }));
+        }
+        "open developer settings" | "developer mode" | "developer settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:developers".into(),
+            }));
+        }
+        "open accounts settings" | "account settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:yourinfo".into(),
+            }));
+        }
+        "open windows security" | "windows security" | "windows defender" | "defender" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "windowsdefender:".into(),
+            }));
+        }
+        "open device manager" | "device manager" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "devmgmt.msc".into(),
+            }));
+        }
+        "open disk management" | "disk management" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "diskmgmt.msc".into(),
+            }));
+        }
+        "open services" | "windows services" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "services.msc".into(),
+            }));
+        }
+        "open system information" | "system information" | "msinfo32" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "msinfo32.exe".into(),
+            }));
+        }
+        "open disk cleanup" | "disk cleanup" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "cleanmgr.exe".into(),
+            }));
+        }
+        "open resource monitor" | "resource monitor" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "resmon.exe".into(),
+            }));
+        }
+        "snipping tool" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-screenclip:".into(),
+            }));
+        }
         "play pause" | "play/pause" | "pause" | "pause music" | "pause spotify" | "resume" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::PlayPause,
@@ -2149,5 +2304,33 @@ mod tests {
                 target: "code".into()
             }))
         );
+    }
+
+    #[test]
+    fn windows_settings_and_system_tools_resolve_locally() {
+        let cases = [
+            ("night light", "ms-settings:nightlight"),
+            ("startup apps", "ms-settings:startupapps"),
+            ("power settings", "ms-settings:powersleep"),
+            ("open taskbar settings", "ms-settings:taskbar"),
+            ("dark mode settings", "ms-settings:colors"),
+            ("microphone privacy", "ms-settings:privacy-microphone"),
+            ("windows defender", "windowsdefender:"),
+            ("device manager", "devmgmt.msc"),
+            ("disk management", "diskmgmt.msc"),
+            ("open services", "services.msc"),
+            ("disk cleanup", "cleanmgr.exe"),
+            ("resource monitor", "resmon.exe"),
+            ("snipping tool", "ms-screenclip:"),
+        ];
+        for (input, target) in cases {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                    target: target.into(),
+                })),
+                "unexpected resolution for {input:?}"
+            );
+        }
     }
 }

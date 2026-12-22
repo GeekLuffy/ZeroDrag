@@ -19,7 +19,17 @@ fn ranked_controls(elements: &[UiElement]) -> impl Iterator<Item = (usize, &UiEl
         }
         let primary = matches!(
             e.control_type.as_str(),
-            "Hyperlink" | "Button" | "Edit" | "ListItem" | "MenuItem"
+            "Hyperlink"
+                | "Button"
+                | "Edit"
+                | "ListItem"
+                | "MenuItem"
+                | "CheckBox"
+                | "RadioButton"
+                | "ComboBox"
+                | "TabItem"
+                | "Slider"
+                | "TreeItem"
         );
         let priority = 2 * usize::from(e.bounds[1] < 120) + usize::from(!primary);
         if groups[priority].len() < LIMIT {
@@ -135,6 +145,7 @@ where
     pub stalled_actions: usize,
     pub last_mutating_no_change: bool,
     pub done_rejected_once: bool,
+    pub failed_attempts: Vec<String>,
     pub excluded_rects: Vec<[i32; 4]>,
     pub last_fg_hwnd: Option<isize>,
     pub last_step_timing: Option<StepTiming>,
@@ -221,6 +232,88 @@ where
         )
     }
 
+    fn protected_layout(
+        &self,
+        windows: &[crate::WindowInfo],
+    ) -> Vec<(isize, [i32; 4], bool, bool)> {
+        windows
+            .iter()
+            .filter_map(|w| {
+                let excluded = self.excludes(w);
+                (w.is_foreground || excluded).then_some((
+                    w.hwnd,
+                    w.bounds,
+                    w.is_foreground,
+                    excluded,
+                ))
+            })
+            .collect()
+    }
+
+    fn excludes(&self, w: &crate::WindowInfo) -> bool {
+        self.excluded_rects.contains(&w.bounds)
+            || self.screen.excluded_apps().iter().any(|app| {
+                let key = app.trim().to_ascii_lowercase();
+                !key.is_empty()
+                    && (w.title.to_ascii_lowercase().contains(&key)
+                        || w.process_name.to_ascii_lowercase().contains(&key))
+            })
+    }
+
+    fn verify_goal_done(&self, goal: &str) -> bool {
+        let mut words = goal.split_whitespace().map(str::to_ascii_lowercase);
+        let verb = words.find(|word| {
+            !matches!(
+                word.as_str(),
+                "please" | "can" | "could" | "would" | "you" | "kindly"
+            )
+        });
+        let imperative = matches!(
+            verb.as_deref(),
+            Some(
+                "open"
+                    | "launch"
+                    | "click"
+                    | "type"
+                    | "press"
+                    | "write"
+                    | "save"
+                    | "send"
+                    | "close"
+                    | "start"
+                    | "stop"
+                    | "play"
+                    | "pause"
+                    | "create"
+                    | "move"
+                    | "delete"
+                    | "set"
+                    | "search"
+                    | "download"
+                    | "install"
+                    | "run"
+                    | "switch"
+                    | "scroll"
+                    | "copy"
+                    | "paste"
+                    | "submit"
+                    | "fill"
+                    | "turn"
+                    | "mute"
+                    | "change"
+            )
+        );
+        self.consecutive_errors == 0
+            && (!imperative || !self.step_history.is_empty() || self.mode == AgentMode::Guide)
+    }
+
+    fn remember_failure(&mut self, line: &str) {
+        if self.failed_attempts.len() >= 8 {
+            self.failed_attempts.remove(0);
+        }
+        self.failed_attempts.push(line.to_owned());
+    }
+
     fn is_fatal_exec_error(err: &str) -> bool {
         let lower = err.to_ascii_lowercase();
         lower.contains("cancel") || lower.contains("abort") || lower.contains("kill")
@@ -228,7 +321,7 @@ where
 
     pub fn set_excluded_rects(&mut self, rects: Vec<[i32; 4]>) {
         self.excluded_rects = rects;
-        self.screen.set_password_rects(self.excluded_rects.clone());
+        self.screen.set_excluded_rects(self.excluded_rects.clone());
     }
 
     fn push_feedback(&mut self, msg: impl Into<String>) {
@@ -251,6 +344,25 @@ where
         true
     }
 
+    async fn plan_with_abort(
+        &self,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        ui_summary: &str,
+    ) -> Result<Option<String>, String> {
+        let fut = self.planner.plan_next_line(goal, frame, ui_summary);
+        tokio::pin!(fut);
+        loop {
+            if self.abort_flag.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            tokio::select! {
+                res = &mut fut => return res.map(Some),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {}
+            }
+        }
+    }
+
     pub async fn run_step(&mut self, goal: &str) -> Result<bool, String> {
         self.run_step_with_budget(goal, 1).await
     }
@@ -262,63 +374,60 @@ where
         goal: &str,
         remaining: usize,
     ) -> Result<bool, String> {
+        self.run_step_with_context(goal, remaining, |_| None).await
+    }
+
+    /// Resolve notes only against this turn's verified, permitted foreground.
+    pub async fn run_step_with_context(
+        &mut self,
+        goal: &str,
+        remaining: usize,
+        context: impl FnOnce(&str) -> Option<String> + Send,
+    ) -> Result<bool, String> {
+        self.cached_elements.clear();
         if self.stop_if_aborted().await || remaining == 0 {
             return Ok(false);
         }
 
         self.last_step_timing = None;
 
-        // Overlap screen capture with UIA queries. When cached_elements is empty (step 1),
-        // run snapshot_foreground() and list_windows() concurrently with next_frame().
-        // When cached_elements is populated, overlap next_frame() with list_windows() and
-        // only re-snapshot foreground elements when a new frame arrives so unchanged steps
-        // keep reusing cached_elements without extra UIA work.
-        let (frame, capture_ms, prefetched_fresh, windows, mut uia_ms) =
-            if self.cached_elements.is_empty() {
-                let capture_fut = async {
-                    let t = Instant::now();
-                    let res = self.screen.next_frame().await;
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let uia_fut = async {
-                    let t = Instant::now();
-                    let snap_fut = async {
-                        tokio::time::timeout(
-                            std::time::Duration::from_millis(1200),
-                            self.uia.snapshot_foreground(),
-                        )
-                        .await
-                        .unwrap_or_else(|_| Err("UIA snapshot timed out after 1200ms".into()))
-                    };
-                    let res = tokio::join!(snap_fut, self.uia.list_windows());
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let ((frame_res, cap_ms), ((fresh_res, windows_res), u_ms)) =
-                    tokio::join!(capture_fut, uia_fut);
-                let frame = frame_res?;
-                (
-                    frame,
-                    cap_ms,
-                    Some(fresh_res),
-                    windows_res.unwrap_or_default(),
-                    u_ms,
-                )
-            } else {
-                let capture_fut = async {
-                    let t = Instant::now();
-                    let res = self.screen.next_frame().await;
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let windows_fut = async {
-                    let t = Instant::now();
-                    let res = self.uia.list_windows().await;
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let ((frame_res, cap_ms), (windows_res, u_ms)) =
-                    tokio::join!(capture_fut, windows_fut);
-                let frame = frame_res?;
-                (frame, cap_ms, None, windows_res.unwrap_or_default(), u_ms)
-            };
+        let start = Instant::now();
+        let mut windows = self.uia.list_windows().await?;
+        let strict = self.screen.requires_privacy_preflight();
+        if strict && !windows.iter().any(|w| w.is_foreground) {
+            return Err("Cannot verify foreground window for private capture".into());
+        }
+        let mut masks = self.excluded_rects.clone();
+        for w in windows.iter().filter(|w| self.excludes(w)) {
+            if w.is_foreground {
+                return Err("Foreground app excluded from capture".into());
+            }
+            masks.push(w.bounds);
+        }
+        let mut fresh = tokio::time::timeout(
+            std::time::Duration::from_millis(1200),
+            self.uia.snapshot_foreground(),
+        )
+        .await
+        .map_err(|_| "Privacy check timed out")?
+        .map_err(|_| "Cannot verify password fields")?;
+        let mut passwords = Vec::new();
+        for el in fresh.iter_mut().filter(|e| e.is_password) {
+            if el.bounds[0] >= el.bounds[2] || el.bounds[1] >= el.bounds[3] {
+                return Err("Cannot determine password field bounds".into());
+            }
+            passwords.push(el.bounds);
+            el.name = "[REDACTED]".into();
+        }
+        let before = strict.then(|| self.protected_layout(&windows));
+        windows
+            .retain(|w| !self.excludes(w) && (!self.screen.private_capture() || w.is_foreground));
+        self.screen.set_excluded_rects(masks);
+        self.screen.set_password_rects(passwords);
+        let mut uia_ms = start.elapsed().as_millis() as u64;
+        let start = Instant::now();
+        let frame = self.screen.next_frame().await?;
+        let capture_ms = start.elapsed().as_millis() as u64;
 
         if let Some(ref f) = frame
             && f.secure_desktop_active
@@ -349,46 +458,18 @@ where
             self.last_fg_hwnd = cur_hwnd;
         }
 
-        let fresh = if frame.is_some() {
-            let fresh_res = match prefetched_fresh {
-                Some(res) => res,
-                None => {
-                    let t = Instant::now();
-                    let res = tokio::time::timeout(
-                        std::time::Duration::from_millis(1200),
-                        self.uia.snapshot_foreground(),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err("UIA snapshot timed out after 1200ms".into()));
-                    uia_ms = uia_ms.saturating_add(t.elapsed().as_millis() as u64);
-                    res
-                }
-            };
-            match fresh_res {
-                Ok(elements) => {
-                    let mut pw_rects: Vec<[i32; 4]> = elements
-                        .iter()
-                        .filter(|el| el.is_password)
-                        .map(|el| el.bounds)
-                        .collect();
-                    pw_rects.extend_from_slice(&self.excluded_rects);
-                    self.screen.set_password_rects(pw_rects);
-                    Some(elements)
-                }
-                Err(err) => {
-                    let _ = self
-                        .events
-                        .send(AgentEvent::Error(format!("UIA snapshot failed: {err}")))
-                        .await;
-                    None
-                }
+        if let Some(before) = before {
+            let check = Instant::now();
+            let after = self.uia.list_windows().await?;
+            uia_ms += check.elapsed().as_millis() as u64;
+            if self.protected_layout(&after) != before {
+                return Err("Protected window layout changed during capture".into());
             }
-        } else if !self.cached_elements.is_empty() {
-            None
-        } else {
-            prefetched_fresh.and_then(Result::ok)
-        };
-        let elements = fresh.as_ref().unwrap_or(&self.cached_elements);
+        }
+        let note = context(fg_win.map(|w| w.title.trim()).unwrap_or_default());
+        let contextual = note.map(|note| format!("{goal}\n\n{note}"));
+        let goal = contextual.as_deref().unwrap_or(goal);
+        let elements = &fresh;
         if let Some(ref f) = frame {
             self.last_frame_hash = Some(Self::pack_frame_signature(
                 cur_hwnd,
@@ -494,13 +575,17 @@ where
             self.stalled_actions >= 2 || self.consecutive_errors >= 2 || self.repeat_streak >= 2,
         );
         let llm_start = Instant::now();
-        let mut line = self
-            .planner
-            .plan_next_line(goal, frame.as_ref(), &ui_summary)
-            .await?;
-        if let Some(snapshot) = fresh {
-            self.cached_elements = snapshot;
-        }
+        let Some(mut line) = self
+            .plan_with_abort(goal, frame.as_ref(), &ui_summary)
+            .await?
+        else {
+            let _ = self
+                .events
+                .send(AgentEvent::Aborted("Aborted during planning".into()))
+                .await;
+            return Ok(false);
+        };
+        self.cached_elements = fresh;
 
         let actions = match parse_plan(&line, remaining) {
             Ok(plan) => plan,
@@ -508,16 +593,30 @@ where
                 let retry_summary = format!(
                     "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line.]"
                 );
-                line = self
-                    .planner
-                    .plan_next_line(goal, frame.as_ref(), &retry_summary)
-                    .await?;
+                let Some(retry_line) = self
+                    .plan_with_abort(goal, frame.as_ref(), &retry_summary)
+                    .await?
+                else {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Aborted("Aborted during planning".into()))
+                        .await;
+                    return Ok(false);
+                };
+                line = retry_line;
                 if parse_plan(&line, 1).is_err() && self.planner.has_smart_fallback() {
                     self.planner.set_recovery(true);
-                    line = self
-                        .planner
-                        .plan_next_line(goal, frame.as_ref(), &retry_summary)
-                        .await?;
+                    let Some(fallback_line) = self
+                        .plan_with_abort(goal, frame.as_ref(), &retry_summary)
+                        .await?
+                    else {
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Aborted("Aborted during planning".into()))
+                            .await;
+                        return Ok(false);
+                    };
+                    line = fallback_line;
                 }
                 parse_plan(&line, 1)?
             }
@@ -542,16 +641,19 @@ where
                 .step_history
                 .last()
                 .is_some_and(|prev| Self::raw_step_line(prev) == line);
-            let is_oscillation = if self.step_history.len() >= 3 {
-                let n = self.step_history.len();
-                let a1 = Self::raw_step_line(&self.step_history[n - 3]);
-                let b1 = Self::raw_step_line(&self.step_history[n - 2]);
-                let a2 = Self::raw_step_line(&self.step_history[n - 1]);
-                a1 == a2 && b1 == line
-            } else {
-                false
-            };
-            if is_oscillation && (frame.is_none() || !frame_changed) {
+            let n = self.step_history.len();
+            let dead_end = n >= 2
+                && !is_exact_repeat
+                && (frame.is_none() || !frame_changed)
+                && Self::raw_step_line(&self.step_history[n - 2]) == line;
+            if dead_end {
+                self.remember_failure(&line);
+            }
+            if self
+                .failed_attempts
+                .iter()
+                .any(|prev| parse_action_line(prev).ok().as_ref() == Some(&cmd))
+            {
                 let _ = self
                     .events
                     .send(AgentEvent::Status(format!(
@@ -622,6 +724,11 @@ where
             match decision {
                 SafetyDecision::Allow => {
                     if let crate::ActionCommand::Done { summary } = &cmd {
+                        if !self.verify_goal_done(goal) {
+                            self.push_feedback("Completion unverified. Perform the requested action or ask for clarification.");
+                            let _ = self.events.send(AgentEvent::Status("Deferred done: no successful action since the last error or request".into())).await;
+                            return Ok(true);
+                        }
                         if self.last_mutating_no_change && !self.done_rejected_once {
                             self.done_rejected_once = true;
                             self.push_feedback(
@@ -667,6 +774,7 @@ where
                         if Self::is_fatal_exec_error(&e) || self.abort_flag.load(Ordering::SeqCst) {
                             return Err(e);
                         }
+                        self.remember_failure(&line);
                         self.consecutive_errors += 1;
                         if self.consecutive_errors >= 3 {
                             return Err(e);
@@ -898,19 +1006,20 @@ mod tests {
         AgentLoop<MockScreen, MockUia, MockPlanner, I>,
         mpsc::Receiver<AgentEvent>,
     ) {
-        test_agent(MockScreen, MockPlanner(plan), injector)
+        test_agent(MockScreen, MockUia, MockPlanner(plan), injector)
     }
 
-    fn test_agent<S: ScreenSource, P: PlannerBackend, I: InputInjector>(
+    fn test_agent<S: ScreenSource, U: UiaProvider, P: PlannerBackend, I: InputInjector>(
         screen: S,
+        uia: U,
         planner: P,
         injector: I,
-    ) -> (AgentLoop<S, MockUia, P, I>, mpsc::Receiver<AgentEvent>) {
+    ) -> (AgentLoop<S, U, P, I>, mpsc::Receiver<AgentEvent>) {
         let (tx, rx) = mpsc::channel(8);
         let agent = AgentLoop {
             mode: AgentMode::Drive,
             screen,
-            uia: MockUia,
+            uia,
             planner,
             injector,
             gate: SafetyGate,
@@ -926,6 +1035,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -969,6 +1079,7 @@ mod tests {
         }
         let (mut agent, mut rx) = test_agent(
             Deferred(false),
+            MockUia,
             Turns(false, Mutex::new(vec![])),
             mock_injector(),
         );
@@ -992,6 +1103,145 @@ mod tests {
             executed: Mutex::new(Vec::new()),
             released: AtomicBool::new(false),
         }
+    }
+
+    #[tokio::test]
+    async fn privacy_preflight_precedes_capture_and_blocks_unsafe_snapshots() {
+        #[derive(Default)]
+        struct Screen(Mutex<Vec<[i32; 4]>>, Vec<[i32; 4]>, usize, Vec<String>);
+        #[async_trait::async_trait]
+        impl ScreenSource for Screen {
+            fn requires_privacy_preflight(&self) -> bool {
+                true
+            }
+            fn excluded_apps(&self) -> &[String] {
+                &self.3
+            }
+            fn set_password_rects(&self, p: Vec<[i32; 4]>) {
+                *self.0.lock().unwrap() = p;
+            }
+            fn set_excluded_rects(&mut self, p: Vec<[i32; 4]>) {
+                self.1 = p;
+            }
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                assert_eq!(*self.0.lock().unwrap(), [[1, 2, 3, 4]]);
+                assert_eq!(self.1, [[20, 30, 40, 50]]);
+                self.2 += 1;
+                Ok(None)
+            }
+        }
+        struct Uia(bool, bool);
+        #[async_trait::async_trait]
+        impl UiaProvider for Uia {
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![
+                    crate::WindowInfo {
+                        hwnd: 1,
+                        title: "Secret".into(),
+                        process_name: "vault.exe".into(),
+                        bounds: [20, 30, 40, 50],
+                        is_foreground: self.0,
+                    },
+                    crate::WindowInfo {
+                        hwnd: 2,
+                        title: "Public".into(),
+                        process_name: "safe".into(),
+                        bounds: [0, 0, 20, 20],
+                        is_foreground: !self.0,
+                    },
+                ])
+            }
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                if self.1 {
+                    return Err("failed".into());
+                }
+                Ok(vec![UiElement {
+                    name: "sensitive".into(),
+                    control_type: "Edit".into(),
+                    bounds: [1, 2, 3, 4],
+                    is_enabled: true,
+                    is_password: true,
+                }])
+            }
+        }
+        struct Planner;
+        #[async_trait::async_trait]
+        impl PlannerBackend for Planner {
+            async fn plan_next_line(
+                &self,
+                _: &str,
+                _: Option<&CapturedFrame>,
+                summary: &str,
+            ) -> Result<String, String> {
+                assert!(summary.contains("Public"));
+                for secret in ["Secret", "sensitive", "vault"] {
+                    assert!(!summary.contains(secret));
+                }
+                Ok("done".into())
+            }
+        }
+        let (mut agent, _rx) = test_agent(
+            Screen::default(),
+            Uia(false, false),
+            Planner,
+            mock_injector(),
+        );
+        agent.screen.3.push("VAULT".into());
+        agent
+            .run_step_with_context("test", 1, |title| {
+                assert_eq!(title, "Public");
+                None
+            })
+            .await
+            .unwrap();
+        assert_eq!(agent.cached_elements[0].name, "[REDACTED]");
+        agent.uia = Uia(false, true);
+        assert!(
+            agent
+                .run_step_with_context("test", 1, |_| panic!("unsafe context"))
+                .await
+                .is_err()
+        );
+        assert!(agent.cached_elements.is_empty());
+        agent.uia = Uia(true, false);
+        assert!(agent.run_step("test").await.is_err());
+
+        assert_eq!(agent.screen.2, 1);
+    }
+
+    #[tokio::test]
+    async fn errors_and_empty_imperative_goals_cannot_claim_completion() {
+        struct Failing;
+        #[async_trait::async_trait]
+        impl InputInjector for Failing {
+            async fn execute(&self, _: &ActionCommand) -> Result<(), String> {
+                Err("unavailable".into())
+            }
+            async fn release_all_modifiers(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let (mut agent, mut rx) = mock_agent("done", Failing);
+        assert!(agent.run_step("Please open calculator").await.unwrap());
+        assert!(agent.verify_goal_done("What is on screen?"));
+        for command in ["click 1 1", "click 2 2"] {
+            agent.planner = MockPlanner(command);
+            assert!(agent.run_step("test").await.unwrap());
+        }
+        while rx.try_recv().is_ok() {}
+        agent.planner = MockPlanner("done");
+        assert!(agent.run_step("test").await.unwrap());
+        agent.planner = MockPlanner("click 3 3");
+        assert_eq!(agent.run_step("test").await.unwrap_err(), "unavailable");
+        assert_eq!(agent.consecutive_errors, 3);
+        for e in ["CANCELLED", "Abort requested", "Kill switch"] {
+            assert!(AgentLoop::<MockScreen, MockUia, MockPlanner, Failing>::is_fatal_exec_error(e));
+        }
+        assert!(
+            !AgentLoop::<MockScreen, MockUia, MockPlanner, Failing>::is_fatal_exec_error(
+                "unavailable"
+            )
+        );
     }
 
     #[test]
@@ -1078,6 +1328,9 @@ mod tests {
         assert!(agent.run_step_with_budget("test", 3).await.unwrap());
         assert_eq!(agent.consecutive_errors, 1);
         assert!(agent.step_history.is_empty());
+        assert!(!agent.run_step_with_budget("test", 3).await.unwrap());
+        assert_eq!(agent.consecutive_errors, 1);
+        let (mut agent, _rx) = mock_agent(plan, Interrupt(None));
         agent.injector.0 = Some(agent.abort_flag.clone());
         assert!(!agent.run_step_with_budget("test", 3).await.unwrap());
         assert_eq!(agent.step_history.len(), 1);
@@ -1094,7 +1347,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reuses_cached_elements_when_next_frame_returns_none_on_step_2() {
+    async fn refreshes_password_bounds_even_when_frame_is_unchanged() {
         use std::collections::VecDeque;
         use std::sync::atomic::AtomicUsize;
 
@@ -1195,6 +1448,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1206,7 +1460,7 @@ mod tests {
         assert_eq!(agent.cached_elements.len(), 1);
 
         assert!(agent.run_step("save file").await.unwrap());
-        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 2);
         let summaries = agent.planner.summaries.lock().unwrap();
         assert_eq!(summaries.len(), 2);
         assert!(summaries[0].contains("#1 [Button] \"Save\""));
@@ -1281,6 +1535,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1348,6 +1603,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1381,6 +1637,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1447,6 +1704,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1454,13 +1712,12 @@ mod tests {
 
         assert!(agent.run_step("oscillate").await.unwrap());
         assert!(agent.run_step("oscillate").await.unwrap());
-        assert!(agent.run_step("oscillate").await.unwrap());
         assert!(!agent.run_step("oscillate").await.unwrap());
 
-        assert_eq!(agent.step_history.len(), 3);
+        assert_eq!(agent.step_history.len(), 2);
         assert_eq!(agent.step_history[0], "1. [desktop] click 10 10");
         assert_eq!(agent.step_history[1], "2. [desktop] click 20 20");
-        assert_eq!(agent.step_history[2], "3. [desktop] click 10 10");
+        assert_eq!(agent.failed_attempts, ["click 10 10"]);
 
         let mut saw_stopped = false;
         while let Ok(ev) = rx.try_recv() {
@@ -1526,6 +1783,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1596,6 +1854,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1646,6 +1905,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1740,6 +2000,7 @@ mod tests {
             stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,

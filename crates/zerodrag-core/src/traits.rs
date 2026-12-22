@@ -38,6 +38,16 @@ pub trait ScreenSource: Send + Sync {
     fn take_progress(&mut self) -> Option<bool> {
         None
     }
+    fn requires_privacy_preflight(&self) -> bool {
+        false
+    }
+    fn excluded_apps(&self) -> &[String] {
+        &[]
+    }
+    fn private_capture(&self) -> bool {
+        false
+    }
+    fn set_excluded_rects(&mut self, _rects: Vec<[i32; 4]>) {}
     fn set_password_rects(&self, _rects: Vec<[i32; 4]>) {}
 }
 
