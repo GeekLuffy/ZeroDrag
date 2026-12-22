@@ -236,18 +236,28 @@ pub enum PlannerThinking {
 
 pub fn fast_thinking(model: &str) -> Option<PlannerThinking> {
     let id = model.trim_start_matches("models/");
-    match id {
-        "gemini-2.5-flash" | "gemini-2.5-flash-lite" => Some(PlannerThinking::Budget { budget: 0 }),
-        "gemini-3-flash-preview"
-        | "gemini-3.1-flash-lite"
-        | "gemini-3.1-flash-lite-preview"
-        | "gemini-3.5-flash-lite"
-        | "gemini-3.5-flash"
-        | "gemini-3.6-flash" => Some(PlannerThinking::Level {
-            level: "minimal".into(),
-        }),
-        _ => None,
+    if id.starts_with("gemini-2.5-flash") {
+        return Some(PlannerThinking::Budget { budget: 0 });
     }
+    if id.starts_with("gemini-3") || id.starts_with("gemini-4") {
+        return Some(PlannerThinking::Level {
+            level: "minimal".into(),
+        });
+    }
+    None
+}
+
+pub fn recovery_thinking(model: &str) -> Option<PlannerThinking> {
+    let id = model.trim_start_matches("models/");
+    if id.starts_with("gemini-2.5-flash") {
+        return Some(PlannerThinking::Budget { budget: 512 });
+    }
+    if id.starts_with("gemini-3") || id.starts_with("gemini-4") {
+        return Some(PlannerThinking::Level {
+            level: "low".into(),
+        });
+    }
+    None
 }
 
 #[test]
@@ -399,6 +409,9 @@ impl GeminiClient {
         payload: &GenerateContentRequest,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
     {
+        if let Ok(mut g) = self.last_usage.lock() {
+            *g = None;
+        }
         let request = self.build_stream_request(payload)?;
         let api_key = self.api_key.clone();
 
@@ -662,11 +675,19 @@ where
                         }
                         let line = String::from_utf8_lossy(&tail);
                         if !line.trim().is_empty() {
-                            match parse_gemini_sse_line(&line, &self.api_key) {
-                                Ok(Some(text)) if !text.is_empty() => {
-                                    self.pending.push_back(Ok(text))
+                            match parse_gemini_sse_line_with_usage(&line, &self.api_key) {
+                                Ok((text, usage)) => {
+                                    if let Some(u) = usage
+                                        && let Ok(mut g) = self.last_usage.lock()
+                                    {
+                                        *g = Some(u);
+                                    }
+                                    if let Some(t) = text
+                                        && !t.is_empty()
+                                    {
+                                        self.pending.push_back(Ok(t));
+                                    }
                                 }
-                                Ok(_) => {}
                                 Err(e) => self.pending.push_back(Err(e)),
                             }
                         }
@@ -1235,6 +1256,10 @@ pub struct GeminiLiveSession {
 }
 
 impl GeminiLiveSession {
+    pub fn is_closed(&self) -> bool {
+        self.out_tx.is_closed() || self.in_rx.is_closed()
+    }
+
     pub async fn connect(
         api_key: impl Into<String>,
         model: impl Into<String>,
@@ -1261,11 +1286,25 @@ impl GeminiLiveSession {
         let (in_tx, in_rx) = tokio::sync::mpsc::channel::<Result<LiveServerEvent, String>>(64);
 
         tokio::spawn(async move {
+            let mut activity = tokio::time::Instant::now();
+            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(15));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            heartbeat.tick().await;
             loop {
                 tokio::select! {
+                    _ = heartbeat.tick() => {
+                        if activity.elapsed().as_secs() >= 90 || in_tx.is_closed() {
+                            break;
+                        }
+                        if !matches!(tokio::time::timeout(std::time::Duration::from_secs(3),
+                            ws.send(Message::Ping(Default::default()))).await, Ok(Ok(()))) {
+                            break;
+                        }
+                    }
                     maybe_out = out_rx.recv() => {
                         match maybe_out {
                             Some(msg) => {
+                                activity = tokio::time::Instant::now();
                                 let text = match serde_json::to_string(&msg) {
                                     Ok(t) => t,
                                     Err(e) => {

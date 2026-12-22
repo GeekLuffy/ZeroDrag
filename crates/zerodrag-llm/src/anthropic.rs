@@ -20,7 +20,7 @@ pub const COMPUTER_USE_BETA: &str = "computer-2024-10-22";
 const API_KEY_HEADER: &str = "x-api-key";
 const VERSION_HEADER: &str = "anthropic-version";
 const BETA_HEADER: &str = "anthropic-beta";
-const DEFAULT_MAX_TOKENS: u32 = 4096;
+const DEFAULT_MAX_TOKENS: u32 = 512;
 
 /// Redacts Anthropic API keys (`sk-ant-...`) and `x-api-key` header fragments from error messages.
 pub fn sanitize_error(message: &str, api_key: &str) -> String {
@@ -255,9 +255,9 @@ impl AnthropicClient {
         format!("{}/messages", self.base_url)
     }
 
-    pub fn build_messages_request(
+    fn build_json_request<T: Serialize + ?Sized>(
         &self,
-        payload: &MessagesRequest,
+        payload: &T,
     ) -> Result<reqwest::Request, ProviderError> {
         let url = self.messages_endpoint_url();
         let mut headers = HeaderMap::new();
@@ -286,15 +286,19 @@ impl AnthropicClient {
             .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))
     }
 
-    pub async fn stream_messages(
+    pub fn build_messages_request(
         &self,
         payload: &MessagesRequest,
+    ) -> Result<reqwest::Request, ProviderError> {
+        self.build_json_request(payload)
+    }
+
+    async fn stream_json_messages<T: Serialize + ?Sized>(
+        &self,
+        payload: &T,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
     {
-        let mut streaming_payload = payload.clone();
-        streaming_payload.stream = true;
-
-        let request = self.build_messages_request(&streaming_payload)?;
+        let request = self.build_json_request(payload)?;
         let api_key = self.api_key.clone();
 
         let response = self
@@ -320,26 +324,58 @@ impl AnthropicClient {
         Ok(Box::pin(text_stream))
     }
 
+    pub async fn stream_messages(
+        &self,
+        payload: &MessagesRequest,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
+    {
+        let mut streaming_payload = payload.clone();
+        streaming_payload.stream = true;
+        self.stream_json_messages(&streaming_payload).await
+    }
+
+    fn build_planner_payload(
+        &self,
+        system: Option<&str>,
+        prompt: &str,
+        jpeg_bytes: &[u8],
+    ) -> serde_json::Value {
+        let mut content = vec![serde_json::json!({ "type": "text", "text": prompt })];
+        if !jpeg_bytes.is_empty() {
+            content.push(serde_json::json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/jpeg",
+                    "data": BASE64.encode(jpeg_bytes),
+                }
+            }));
+        }
+        let mut body = serde_json::json!({
+            "model": self.model,
+            "max_tokens": 256,
+            "messages": [{ "role": "user", "content": content }],
+            "stream": true,
+            "temperature": 0.0,
+        });
+        if let Some(sys) = system.filter(|s| !s.trim().is_empty()) {
+            body["system"] = serde_json::json!([{
+                "type": "text",
+                "text": sys,
+                "cache_control": { "type": "ephemeral" }
+            }]);
+        }
+        body
+    }
+
     pub async fn complete_with_image(
         &self,
         system: Option<&str>,
         prompt: &str,
         jpeg_bytes: &[u8],
     ) -> Result<String, ProviderError> {
-        let req = MessagesRequest {
-            model: self.model.clone(),
-            max_tokens: DEFAULT_MAX_TOKENS,
-            system: system.map(ToString::to_string),
-            messages: vec![AnthropicMessage::user(vec![
-                ContentBlock::text(prompt),
-                ContentBlock::jpeg(jpeg_bytes),
-            ])],
-            stream: true,
-            temperature: None,
-            tools: None,
-        };
-
-        let mut stream = self.stream_messages(&req).await?;
+        let payload = self.build_planner_payload(system, prompt, jpeg_bytes);
+        let mut stream = self.stream_json_messages(&payload).await?;
         let mut out = String::new();
         while let Some(chunk) = stream.next().await {
             out.push_str(&chunk?);

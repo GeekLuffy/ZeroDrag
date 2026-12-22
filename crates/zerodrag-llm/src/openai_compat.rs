@@ -375,6 +375,7 @@ impl OpenAiCompatClient {
                     "type": "image_url",
                     "image_url": {
                         "url": data_url,
+                        "detail": "low",
                     },
                 },
             ])
@@ -389,6 +390,8 @@ impl OpenAiCompatClient {
             "model": self.model,
             "messages": messages,
             "stream": true,
+            "temperature": 0.0,
+            "max_tokens": 256,
         })
     }
 

@@ -126,6 +126,15 @@ pub fn default_presets() -> Vec<ProviderPreset> {
             note: "Multi-vendor router".into(),
         },
         ProviderPreset {
+            kind: ProviderKind::OpenAiCompatible,
+            display_name: "OpenAI-compatible".into(),
+            default_base_url: "http://127.0.0.1:8000/v1".into(),
+            requires_key: false,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Custom endpoint. Use HTTPS for remote servers. A key is optional.".into(),
+        },
+        ProviderPreset {
             kind: ProviderKind::LmStudio,
             display_name: "LM Studio (Local)".into(),
             default_base_url: "http://127.0.0.1:1234/v1".into(),
@@ -142,6 +151,15 @@ pub fn default_presets() -> Vec<ProviderPreset> {
             recommended: false,
             supports_live_chat: false,
             note: "100% offline local models".into(),
+        },
+        ProviderPreset {
+            kind: ProviderKind::Vllm,
+            display_name: "vLLM (Local)".into(),
+            default_base_url: "http://127.0.0.1:8000/v1".into(),
+            requires_key: false,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Local vLLM OpenAI-compatible server".into(),
         },
     ]
 }
