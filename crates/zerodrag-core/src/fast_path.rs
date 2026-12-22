@@ -1,8 +1,20 @@
 use crate::dsl::{ActionCommand, MediaAction, SnapDirection};
 
-/// A single local fast-path action and optional post-execution delay.
+/// Required desktop state before dispatching a dependent shortcut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalGuard {
+    None,
+    SpotifyRenderer,
+    SpotifySearch,
+    SpotifyResults(String),
+    CopyStart,
+    CopyFinish,
+    Calculator,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FastPathStep {
+    pub guard: LocalGuard,
     pub command: ActionCommand,
     pub delay_ms: u64,
 }
@@ -25,6 +37,7 @@ impl FastPathPlan {
                 let summary = format!("Executed (local): {}", format_action_command(&cmd));
                 (
                     vec![FastPathStep {
+                        guard: LocalGuard::None,
                         command: cmd,
                         delay_ms: 0,
                     }],
@@ -148,6 +161,14 @@ fn resolve_compound_clauses(clauses: &[&str]) -> Option<FastPathPlan> {
         return None;
     }
 
+    for idx in 1..all_steps.len() {
+        if matches!(&all_steps[idx-1].command, ActionCommand::Press{combo} if combo=="ctrl+a" || combo=="ctrl+l")
+            && matches!(&all_steps[idx].command,ActionCommand::Press{combo} if combo=="ctrl+c")
+        {
+            all_steps[idx - 1].guard = LocalGuard::CopyStart;
+            all_steps[idx].guard = LocalGuard::CopyFinish;
+        }
+    }
     let last_idx = all_steps.len() - 1;
     for (idx, step) in all_steps.iter_mut().enumerate() {
         if idx < last_idx && is_window_changing(&step.command) && step.delay_ms < 300 {
@@ -710,6 +731,9 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         .map(str::trim);
     if let Some(query) = spotify_query
         && !query.is_empty()
+        && !query.chars().any(char::is_control)
+        && !query.to_ascii_lowercase().ends_with("{enter}")
+        && !query.ends_with("\\n")
         && !query.to_ascii_lowercase().contains(" and ")
         && !matches!(
             query.to_ascii_lowercase().as_str(),
@@ -719,37 +743,42 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         return Some(FastPathPlan::Sequence {
             steps: vec![
                 FastPathStep {
+                    guard: LocalGuard::None,
                     command: ActionCommand::LaunchApp {
                         target: "Spotify".to_string(),
                     },
-                    delay_ms: 450,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::None,
                     command: ActionCommand::FocusWindow {
                         title: "Spotify".to_string(),
                     },
-                    delay_ms: 200,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::SpotifyRenderer,
                     command: ActionCommand::Press {
                         combo: "ctrl+k".to_string(),
                     },
-                    delay_ms: 150,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::SpotifySearch,
                     command: ActionCommand::Type {
                         text: query.to_string(),
                     },
-                    delay_ms: 350,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::SpotifyResults(query.to_owned()),
                     command: ActionCommand::Press {
                         combo: "shift+enter".to_string(),
                     },
                     delay_ms: 0,
                 },
             ],
-            done_summary: format!("Playing {query} on Spotify"),
+            done_summary: format!("Requested playback of {query} on Spotify"),
         });
     }
 
@@ -814,12 +843,14 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         return Some(FastPathPlan::Sequence {
             steps: vec![
                 FastPathStep {
+                    guard: LocalGuard::None,
                     command: ActionCommand::LaunchApp {
                         target: "Calculator".into(),
                     },
                     delay_ms: 450,
                 },
                 FastPathStep {
+                    guard: LocalGuard::Calculator,
                     command: ActionCommand::Type {
                         text: format!("{expr}="),
                     },
@@ -1294,12 +1325,14 @@ mod tests {
             FastPathPlan::Sequence {
                 steps: vec![
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::LaunchApp {
                             target: "Calculator".into()
                         },
                         delay_ms: 450,
                     },
                     FastPathStep {
+                        guard: LocalGuard::Calculator,
                         command: ActionCommand::Type {
                             text: "12 * 4=".into()
                         },
@@ -1477,12 +1510,14 @@ mod tests {
             FastPathPlan::Sequence {
                 steps: vec![
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::CloseWindow {
                             title: "calculator".into(),
                         },
                         delay_ms: 300,
                     },
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::LaunchApp {
                             target: "spotify".into(),
                         },
@@ -1663,10 +1698,16 @@ mod tests {
             let expected: Vec<_> = keys
                 .into_iter()
                 .map(|key| FastPathStep {
+                    guard: LocalGuard::None,
                     command: ActionCommand::Press { combo: key.into() },
                     delay_ms: 0,
                 })
                 .collect();
+            let mut expected = expected;
+            if expected.len() == 2 && goal.to_ascii_lowercase().contains("copy") {
+                expected[0].guard = LocalGuard::CopyStart;
+                expected[1].guard = LocalGuard::CopyFinish;
+            }
             assert_eq!(steps, expected, "{goal}");
         }
         for ambiguous in [
@@ -1989,12 +2030,14 @@ mod tests {
             FastPathPlan::Sequence {
                 steps: vec![
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::WindowSnap {
                             direction: SnapDirection::Left,
                         },
                         delay_ms: 300,
                     },
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::Press {
                             combo: "ctrl+shift+t".into(),
                         },
@@ -2059,7 +2102,14 @@ mod tests {
                 text: "Dooron Dooron".into()
             }
         );
-        assert_eq!(steps[3].delay_ms, 350);
+        assert_eq!(steps[2].guard, LocalGuard::SpotifyRenderer);
+        assert_eq!(steps[3].guard, LocalGuard::SpotifySearch);
+        assert_eq!(
+            steps[4].guard,
+            LocalGuard::SpotifyResults("Dooron Dooron".into())
+        );
+        assert!(!summary.starts_with("Playing"));
+        assert!(try_resolve_local("play abc{ENTER} on spotify").is_none());
         assert_eq!(
             steps[4].command,
             ActionCommand::Press {

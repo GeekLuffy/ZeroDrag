@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{RwLock, mpsc};
-use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, InputInjector, SafetyDecision, SafetyGate};
+use zerodrag_core::{AgentEvent, AgentLoop, AgentMode, SafetyDecision, SafetyGate};
 use zerodrag_win::audio::{
     AudioConfig, EarlyPauseDetector, FrameSlicer, NoiseGateVad, VadEvent, VoiceState,
     WasapiCapture, WasapiCaptureHandle,
@@ -821,7 +821,7 @@ pub fn spawn_runtime_workers(
                         } else {
                             mode
                         };
-                        let injector = WinInputInjector::new(Arc::clone(&worker_safety))
+                        let mut injector = WinInputInjector::new(Arc::clone(&worker_safety))
                             .with_smooth_cursor(live_cfg.show_cursor_movement)
                             .with_background_mode(effective_mode == AgentMode::Background);
                         let gate = SafetyGate;
@@ -858,9 +858,9 @@ pub fn spawn_runtime_workers(
                                 &step.command,
                             ) {
                                 SafetyDecision::Allow => {
-                                    match injector.execute(&step.command).await {
+                                    match injector.execute_local_step(&step).await {
                                         Ok(()) => {
-                                            if is_stateless_hardware_cmd(&step.command) {
+                                            if total_steps > 1 || is_stateless_hardware_cmd(&step.command) {
                                                 last_local_cmd = None;
                                             } else if !matches!(
                                                 step.command,
@@ -880,11 +880,12 @@ pub fn spawn_runtime_workers(
                                             let _ = ui_tx.send(UiEvent::Executed {
                                                 line: format!("{line} (local)"),
                                             });
-                                            if step.delay_ms > 0 && idx + 1 < total_steps {
-                                                tokio::time::sleep(
-                                                    std::time::Duration::from_millis(step.delay_ms),
-                                                )
-                                                .await;
+                                            if step.delay_ms > 0 && idx + 1 < total_steps
+                                                && let Err(message) = injector.safe_delay(step.delay_ms).await
+                                            {
+                                                completed = false;
+                                                let _ = ui_tx.send(UiEvent::Aborted { message });
+                                                break;
                                             }
                                         }
                                         Err(err) => {
@@ -955,7 +956,7 @@ pub fn spawn_runtime_workers(
                             last_local_cmd = None;
                         }
                         if !fallback_to_planner {
-                            if quit_after && !worker_safety.is_aborted() {
+                            if completed && quit_after && !worker_safety.is_aborted() {
                                 append_log("INFO", "Quit requested after goal completion");
                                 let _ = ui_tx.send(UiEvent::Status {
                                     message: "Shutting down ZeroDrag...".to_string(),

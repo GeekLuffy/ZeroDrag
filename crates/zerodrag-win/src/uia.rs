@@ -24,6 +24,7 @@ pub fn sanitize_ui_elements(elements: Vec<UiElement>) -> Vec<UiElement> {
 }
 
 enum UiaCommand {
+    FocusedEdit(oneshot::Sender<Option<(String, Option<String>)>>),
     SnapshotForeground(oneshot::Sender<Result<Vec<UiElement>, String>>),
     FindElementBounds {
         name: String,
@@ -53,6 +54,9 @@ fn spawn_uia_sta_thread() -> Result<mpsc::Sender<UiaCommand>, String> {
                 let _ = init_tx.send(Ok(()));
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
+                        UiaCommand::FocusedEdit(reply) => {
+                            let _ = reply.send(None);
+                        }
                         UiaCommand::SnapshotForeground(reply) => {
                             let _ = reply.send(Err(
                                 "UI Automation is only supported on Windows".to_string()
@@ -250,6 +254,91 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
     }
 }
 
+pub(crate) fn spotify_process(name: &str) -> bool {
+    name.eq_ignore_ascii_case("spotify.exe") || name.eq_ignore_ascii_case("spotify")
+}
+
+pub(crate) fn still_foreground(expected: isize) -> bool {
+    #[cfg(windows)]
+    {
+        expected != 0
+            && unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
+                == expected
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = expected;
+        false
+    }
+}
+
+pub(crate) async fn local_controls() -> Result<Vec<UiElement>, String> {
+    let (reply, rx) = oneshot::channel();
+    shared_uia_tx()?
+        .lock()
+        .map_err(|_| "UIA queue unavailable")?
+        .send(UiaCommand::SnapshotForeground(reply))
+        .map_err(|_| "UIA worker stopped")?;
+    rx.await
+        .map_err(|_| "UIA snapshot unavailable".to_owned())?
+}
+
+pub(crate) async fn focused_edit() -> Result<Option<(String, Option<String>)>, String> {
+    let (reply, rx) = oneshot::channel();
+    shared_uia_tx()?
+        .lock()
+        .map_err(|_| "UIA queue unavailable")?
+        .send(UiaCommand::FocusedEdit(reply))
+        .map_err(|_| "UIA worker stopped")?;
+    rx.await.map_err(|_| "UIA focus check failed".into())
+}
+
+#[cfg(windows)]
+fn focused_edit_info(
+    automation: &windows::Win32::UI::Accessibility::IUIAutomation,
+) -> Option<(String, Option<String>)> {
+    use windows::Win32::UI::Accessibility::*;
+    use windows::core::Interface;
+    unsafe {
+        let el = automation.GetFocusedElement().ok()?;
+        let kind = el.CurrentControlType().ok()?;
+        if (kind != UIA_EditControlTypeId && kind != UIA_ComboBoxControlTypeId)
+            || el.CurrentIsPassword().ok()?.as_bool()
+            || !el.CurrentIsEnabled().ok()?.as_bool()
+            || !el.CurrentHasKeyboardFocus().ok()?.as_bool()
+        {
+            return None;
+        }
+        let mut name = el.CurrentName().ok()?.to_string();
+        if name.trim().is_empty() {
+            name = el
+                .CurrentHelpText()
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+        }
+        if el.CurrentAriaRole().is_ok_and(|role| role == "searchbox") {
+            name.push_str(" searchbox");
+        }
+        let value = el
+            .GetCurrentPattern(UIA_ValuePatternId)
+            .ok()
+            .and_then(|p| p.cast::<IUIAutomationValuePattern>().ok())
+            .and_then(|p| p.CurrentValue().ok())
+            .map(|v| v.to_string())
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                el.GetCurrentPattern(UIA_TextPatternId)
+                    .ok()
+                    .and_then(|p| p.cast::<IUIAutomationTextPattern>().ok())
+                    .and_then(|p| p.DocumentRange().ok())
+                    .and_then(|r| r.GetText(-1).ok())
+                    .map(|v| v.to_string())
+                    .filter(|v| !v.trim().is_empty())
+            });
+        Some((name, value))
+    }
+}
+
 /// Focuses the first visible window whose title or process name matches `query` (case-insensitive).
 pub fn focus_window_by_query(query: &str) -> Result<WindowInfo, String> {
     let needle = query.trim().to_ascii_lowercase();
@@ -260,6 +349,9 @@ pub fn focus_window_by_query(query: &str) -> Result<WindowInfo, String> {
     let mut matches: Vec<WindowInfo> = windows
         .into_iter()
         .filter(|w| {
+            if spotify_process(&needle) {
+                return spotify_process(&w.process_name);
+            }
             w.title.to_ascii_lowercase().contains(&needle)
                 || w.process_name.to_ascii_lowercase().contains(&needle)
         })
@@ -491,6 +583,11 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
 
         while let Ok(cmd) = rx.recv() {
             match cmd {
+                UiaCommand::FocusedEdit(reply) => {
+                    if !reply.is_closed() {
+                        let _ = reply.send(focused_edit_info(&automation));
+                    }
+                }
                 UiaCommand::SnapshotForeground(reply) => {
                     let res = capture_foreground_tree(&automation, &cache_req);
                     let _ = reply.send(res);
@@ -810,4 +907,12 @@ mod tests {
         assert!(control_type_matches("Button", "Button"));
         assert!(!control_type_matches("Text", "Button"));
     }
+}
+
+#[test]
+fn spotify_process_is_exact_not_a_title_match() {
+    assert!(spotify_process("SPOTIFY.exe"));
+    assert!(!spotify_process("Spotify - Chrome"));
+    assert!(!spotify_process("SpotifyHelper.exe"));
+    assert!(!spotify_process(""));
 }

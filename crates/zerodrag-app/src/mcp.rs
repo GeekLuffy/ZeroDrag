@@ -1,10 +1,9 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use zerodrag_core::{
-    AgentMode, InputInjector, SafetyDecision, SafetyGate, UiaProvider,
+    AgentMode, SafetyDecision, SafetyGate, UiaProvider,
     fast_path::{format_action_command, try_resolve_local},
 };
 use zerodrag_win::hooks::SafetyHookState;
@@ -327,7 +326,7 @@ async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Valu
                     }
                 }
             }
-            let injector = WinInputInjector::new(Arc::clone(&ctx.safety_state));
+            let mut injector = WinInputInjector::new(Arc::clone(&ctx.safety_state));
             for step in steps {
                 if ctx.safety_state.is_aborted() {
                     let cmd_text = format_action_command(&step.command);
@@ -339,7 +338,7 @@ async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Valu
                     return Ok(tool_text_result(msg, true));
                 }
                 let cmd_text = format_action_command(&step.command);
-                if let Err(err) = injector.execute(&step.command).await {
+                if let Err(err) = injector.execute_local_step(&step).await {
                     crate::runtime::append_log(
                         "MCP",
                         &format!("failed fast_action step '{cmd_text}': {err}"),
@@ -350,8 +349,10 @@ async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Valu
                     "MCP",
                     &format!("executed fast_action step '{cmd_text}'"),
                 );
-                if step.delay_ms > 0 {
-                    tokio::time::sleep(Duration::from_millis(step.delay_ms)).await;
+                if step.delay_ms > 0
+                    && let Err(err) = injector.safe_delay(step.delay_ms).await
+                {
+                    return Ok(tool_text_result(err, true));
                 }
             }
             Ok(tool_text_result(done_summary, false))
