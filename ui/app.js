@@ -273,22 +273,44 @@
     if (tokEl) tokEl.textContent = fmtCompact(inTok + outTok);
     if (tokSub) tokSub.textContent = `${fmtCompact(inTok)} in · ${fmtCompact(outTok)} out · ${fmtCompact(cachedTok)} cached`;
     if (fastEl) fastEl.textContent = fmtCompact(fastSaved);
-    if (hitEl) hitEl.textContent = `${hitPct}% local`;
+    if (hitEl) {
+      hitEl.textContent = totalActions ? `${hitPct}% local` : "—";
+      hitEl.title = "Local runs divided by local runs plus model calls. A task can include several calls.";
+    }
     if (barEl) barEl.style.width = `${hitPct}%`;
     if (skipEl) skipEl.textContent = fmtCompact(skipped);
     if (callsEl) callsEl.textContent = `${fmtCompact(llmCalls)} LLM call${llmCalls === 1 ? "" : "s"}`;
 
+    const timeline = document.getElementById("usageTimeline");
+    const events = (u.recent || []).slice(0, 40).reverse();
+    document.getElementById("usageRange").textContent = events.length
+      ? `Last ${events.length} event${events.length === 1 ? "" : "s"} · newest on right` : "Recent activity";
+    timeline.innerHTML = events.length ? events.map((event) => {
+      const local = event.kind === "fast_path";
+      const timestamp = new Date(event.timestamp_ms).toLocaleString();
+      const label = escHtml(`${timestamp} · ${local ? "Local run" : event.model || "Model call"}`);
+      return `<span role="listitem" class="${local ? "local-event" : "model-event"}" title="${label}" aria-label="${label}"></span>`;
+    }).join("") : '<span class="usage-empty">Run a command to see how it was handled.</span>';
+
     if (modelsEl) {
       const entries = Object.entries(u.per_model || {}).sort((a, b) => (b[1].calls || 0) - (a[1].calls || 0));
       if (!entries.length) {
-        modelsEl.innerHTML = `<span class="usage-empty">No model calls recorded yet.</span>`;
+        modelsEl.innerHTML = fastSaved
+          ? '<span class="usage-empty">All recorded runs were handled locally.</span>'
+          : '<span class="usage-empty">Model calls, tokens and estimated spend will appear here.</span>';
       } else {
         modelsEl.innerHTML = entries
-          .slice(0, 6)
           .map(([model, m]) => {
             const total = (Number(m.input_tokens) || 0) + (Number(m.output_tokens) || 0);
-            const costLabel = m.cost_micro_usd ? fmtUsd(m.cost_micro_usd) : "$0 (local/free)";
-            return `<span class="usage-model-chip"><strong>${escHtml(model)}</strong><span>${m.calls}x</span><span>${fmtCompact(total)} tok</span><span>${costLabel}</span></span>`;
+            const calls = Number(m.calls) || 0;
+            const share = llmCalls ? Math.min(100, 100 * calls / llmCalls) : 0;
+            return `<div class="model-usage">
+              <strong title="${escHtml(model)}">${escHtml(model)}</strong>
+              <meter min="0" max="100" value="${share}" aria-label="Share of model calls"></meter>
+              <span>${fmtCompact(calls)} call${calls === 1 ? "" : "s"}</span>
+              <span>${fmtCompact(total)} tokens</span>
+              <span>${fmtUsd(m.cost_micro_usd)}</span>
+            </div>`;
           })
           .join("");
       }
@@ -427,7 +449,7 @@
         .reverse();
       logStream.innerHTML = filtered.length
         ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
-        : `<div class="empty-state">No log entries matching filter.</div>`;
+        : `<div class="empty-state">${state.logs.length ? "No matches. Clear the search or select All." : "No activity yet. Run a command to see its execution log."}</div>`;
     }
   }
 
@@ -799,6 +821,19 @@
     document.getElementById("themeToggleBtn").addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       applyPref("data-theme", "zd.theme", next);
+    });
+    document.querySelectorAll(".theme-picker [data-skin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyPref("data-theme", "zd.theme", btn.dataset.skin === "light" ? "light" : "dark");
+      });
+    });
+    document.getElementById("setupToggle")?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      const steps = document.getElementById("setupSteps");
+      if (!steps) return;
+      const open = btn.getAttribute("aria-expanded") !== "true";
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      steps.hidden = !open;
     });
     document.getElementById("contrastToggleBtn").addEventListener("click", (e) => {
       const next = document.documentElement.getAttribute("data-contrast") === "high" ? "normal" : "high";

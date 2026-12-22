@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ZeroDrag</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="usage.css" />
 </head>
 <body>
   <div class="os-shell">
@@ -45,7 +46,7 @@
       </div>
 
       <div class="titlebar-controls">
-        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light" aria-label="Toggle dark or light theme">◐</button>
+        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light" aria-label="Toggle dark or light theme"><span class="sun-icon"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7a5 5 0 1 0 .01 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.6 1.6M18.4 18.4 20 20M4 20l1.6-1.6M18.4 5.6 20 4"/></svg></span><span class="moon-icon"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9.1 9.1 0 0 1 11 3a9.1 9.1 0 1 0 10 10Z"/></svg></span></button>
         <button id="winMinBtn" class="win-ctrl-btn" title="Minimize" aria-label="Minimize">─</button>
         <button id="winMaxBtn" class="win-ctrl-btn" title="Maximize" aria-label="Maximize">□</button>
         <button id="winCloseBtn" class="win-ctrl-btn win-close" title="Close" aria-label="Close">✕</button>
@@ -58,17 +59,81 @@
       <section id="page-command" class="page active" aria-label="Command Workspace">
         <div class="command-grid">
           <div class="panel panel-main">
+            <!-- Command Control Bar -->
+            <div class="command-hero-bar">
+              <div class="command-hero-left">
+                <h1>Command center</h1>
+                <span id="statusPill" class="pill pill-status">
+                  <span class="status-dot"></span>
+                  <span id="statusText" aria-live="polite">Ready</span>
+                </span>
+              </div>
+              <svg id="signalArt" viewBox="0 0 460 88" preserveAspectRatio="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="signalInk"><stop stop-color="currentColor" stop-opacity="0"/><stop offset=".36" stop-color="currentColor"/><stop offset=".78" stop-color="currentColor"/><stop offset="1" stop-color="currentColor" stop-opacity=".1"/></linearGradient>
+                </defs>
+              </svg>
+            </div>
+
+            <div class="composer-card">
+              <form id="goalForm" class="composer-row"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l6 6-6 6m9 0h7"/></svg>
+                <input
+                  id="goalInput"
+                  type="text"
+                  placeholder="What would you like to do?"
+                  aria-label="Command input"
+                  autocomplete="off"
+                />
+                <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run <svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+                <button id="stopAgentBtn" type="button" class="btn btn-danger hidden" data-tip="Stop the running task (or press Esc twice)" title="Stop current task (Esc×2)">Stop</button>
+              </form>
+              <div class="quick-row launchers">
+                <button type="button" class="chip" data-goal="open Gmail"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6l9 7 9-7M3 5h18v14H3Z"/></svg>Gmail</button>
+                <button type="button" class="chip" data-goal="open Google Meet"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h12v12H3Zm12 4 6-3v10l-6-3"/></svg>Meet</button>
+                <button type="button" class="chip" data-goal="open Google Sheets"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h10l4 4v14H5Zm0 8h14M5 16h14m-7-5v10"/></svg>Sheets</button>
+                <button type="button" class="chip" data-goal="open Calculator"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2h14v20H5ZM8 6h8M8 11h1m3 0h1m3 0h.1M8 15h1m3 0h1m3 0h.1M8 18h1m3 0h1m3 0h.1"/></svg>Calculator</button>
+                <button type="button" class="chip" data-goal="open YouTube"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5h12q4 0 4 7t-4 7H6q-4 0-4-7t4-7Zm4 4v6l5-3Z"/></svg>YouTube</button>
+                <button type="button" class="chip" data-goal="describe what is on my screen"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3Zm6 17h6m-3-4v4M8 10l2 2 5-5"/></svg>Describe Screen</button>
+                <button type="button" class="chip" id="openPalette" title="Browse commands (Ctrl+K)"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4a7 7 0 1 0 .01 0M16 16l5 5"/></svg>More</button>
+              </div>
+              <div class="route-strip">
+              <div class="command-hero-right">
+                <button id="activeModelPill" type="button" class="pill pill-model" title="Choose a model (Ctrl+3)">Choose model</button>
+                <button id="voiceToggleBtn" class="pill pill-voice" type="button" data-tip="Turn continuous voice listening on or off" title="Start or Stop ZeroDrag voice listening">
+                  <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="3" width="6" height="11" rx="3"/>
+                    <path d="M5 11a7 7 0 0 0 14 0"/>
+                    <line x1="12" y1="18" x2="12" y2="21"/>
+                  </svg>
+                  <span class="voice-dot"></span>
+                  <span id="voiceLabel">Voice</span>
+                </button>
+              </div>
+
+                <button type="button" id="routeSettings" title="Open fast path settings">
+                  <span class="route-indicator" aria-hidden="true"></span>
+                  <span id="routeLabel">Checking routing</span>
+                </button>
+                <button type="button" id="routeLedger" title="Open usage and savings">
+                  <span><b id="routeLocal">–</b> local runs</span>
+                  <span><b id="routeCalls">–</b> model calls</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+              <div id="commandRoutinesRow" class="quick-row hidden" aria-label="Pinned Routines"></div>
+            </div>
+
             <!-- Interactive 3-Step First-Run Onboarding (dismissible, reopenable in Settings) -->
             <div id="onboardingCard" class="onboarding-card onb-v2" role="region" aria-label="Quick Start Guide">
               <div class="onb-top">
                 <div class="onb-heading">
                   <span class="onb-badge" id="onbProgressBadge">0 / 3 ready</span>
-                  <strong>Welcome to ZeroDrag</strong>
+                  <button type="button" id="setupToggle" aria-expanded="false" aria-controls="setupSteps">Quick setup <svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
                   <span class="onb-sub">Set up in 30 seconds — or jump right into local free commands.</span>
                 </div>
-                <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Got it</button>
+                <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Dismiss</button>
               </div>
-              <div class="onb-grid">
+              <div class="onb-grid" id="setupSteps" hidden>
                 <div class="onb-tile" id="onbTileMode">
                   <div class="onb-tile-num">1</div>
                   <div class="onb-tile-body">
@@ -103,63 +168,6 @@
               </div>
             </div>
 
-            <!-- Command Control Bar -->
-            <div class="command-hero-bar">
-              <div class="command-hero-left">
-                <span id="statusPill" class="pill pill-status">
-                  <span class="status-dot"></span>
-                  <span id="statusText" aria-live="polite">Ready</span>
-                </span>
-              </div>
-              <div class="command-hero-right">
-                <button id="activeModelPill" type="button" class="pill pill-model" title="Choose a model (Ctrl+3)">Choose model</button>
-                <button id="voiceToggleBtn" class="pill pill-voice" type="button" data-tip="Turn continuous voice listening on or off" title="Start or Stop ZeroDrag voice listening">
-                  <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="3" width="6" height="11" rx="3"/>
-                    <path d="M5 11a7 7 0 0 0 14 0"/>
-                    <line x1="12" y1="18" x2="12" y2="21"/>
-                  </svg>
-                  <span class="voice-dot"></span>
-                  <span id="voiceLabel">Start</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="composer-card">
-              <form id="goalForm" class="composer-row">
-                <input
-                  id="goalInput"
-                  type="text"
-                  placeholder="Tell ZeroDrag what to do (e.g. open YouTube, mute audio)..."
-                  aria-label="Command input"
-                  autocomplete="off"
-                />
-                <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run</button>
-                <button id="stopAgentBtn" type="button" class="btn btn-danger hidden" data-tip="Stop the running task (or press Esc twice)" title="Stop current task (Esc×2)">Stop</button>
-              </form>
-              <div class="quick-row">
-                <span class="quick-label">Quick:</span>
-                <button type="button" class="chip" data-goal="open Gmail">Gmail</button>
-                <button type="button" class="chip" data-goal="open Google Meet">Meet</button>
-                <button type="button" class="chip" data-goal="open Google Sheets">Sheets</button>
-                <button type="button" class="chip" data-goal="open Calculator">Calculator</button>
-                <button type="button" class="chip" data-goal="open YouTube">YouTube</button>
-                <button type="button" class="chip" data-goal="describe what is on my screen">Describe Screen</button>
-              </div>
-              <div class="route-strip">
-                <button type="button" id="routeSettings" title="Open fast path settings">
-                  <span class="route-indicator" aria-hidden="true"></span>
-                  <span id="routeLabel">Checking routing</span>
-                </button>
-                <button type="button" id="routeLedger" title="Open usage and savings">
-                  <span><b id="routeLocal">–</b> local runs</span>
-                  <span><b id="routeCalls">–</b> model calls</span>
-                  <span aria-hidden="true">→</span>
-                </button>
-              </div>
-              <div id="commandRoutinesRow" class="quick-row hidden" aria-label="Pinned Routines"></div>
-            </div>
-
             <!-- Tier 2/3 Approval Card -->
             <div id="approvalCard" class="approval-card hidden">
               <div class="approval-head">
@@ -176,15 +184,15 @@
 
             <!-- Live Step Feed -->
             <div class="panel-subhead">
-              <span>Activity</span>
+              <span class="activity-heading"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Activity</span>
               <div class="row-actions">
                 <button id="saveLastRoutineBtn" type="button" class="btn btn-xs btn-ghost hidden" title="Save the most recent command as a reusable routine">Save as routine</button>
-                <button id="toggleInspectorBtn" class="btn btn-xs btn-ghost" aria-pressed="false" title="Show or hide clickable screen items">On Screen</button>
+                <button id="toggleInspectorBtn" class="btn btn-xs btn-ghost" aria-pressed="false" title="Show or hide clickable screen items"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12q10-15 20 0-10 15-20 0Zm7 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>On screen</button>
                 <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost hidden">Refresh</button>
               </div>
             </div>
             <div id="stepStream" class="step-stream">
-              <div class="empty-state">Ready. Type a command or hold Right Ctrl to speak.</div>
+              <div class="empty-state">Type a command or hold <kbd>Right Ctrl</kbd> to speak.</div>
             </div>
           </div>
 
@@ -211,7 +219,7 @@
           <div class="usage-head">
             <div class="usage-title-group">
               <span class="usage-dot" aria-hidden="true"></span>
-              <span class="usage-title">Usage &amp; Savings Ledger</span>
+              <span class="usage-title">Usage since reset</span>
               <span class="usage-note">Costs and savings are estimates.</span>
             </div>
             <div class="row-actions">
@@ -244,8 +252,17 @@
               <div id="usageCallsSub" class="usage-sub">0 LLM calls</div>
             </div>
           </div>
+          <div class="usage-history">
+            <div class="usage-caption">
+              <strong id="usageRange">Recent activity</strong>
+              <span class="usage-key">Local run</span>
+              <span class="usage-key model-key">Model call</span>
+            </div>
+            <div id="usageTimeline" role="list" aria-label="Activity from oldest to newest"></div>
+          </div>
+          <div class="usage-caption"><strong>Model breakdown</strong><span>Sorted by calls</span></div>
           <div id="usageModelsRow" class="usage-models">
-            <span class="usage-empty">No model calls recorded yet.</span>
+            <span class="usage-empty">Waiting for usage data…</span>
           </div>
         </div>
         <div id="rawLogsPanel" class="panel panel-full hidden">
@@ -563,6 +580,10 @@
                 <h2>Appearance</h2>
                 <p>Customize ZeroDrag's visual theme, contrast, density, and motion.</p>
               </div>
+              <div class="theme-picker" role="group" aria-label="Color theme">
+                <button type="button" data-skin="dark"><span></span>Midnight</button>
+                <button type="button" data-skin="light"><span></span>Porcelain</button>
+              </div>
 
               <div class="setting-section-title">Display</div>
               <div class="setting-group">
@@ -829,33 +850,33 @@
           <rect x="3" y="14" width="7" height="7" rx="1.6"/>
           <rect x="14" y="14" width="7" height="7" rx="1.6"/>
         </svg>
-      </button>
-      <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Logs">
+      <span class="nav-text">Command</span></button>
+      <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Usage and logs">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M18 20V10"/>
           <path d="M12 20V4"/>
           <path d="M6 20v-6"/>
         </svg>
-      </button>
-      <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="BYOK">
+      <span class="nav-text">Usage</span></button>
+      <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="Models and providers">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="8" cy="15" r="4"/>
           <path d="M11 12l9-9"/>
           <path d="M17 6l3 3"/>
           <path d="M15 8l2 2"/>
         </svg>
-      </button>
+      <span class="nav-text">Models</span></button>
       <button class="dock-item" type="button" data-page="windows" data-shortcut="Ctrl+4" data-label="Windows (Ctrl+4)" aria-label="Windows">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
         </svg>
-      </button>
+      <span class="nav-text">Windows</span></button>
       <button class="dock-item" type="button" data-page="settings" data-shortcut="Ctrl+5" data-label="Settings (Ctrl+5)" aria-label="Settings">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
-      </button>
+      <span class="nav-text">Settings</span></button>
       <span class="dock-sep" aria-hidden="true"></span>
       <button id="hudToggleBtn" class="dock-item dock-item-accent" type="button" data-label="Compact HUD (Ctrl+H)" aria-label="Toggle Compact HUD">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -882,5 +903,10 @@
   </aside>
 
   <script src="app.js"></script>
+  <dialog id="commandPicker" aria-label="Browse commands">
+    <form method="dialog"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4a7 7 0 1 0 .01 0M16 16l5 5"/></svg><input id="pickerInput" aria-label="Find a command" placeholder="Find a command or page" autocomplete="off" /><button aria-label="Close">Esc</button></form>
+    <div id="pickerOptions"></div>
+    <footer>Choose a command to edit it before running.</footer>
+  </dialog>
 </body>
 </html>

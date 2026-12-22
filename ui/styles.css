@@ -2863,6 +2863,151 @@ body.hud-mode .route-strip {
 }
 
 /* ============================================================================
+   Core Missing Base Rules (SVG icons, Command hero, Dock labels, Theme picker)
+   ============================================================================ */
+.zd-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+#goalForm .zd-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+}
+#runGoalBtn .zd-icon {
+  width: 13px;
+  height: 13px;
+  color: currentColor;
+}
+.sun-icon,
+.moon-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+[data-theme="dark"] #themeToggleBtn .moon-icon { display: none; }
+[data-theme="light"] #themeToggleBtn .sun-icon { display: none; }
+
+.command-hero-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+}
+.command-hero-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.command-hero-left h1 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  margin: 0;
+  white-space: nowrap;
+}
+.command-hero-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+#signalArt {
+  display: none;
+}
+.activity-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn,
+.chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.dock-item .nav-text {
+  display: none;
+}
+.onb-grid[hidden] {
+  display: none !important;
+}
+#setupToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: 600 12px var(--font-ui);
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+#setupToggle:hover {
+  background: var(--bg-hover);
+}
+#setupToggle .zd-icon {
+  width: 12px;
+  height: 12px;
+  transition: transform 0.16s ease;
+}
+#setupToggle[aria-expanded="true"] .zd-icon {
+  transform: rotate(180deg);
+}
+
+.theme-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.theme-picker button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font: 500 12.5px var(--font-ui);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+.theme-picker button:hover {
+  border-color: var(--accent-primary);
+  transform: translateY(-1px);
+}
+.theme-picker button span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  flex-shrink: 0;
+}
+.theme-picker button[data-skin="dark"] span {
+  background: linear-gradient(135deg, #111318 50%, #e8b892 50%);
+}
+.theme-picker button[data-skin="light"] span {
+  background: linear-gradient(135deg, #f8fafc 50%, #2563eb 50%);
+}
+.theme-picker button.active,
+[data-theme="dark"] .theme-picker button[data-skin="dark"],
+[data-theme="light"] .theme-picker button[data-skin="light"] {
+  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-elevated));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 35%, transparent);
+}
+
+/* ============================================================================
    Whole-UI Polish: Color Scheme, Light Mode Contrast, Motion & Scrollbars
    ============================================================================ */
 :root { color-scheme: dark; }
