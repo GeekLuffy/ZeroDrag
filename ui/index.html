@@ -112,9 +112,7 @@
                 </span>
               </div>
               <div class="command-hero-right">
-                <span id="activeModelPill" class="pill pill-model" data-tip="Active AI model · click to switch" title="Click to choose your AI model">
-                  gemini · gemini-3.5-flash-lite
-                </span>
+                <button id="activeModelPill" type="button" class="pill pill-model" title="Choose a model (Ctrl+3)">Choose model</button>
                 <button id="voiceToggleBtn" class="pill pill-voice" type="button" data-tip="Turn continuous voice listening on or off" title="Start or Stop ZeroDrag voice listening">
                   <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="9" y="3" width="6" height="11" rx="3"/>
@@ -147,6 +145,17 @@
                 <button type="button" class="chip" data-goal="open Calculator">Calculator</button>
                 <button type="button" class="chip" data-goal="open YouTube">YouTube</button>
                 <button type="button" class="chip" data-goal="describe what is on my screen">Describe Screen</button>
+              </div>
+              <div class="route-strip">
+                <button type="button" id="routeSettings" title="Open fast path settings">
+                  <span class="route-indicator" aria-hidden="true"></span>
+                  <span id="routeLabel">Checking routing</span>
+                </button>
+                <button type="button" id="routeLedger" title="Open usage and savings">
+                  <span><b id="routeLocal">–</b> local runs</span>
+                  <span><b id="routeCalls">–</b> model calls</span>
+                  <span aria-hidden="true">→</span>
+                </button>
               </div>
               <div id="commandRoutinesRow" class="quick-row hidden" aria-label="Pinned Routines"></div>
             </div>
@@ -198,7 +207,7 @@
             <div class="usage-title-group">
               <span class="usage-dot" aria-hidden="true"></span>
               <span class="usage-title">Usage &amp; Savings Ledger</span>
-              <span class="usage-note">Est. tokens from prompt/frame/output · exact local savings</span>
+              <span class="usage-note">Costs and savings are estimates.</span>
             </div>
             <div class="row-actions">
               <button id="refreshUsageBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
@@ -214,10 +223,10 @@
             <div class="usage-card">
               <div class="usage-label">Tokens</div>
               <div id="usageTokensVal" class="usage-value">0</div>
-              <div id="usageTokensSub" class="usage-sub">0 in · 0 out · 0 cached</div>
+              <div id="usageTokensSub" class="usage-sub">0 in &middot; 0 out &middot; 0 cached</div>
             </div>
             <div class="usage-card usage-card-fast">
-              <div class="usage-label">Fast-Path Saved</div>
+              <div class="usage-label">Local runs</div>
               <div class="usage-value-row">
                 <span id="usageFastVal" class="usage-value">0</span>
                 <span id="usageHitRate" class="usage-pill">0% local</span>
@@ -278,7 +287,7 @@
             <div class="form-stack">
               <label class="field-label">
                 <span>Model ID</span>
-                <input id="modelInput" type="text" placeholder="e.g. gemini-3.5-flash-lite" />
+                <input id="modelInput" type="text" placeholder="Leave blank for the provider default" />
               </label>
               <div id="modelPresetsRow" class="quick-row"></div>
 

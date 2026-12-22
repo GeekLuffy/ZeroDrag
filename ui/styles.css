@@ -2692,3 +2692,78 @@ body.hud-mode .brand-menu {
   color: var(--text-primary);
   margin-bottom: 6px;
 }
+
+/* Command routing and usage */
+.route-strip,
+.route-strip button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.route-strip {
+  justify-content: space-between;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-strong);
+}
+
+.route-strip button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: 12px var(--font-ui);
+  padding: 4px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.route-strip button:hover,
+.route-strip button:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.route-strip b {
+  font: 600 12px var(--font-mono);
+  color: var(--text-primary);
+}
+
+.route-indicator {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+#routeSettings[data-enabled="true"] .route-indicator {
+  background: var(--accent-emerald);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-emerald) 15%, transparent);
+}
+
+#modelPresetsRow .chip[aria-pressed="true"] {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-surface));
+}
+
+#activeModelPill {
+  display: block;
+  max-width: min(34vw, 360px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.hud-mode .route-strip {
+  display: none;
+}
+
+/* Keep wide hints inside the right edge of compact windows. */
+:is(#voiceToggleBtn, #runGoalBtn, #stopAgentBtn)[data-tip]::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-3px);
+}
+:is(#voiceToggleBtn, #runGoalBtn, #stopAgentBtn)[data-tip]:is(:hover, :focus-visible)::after {
+  transform: translateY(0);
+}

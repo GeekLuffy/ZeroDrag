@@ -15,6 +15,7 @@
     activeProvider: "Gemini",
     activeModel: "gemini-3.5-flash-lite",
     running: false,
+    fastPath: null,
     logs: [],
   };
 
@@ -26,7 +27,45 @@
     return "Standard action";
   }
 
+  let previewTimer;
+  let previewVersion = 0;
+  function renderRoute() {
+    const version = ++previewVersion;
+    clearTimeout(previewTimer);
+    const local = state.fastPath && state.mode !== "Guide";
+    const button = document.getElementById("routeSettings");
+    button.dataset.enabled = String(Boolean(local));
+    document.getElementById("routeLabel").textContent =
+      state.fastPath === null ? "Routing unavailable" :
+      !state.fastPath ? "Fast path off" :
+      state.mode === "Guide" ? "Guide mode" : "Local first";
+    button.title = local
+      ? "Supported commands run locally. Other requests may use your model. Open settings."
+      : "Open fast path settings";
+    const goal = document.getElementById("goalInput").value.trim();
+    if (!local || !goal || !invoke || goal.length > 4096) return;
+    previewTimer = setTimeout(async () => {
+      try {
+        const steps = await invoke("preview_local_steps", { goal, aliases: state.aliases || {} });
+        if (version !== previewVersion) return;
+        document.getElementById("routeLabel").textContent =
+          steps == null ? "May use model" : steps === 0 ? "Local reply" :
+          steps === 1 ? "1 local action" : steps + " local actions";
+        button.dataset.enabled = String(steps != null);
+      } catch {
+        // The general routing indicator remains valid without a preview.
+      }
+    }, 180);
+  }
+
+  let usageTimer;
+  function scheduleUsage() {
+    clearTimeout(usageTimer);
+    usageTimer = setTimeout(loadUsageSummary, 250);
+  }
+
   function setAgentRunning(running) {
+    if (state.running && !running) scheduleUsage();
     state.running = Boolean(running);
     const stopBtn = document.getElementById("stopAgentBtn");
     const runBtn = document.getElementById("runGoalBtn");
@@ -150,6 +189,7 @@
     });
   }
 
+  let reloadSettings;
   function switchPage(page) {
     state.activePage = page;
     document.querySelectorAll(".page").forEach((p) => {
@@ -167,7 +207,7 @@
       loadUsageSummary();
     }
     if (page === "command") refreshUia();
-    if (page === "settings") loadUserConfig();
+    if (page === "settings") reloadSettings?.();
   }
 
   function classifyDiskLogLine(line) {
@@ -223,6 +263,8 @@
     const callsEl = document.getElementById("usageCallsSub");
     const modelsEl = document.getElementById("usageModelsRow");
 
+    document.getElementById("routeLocal").textContent = fmtCompact(fastSaved);
+    document.getElementById("routeCalls").textContent = fmtCompact(llmCalls);
     if (spendEl) spendEl.textContent = fmtUsd(u.estimated_cost_micro_usd);
     if (savedEl) savedEl.textContent = `Saved ${fmtUsd(u.estimated_saved_micro_usd)} locally`;
     if (tokEl) tokEl.textContent = fmtCompact(inTok + outTok);
@@ -383,24 +425,43 @@
       statusEl.textContent = "Key Required";
       statusEl.className = "badge";
     }
-    document.getElementById("modelInput").value = p.default_model || "";
+    const input = document.getElementById("modelInput");
+    input.placeholder = p.default_model ? `Default: ${p.default_model}` : "Enter a model ID";
+    input.value = kind === state.activeProvider && state.activeModel ? state.activeModel : p.default_model || "";
     document.getElementById("baseUrlInput").value = p.default_base_url || "";
     document.getElementById("apiKeyInput").value = "";
 
     const row = document.getElementById("modelPresetsRow");
-    row.innerHTML = (p.suggested_models || [])
-      .map((m) => `<button type="button" class="chip" data-model="${escHtml(m)}">${escHtml(m)}</button>`)
-      .join("");
-    row.querySelectorAll(".chip").forEach((c) => {
-      c.addEventListener("click", () => {
-        document.getElementById("modelInput").value = c.dataset.model;
+    const models = [...new Set([p.default_model, input.value, ...(p.suggested_models || [])].filter(Boolean))];
+    row.innerHTML = models.map((model) =>
+      `<button type="button" class="chip" data-model="${escHtml(model)}">${escHtml(model)}${model === p.default_model ? " · Default" : ""}</button>`
+    ).join("");
+    function syncSelection() {
+      row.querySelectorAll(".chip").forEach((chip) => {
+        chip.setAttribute("aria-pressed", String(chip.dataset.model === (input.value.trim() || p.default_model)));
       });
-    });
+    }
+    input.oninput = syncSelection;
+    row.onclick = (event) => {
+      const model = event.target.closest("[data-model]")?.dataset.model;
+      if (!model) return;
+      input.value = model;
+      syncSelection();
+    };
+    syncSelection();
     renderProviders();
   }
 
+  let scanning = false;
+  let scanQueued = false;
   async function refreshUia() {
-    if (!invoke) return;
+    if (!invoke || state.activePage !== "command" ||
+        document.getElementById("inspectorPanel").classList.contains("hidden")) return;
+    if (scanning) {
+      scanQueued = true;
+      return;
+    }
+    scanning = true;
     try {
       const elements = await invoke("snapshot_uia");
       document.getElementById("uiaCountBadge").textContent = `${elements.length} items`;
@@ -415,6 +476,12 @@
         : `<div class="empty-state">No clickable items detected in this window.</div>`;
     } catch (e) {
       appendLog("error", `Screen scan error: ${e}`);
+    } finally {
+      scanning = false;
+      if (scanQueued) {
+        scanQueued = false;
+        refreshUia();
+      }
     }
   }
 
@@ -696,6 +763,12 @@
       if (!btn.dataset.page) return;
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
+    document.getElementById("routeSettings").addEventListener("click", () => {
+      switchPage("settings");
+      document.querySelector('[data-settings-tab="general"]').click();
+      document.getElementById("cfgFastPathEnabled").scrollIntoView({ block: "center" });
+    });
+    document.getElementById("routeLedger").addEventListener("click", () => switchPage("logs"));
     document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
     window.addEventListener("keydown", (e) => {
       if (e.ctrlKey && !e.altKey && !e.metaKey && e.key >= "1" && e.key <= "5") {
@@ -710,6 +783,7 @@
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         state.mode = btn.dataset.mode;
+        renderRoute();
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
         if (invoke) {
           try { await invoke("set_mode", { mode: state.mode }); }
@@ -743,6 +817,7 @@
       document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
     });
 
+    document.getElementById("goalInput").addEventListener("input", renderRoute);
     // Goal submission & quick chips
     document.getElementById("goalForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -750,6 +825,7 @@
       const goal = input.value.trim();
       if (!goal || !invoke) return;
       input.value = "";
+      renderRoute();
       setAgentRunning(true);
       appendLog("info", `Goal: ${goal}`);
       try {
@@ -932,17 +1008,26 @@
     });
 
     document.getElementById("applyRouterBtn").addEventListener("click", async () => {
-      const model = document.getElementById("modelInput").value.trim();
+      const provider = state.selectedProvider;
+      const input = document.getElementById("modelInput");
+      const model = input.value.trim() || state.providers.find((p) => p.kind === provider)?.default_model;
       const baseUrl = document.getElementById("baseUrlInput").value.trim();
       const fb = document.getElementById("byokFeedback");
-      if (!model || !invoke) return;
+      if (!model) {
+        fb.textContent = "Enter a model ID for this provider.";
+        input.focus();
+        return;
+      }
+      if (!invoke) return;
+      input.value = model;
+      input.dispatchEvent(new Event("input"));
       try {
         await invoke("select_provider_model", {
-          provider: state.selectedProvider,
+          provider,
           model,
           baseUrl: baseUrl || null,
         });
-        state.activeProvider = state.selectedProvider;
+        state.activeProvider = provider;
         state.activeModel = model;
         document.getElementById("activeModelPill").textContent = `${state.activeProvider.toLowerCase()} · ${model}`;
         fb.textContent = `Active: ${state.activeProvider} / ${model}`;
@@ -1238,6 +1323,7 @@
       settingsStatus.className = kind ? `settings-nav-status feedback-msg ${kind}` : "settings-nav-status feedback-msg";
     }
 
+    reloadSettings = loadUserConfig;
     async function loadUserConfig() {
       try {
         if (!invoke) {
@@ -1246,6 +1332,9 @@
         }
         const cfg = await invoke("get_user_config");
         loadedUserConfig = cfg || {};
+        state.aliases = loadedUserConfig.custom_aliases;
+        state.fastPath = Boolean(loadedUserConfig.fast_path_enabled);
+        renderRoute();
         cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
         cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
         cfgShowCursorMovement.checked = loadedUserConfig.show_cursor_movement !== false;
@@ -1329,6 +1418,9 @@
       try {
         await invoke("save_user_config", { config: merged });
         loadedUserConfig = merged;
+        state.aliases = loadedUserConfig.custom_aliases;
+        state.fastPath = Boolean(loadedUserConfig.fast_path_enabled);
+        renderRoute();
         cfgLiveModel.value = modelVal;
         if (warnings.length) {
           setSettingsStatus(`${label} · ${warnings.length} warning${warnings.length === 1 ? "" : "s"}`, "error");
@@ -1404,6 +1496,7 @@
         const picked = btn.dataset.mode;
         if (!picked) return;
         state.mode = picked;
+        renderRoute();
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === picked));
         localStorage.setItem("zd.onb.mode", "1");
         updateOnboardingProgress();
@@ -1485,6 +1578,7 @@
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
         selectProviderCard(boot.active_provider);
         loadUserConfig();
+        scheduleUsage();
         refreshUia();
         refreshRoutines();
         runUpdateCheck(false);
@@ -1516,6 +1610,7 @@
           }
           appendLog("info", p.message);
         } else if (p.kind === "executed") {
+          scheduleUsage();
           appendLog("action", `Executed: ${p.line}`);
           refreshUia();
         } else if (p.kind === "error") {
