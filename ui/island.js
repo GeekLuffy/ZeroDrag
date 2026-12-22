@@ -27,17 +27,16 @@
     // Ignore clicks in the first 500ms so an in-flight click cannot approve accidentally.
     if (Date.now() - confirmShownAt < APPROVE_SETTLE_MS) return;
     const actionId = pendingActionId;
-    setConfirmMode(false);
-    text.textContent = "Approved";
+    allowBtn.disabled = true;
+    text.textContent = "Press physical F8 within 10s";
     dot.className = "dot active";
     try {
       await invoke("approve_pending_action", { actionId });
     } catch (e) {
-      pendingActionId = actionId;
-      setConfirmMode(true);
+      if (pendingActionId !== actionId) return;
       text.textContent = `Approve failed: ${e}`;
       dot.className = "dot error";
-    }
+    } finally { allowBtn.disabled = false; }
   });
 
   denyBtn?.addEventListener("click", async () => {

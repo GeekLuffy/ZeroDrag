@@ -2767,3 +2767,17 @@ body.hud-mode .route-strip {
 :is(#voiceToggleBtn, #runGoalBtn, #stopAgentBtn)[data-tip]:is(:hover, :focus-visible)::after {
   transform: translateY(0);
 }
+
+#modelPickerRow[hidden] { display: none; }
+#modelPickerRow { flex-wrap: wrap; }
+#liveModelPicker {
+  min-width: 0;
+  width: 100%;
+  flex: 1 1 160px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+}
+#modelDiscoveryStatus { overflow-wrap: anywhere; }

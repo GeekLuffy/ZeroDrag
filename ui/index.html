@@ -286,10 +286,24 @@
 
             <div class="form-stack">
               <label class="field-label">
-                <span>Model ID</span>
-                <input id="modelInput" type="text" placeholder="Leave blank for the provider default" />
+                <span>Fast model · normal steps</span>
+                <input id="modelInput" list="availableModels" type="text" placeholder="Leave blank for the provider default" />
               </label>
               <div id="modelPresetsRow" class="quick-row"></div>
+              <label class="field-label">
+                <span>Smart fallback · after two failed or stalled actions</span>
+                <input id="smartModelInput" list="availableModels" type="text" placeholder="Leave blank to keep the fast model" />
+              </label>
+              <datalist id="availableModels"></datalist>
+              <div class="row-actions">
+                <button type="button" id="discoverModelsBtn" class="btn">Fetch models</button>
+                <span class="muted-note" id="modelDiscoveryStatus" role="status">Load available IDs for either field.</span>
+              </div>
+              <div class="row-actions" id="modelPickerRow" hidden>
+                <select id="liveModelPicker" aria-label="Available models"></select>
+                <button type="button" id="useFastModel" class="chip">Use fast</button>
+                <button type="button" id="useSmartModel" class="chip">Use smart</button>
+              </div>
 
               <label class="field-label">
                 <span>Base URL (optional override)</span>

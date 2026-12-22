@@ -80,7 +80,7 @@
     return (
       !s ||
       s === "ready" ||
-      s === "paused" ||
+      s.startsWith("paused") ||
       s === "listening" ||
       s === "listening..." ||
       s === "error" ||
@@ -408,7 +408,19 @@
     });
   }
 
+  let discoveryVersion = 0;
+  function resetDiscovery() {
+    discoveryVersion++;
+    document.getElementById("modelPickerRow").hidden = true;
+    document.getElementById("availableModels").replaceChildren();
+    document.getElementById("liveModelPicker").replaceChildren();
+    document.getElementById("modelDiscoveryStatus").textContent = "Load available IDs for either field.";
+    document.getElementById("discoverModelsBtn").disabled = false;
+  }
+
   function selectProviderCard(kind) {
+    resetDiscovery();
+    document.getElementById("smartModelInput").value = kind === state.activeProvider ? state.smartModel || "" : "";
     state.selectedProvider = kind;
     const p = state.providers.find((x) => x.kind === kind);
     if (!p) return;
@@ -908,12 +920,13 @@
     let pendingActionId = null;
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       const actionId = pendingActionId;
-      pendingActionId = null;
-      document.getElementById("approvalCard").classList.add("hidden");
-      if (invoke) {
-        try { await invoke("approve_pending_action", { actionId }); }
-        catch (e) { appendLog("error", `Approve failed: ${e}`); }
-      }
+      if (!actionId || !invoke) return;
+      const btn = document.getElementById("approveActionBtn");
+      btn.disabled = true;
+      btn.textContent = "Press physical F8 within 10s";
+      try { await invoke("approve_pending_action", { actionId }); }
+      catch (e) { appendLog("error", `Approve failed: ${e}`); }
+      finally { btn.disabled = false; btn.textContent = "Allow"; }
     });
     document.getElementById("rejectActionBtn").addEventListener("click", async () => {
       const actionId = pendingActionId;
@@ -988,6 +1001,41 @@
       }
     });
 
+    document.getElementById("baseUrlInput").addEventListener("input", resetDiscovery);
+    document.getElementById("discoverModelsBtn").addEventListener("click", async (event) => {
+      if (!invoke) return;
+      resetDiscovery();
+      const version = discoveryVersion;
+      const btn = event.currentTarget;
+      const status = document.getElementById("modelDiscoveryStatus");
+      const picker = document.getElementById("liveModelPicker");
+      btn.disabled = true;
+      status.textContent = "Fetching models…";
+      try {
+        const ids = await invoke("list_available_models", {
+          provider: state.selectedProvider,
+          baseUrl: document.getElementById("baseUrlInput").value.trim() || null,
+        });
+        if (version !== discoveryVersion) return;
+        for (const id of ids) {
+          picker.add(new Option(id, id));
+          document.getElementById("availableModels").append(new Option(id, id));
+        }
+        document.getElementById("modelPickerRow").hidden = !ids.length;
+        status.textContent = ids.length ? ids.length + " available · choose a chat or vision model" : "No models returned.";
+      } catch (err) {
+        if (version === discoveryVersion) status.textContent = String(err);
+      } finally {
+        if (version === discoveryVersion) btn.disabled = false;
+      }
+    });
+    for (const [button,field] of [["useFastModel","modelInput"],["useSmartModel","smartModelInput"]]) {
+      document.getElementById(button).addEventListener("click", () => {
+        const target = document.getElementById(field);
+        target.value = document.getElementById("liveModelPicker").value;
+        target.dispatchEvent(new Event("input"));
+      });
+    }
     // BYOK & Router actions
     document.getElementById("saveKeyBtn").addEventListener("click", async () => {
       const key = document.getElementById("apiKeyInput").value.trim();
@@ -1022,15 +1070,20 @@
       input.value = model;
       input.dispatchEvent(new Event("input"));
       try {
+        const smartFallbackModel = document.getElementById("smartModelInput").value.trim();
         await invoke("select_provider_model", {
+          smartFallbackModel,
           provider,
           model,
           baseUrl: baseUrl || null,
         });
         state.activeProvider = provider;
         state.activeModel = model;
+        state.smartModel = smartFallbackModel;
         document.getElementById("activeModelPill").textContent = `${state.activeProvider.toLowerCase()} · ${model}`;
-        fb.textContent = `Active: ${state.activeProvider} / ${model}`;
+        const preset = state.providers.find(p => p.kind === provider);
+        const temporary = baseUrl && baseUrl !== preset?.default_base_url;
+        fb.textContent = (temporary ? "Session only · " : "Active · ") + model + (smartFallbackModel ? " → " + smartFallbackModel : "");
         renderProviders();
       } catch (err) {
         fb.textContent = `Error: ${err}`;
@@ -1561,6 +1614,7 @@
         syncVoiceButton(boot.voice_enabled);
         state.activeProvider = boot.active_provider;
         state.activeModel = boot.active_model;
+        state.smartModel = boot.smart_fallback_model || "";
         state.providers = boot.providers || [];
         if (boot.app_version) {
           if (menuVersionText) menuVersionText.textContent = `Version ${boot.app_version}`;
