@@ -752,7 +752,16 @@ async fn install_update() -> Result<String, String> {
 #[tauri::command]
 fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate executable: {e}"))?;
-    std::process::Command::new(exe)
+    let launch_path = if exe
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("old"))
+    {
+        exe.with_extension("")
+    } else {
+        exe
+    };
+    std::process::Command::new(launch_path)
         .spawn()
         .map_err(|e| format!("failed to restart ZeroDrag: {e}"))?;
     app.exit(0);

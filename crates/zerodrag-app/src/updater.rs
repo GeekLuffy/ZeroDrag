@@ -14,6 +14,7 @@ const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
     "github-releases.githubusercontent.com",
+    "release-assets.githubusercontent.com",
 ];
 pub const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 const RELEASES_FALLBACK_URL: &str = "https://github.com/GeekLuffy/ZeroDrag/releases";
@@ -97,6 +98,7 @@ pub fn is_allowed_download_url(url: &str) -> bool {
 
 /// Parses a `SHA256SUMS.txt` line like `<64-hex>  zerodrag.exe` for the target filename.
 pub fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
+    let contents = contents.trim_start_matches('\u{feff}');
     if contents.trim().is_empty() {
         return None;
     }
@@ -142,7 +144,8 @@ fn hex_upper(bytes: &[u8]) -> String {
 /// `SHA256SUMS.txt`, and swaps the running binary safely (`exe` -> `exe.old`, `exe.new` -> `exe`).
 pub async fn download_and_install_update() -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
         .user_agent(format!("ZeroDrag/{CURRENT_VERSION}"))
         .build()
         .map_err(|e| format!("update client error: {e}"))?;
@@ -463,6 +466,9 @@ mod tests {
             "https://github-releases.githubusercontent.com/123/zerodrag.exe"
         ));
         assert!(is_allowed_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset-123/zerodrag.exe"
+        ));
+        assert!(is_allowed_download_url(
             "https://objects.githubusercontent.com:443/123/zerodrag.exe"
         ));
 
@@ -491,7 +497,7 @@ mod tests {
             ),
             None
         );
-        let with_comments = "\n# release checksums\n\nbac42b740783c7ee7141a91de205b1735816a4e7d02f0ca994ebef9a5409d2a9 *./zerodrag.exe\n";
+        let with_comments = "\u{feff}\n# release checksums\n\nbac42b740783c7ee7141a91de205b1735816a4e7d02f0ca994ebef9a5409d2a9 *./zerodrag.exe\n";
         assert_eq!(
             parse_sha256sums(with_comments, "zerodrag.exe"),
             Some("BAC42B740783C7EE7141A91DE205B1735816A4E7D02F0CA994EBEF9A5409D2A9".into())
