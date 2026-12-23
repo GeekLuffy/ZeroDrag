@@ -4,16 +4,16 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.3.1-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.3.1)
+[![Release](https://img.shields.io/badge/Release-v1.4.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.4.0)
 [![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
-[![Platform](https://img.shields.io/badge/Platform-Windows_11-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![Platform](https://img.shields.io/badge/Platform-Windows_11_%7C_Linux_x86__64-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://github.com/GeekLuffy/ZeroDrag/releases/latest)
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/GeekLuffy/ZeroDrag?style=flat-square&labelColor=242426&color=f5b041)](https://github.com/GeekLuffy/ZeroDrag/stargazers)
 
 <h1>ZeroDrag — Open-Source OpenAI Skydive Alternative for Windows</h1>
 <h3>Talk. It drives Windows.</h3>
-<p>A fast, open-source <strong>Windows 11 alternative to OpenAI Skydive</strong> — a voice-and-screen <strong>desktop computer-use agent</strong> compiled to a <strong>single ~7.3 MB pure-Rust executable</strong>.<br />Local &lt;50 ms fast-path, BYOK &amp; offline Ollama support, pre-JPEG password redaction, and a built-in MCP server. No Python. No Node.js. No Docker.</p>
+<p>A fast, open-source <strong>Windows 11 &amp; Linux x86_64 alternative to OpenAI Skydive</strong> — a voice-and-screen <strong>desktop computer-use agent</strong> compiled to a <strong>single ~5.5 MB pure-Rust Windows executable (~7.1 MB Linux)</strong>.<br />Local &lt;50 ms fast-path, BYOK &amp; offline Ollama support, pre-JPEG password redaction, and a built-in MCP server.</p>
 
 <p>
   <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download zerodrag.exe</strong></a> ·
@@ -41,9 +41,9 @@ Most desktop agents ship hundreds of megabytes of Python environments, browser c
 
 | | OpenAI Skydive | Typical desktop agents | **ZeroDrag** |
 | :--- | :--- | :--- | :--- |
-| **Platform** | macOS first (Pro rollout) | Cross-platform wrapper | **Windows 11 native** |
+| **Platform** | macOS first (Pro rollout) | Cross-platform wrapper | **Windows 11 & Linux x86_64 native** |
 | **Pricing & License** | $100–$500/mo Pro (closed) | Varies | **Free, MIT open source** |
-| **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **Single ~7.3 MB `.exe`** |
+| **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **~5.5 MB Windows `.exe` / ~7.1 MB Linux** |
 | **Common commands** | Cloud round-trip | Cloud LLM round-trip | **Local `<50 ms` fast-path** (0 API calls) |
 | **Models** | OpenAI only | Usually 1–2 providers | **BYOK + Local (Ollama / LM Studio / vLLM)** |
 | **API key storage** | Account-bound | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
@@ -152,9 +152,7 @@ cargo build --release -p zerodrag-app
 
 ## Linux x86_64
 
-Linux support is pending native CI and desktop validation. The Tauri desktop,
-CLI and MCP server share the same Linux backends. Run as your normal desktop
-user. The Windows-only GPUI experiment is outside the Linux build.
+Linux x86_64 builds are verified on Ubuntu CI (`ubuntu-latest` + Xvfb EWMH/redaction smoke test) and live Xubuntu 24.04.5 LTS desktop. The Tauri desktop, CLI, and MCP server share the same Linux backends. Run as your normal desktop user. The Windows-only GPUI experiment is outside the Linux build.
 
 ### Build on Ubuntu
 

@@ -1217,7 +1217,7 @@
       runUpdateCheck(true);
     });
     async function openReportIssue() {
-      const version = (menuVersionText?.textContent || "Version 1.3.1").replace(/^Version\s+/i, "v");
+      const version = (menuVersionText?.textContent || "Version 1.4.0").replace(/^Version\s+/i, "v");
       const body = [
         "### Environment",
         `- ZeroDrag: ${version}`,

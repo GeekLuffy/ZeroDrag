@@ -2,6 +2,25 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.4.0] - 2026-12-23
+
+### Linux x86_64 Support
+- **Full Linux Desktop, CLI & MCP Backends**: Added native Linux x86_64 support across screen capture (X11 MIT-SHM + Pillow fallback + Wayland `grim` for Sway/Hyprland with pre-JPEG password redaction), input automation (`xdotool`, `ydotool`, `wtype`, media/volume), `.desktop` app resolution, AT-SPI2 accessibility & password detection, global `Esc × 2` / `Right Ctrl` / physical `F8` safety hooks, CPAL audio with PipeWire/PulseAudio/ALSA fallbacks, Secret Service (`libsecret`) vault, XDG persistence/autostart, Linux MCP `zerodrag connect` for all 5 clients, and Linux auto-updater asset selection.
+- **Ubuntu CI & Dual-Platform Release**: Added `ubuntu-latest` CI (formatting, Clippy, tests, release build, and virtual X11 `xvfb-run` EWMH/capture/redaction smoke test) and dual-platform release packaging (`zerodrag.exe` + `zerodrag-linux-x86_64` + combined `SHA256SUMS.txt`).
+
+### Performance, LLM & Intelligence
+- **Smaller Release Binary**: Enabled `opt-level = "s"`, shrinking `zerodrag.exe` from `~7.4 MB` to `~5.5 MB` (`~7.1 MB` on Linux x86_64).
+- **Faster Agent & Screen Loop**: Replaced full UIA sorting with priority-based top-K selection (up to 108× faster on dense trees), overlapped foreground UIA + screen capture, enabled bounded multi-action batching (up to 3 actions per planner call), and added instant mid-flight LLM abort (`25 ms` cancellation poll).
+- **Smarter Model Routing & Caching**: Added two-slot Fast/Smart model routing with automatic failure escalation, live `/models` picker (`Ctrl+3`) including Ollama/LM Studio/vLLM, Gemini thinking-budget controls (`fast_thinking` + `recovery_thinking`), static `SYSTEM_PROMPT` with Anthropic prompt caching (`cache_control: ephemeral`), 16-slot HTTP client pooling, cached-token cost discounts, and local HTTP 500/415/422/mmproj vision-to-text fallback with 300 s backoff.
+- **Expanded Fast-Paths & Coding IDE Control**: Added 30+ Windows 11 Settings & system tool fast-paths, Spotify Quick Search UIA readiness & cold-start polling, coding IDE aliases (`cursor`, `windsurf`, `claude`, `codex`) with `GUIDE_CODING_IDES`, `failed_attempts` memory, and `zerodrag connect` one-command MCP registration (`claude-code`, `codex`, `cursor`, `opencode`, `antigravity`).
+
+### Security, Reliability & Auto-Updater
+- **Hardened Security & Input Provenance**: Separated `password_rects` from `excluded_rects` before JPEG encoding, enforced `excluded_apps` text/title privacy, promoted shell execution (`run_ps` / `run_sh`) to `Tier3Critical`, enforced physical `F8` confirmation with 3-way `InputOrigin` provenance, and canonicalized CSV root allowlists for Windows & POSIX paths.
+- **Auto-Updater Fix**: Added `release-assets.githubusercontent.com` to `ALLOWED_DOWNLOAD_HOSTS`, stripped UTF-8 BOM in `SHA256SUMS.txt` parsing, and fixed `.old` path handling on relaunch.
+
+### UI & Onboarding
+- **Porcelain Light & Midnight Dark Themes**: Refined dark surface ladder with ambient mesh gradients, softened Porcelain light typography and contrast, balanced 40-event Usage timeline colors, added Settings sidebar search, 3-column Local Permissions cards, 2×2 Safety Guards grid, Logs `Overview | Raw Logs` sub-tabs, and a centered frosted-glass Welcome onboarding + 5-step interactive Spotlight UI Tour.
+
 ## [1.3.1] - 2026-12-22
 
 ### Performance & Fast-Path
