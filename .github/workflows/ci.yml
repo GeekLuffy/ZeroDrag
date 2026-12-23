@@ -58,6 +58,19 @@ jobs:
       - run: cargo check --locked --all-targets
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked -- --skip credential
-      - run: cargo build --locked -p zerodrag-app
+      - run: cargo build --locked --release -p zerodrag-app
+      - name: Package Linux release artifact
+        run: |
+          cp target/release/zerodrag zerodrag-linux-x86_64
+          sha256sum zerodrag-linux-x86_64 > SHA256SUMS-linux.txt
+          ls -lh zerodrag-linux-x86_64
+          cat SHA256SUMS-linux.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zerodrag-linux-x86_64
+          path: |
+            zerodrag-linux-x86_64
+            SHA256SUMS-linux.txt
+          if-no-files-found: error
       - name: Check EWMH, X11 capture and redaction on a disposable display
         run: ZERODRAG_TEST_XVFB=1 xvfb-run -a /usr/bin/python3 -I crates/zerodrag-win/src/linux/test_desktop.py
