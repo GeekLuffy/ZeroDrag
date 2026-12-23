@@ -1,11 +1,12 @@
 #page-logs {
-  --copper: #e5aa7d;
-  --route-model: #99bdb7;
-  --rule: color-mix(in srgb, var(--text-primary) 14%, transparent);
+  --copper: #e8b892;
+  --route-model: #60a5fa;
+  --rule: color-mix(in srgb, var(--text-primary) 12%, transparent);
 }
 [data-theme="light"] #page-logs {
-  --copper: #974b22;
-  --route-model: #36716c;
+  --copper: #10b981;
+  --route-model: #3b82f6;
+  --rule: rgba(15, 23, 42, 0.09);
 }
 #usageShell {
   flex: 1 1 auto;
@@ -54,9 +55,9 @@
 .usage-key::before { content: ""; width: 9px; height: 9px; border-radius: 3px; }
 .usage-key::before, #usageTimeline .local-event { background: var(--copper); }
 .model-key::before, #usageTimeline .model-event { background: var(--route-model); }
-#usageTimeline { display: flex; gap: 3px; margin-top: 10px; }
-#usageTimeline [role="listitem"] { height: 22px; border-radius: 3px; flex: 0 1 16px; min-width: 5px; }
-#usageTimeline [role="listitem"]:hover { outline: 1px solid var(--text-primary); }
+#usageTimeline { display: flex; gap: 4px; margin-top: 10px; width: 100%; }
+#usageTimeline [role="listitem"] { height: 20px; border-radius: 4px; flex: 1 1 0; max-width: 18px; min-width: 4px; transition: transform 0.14s ease, filter 0.14s ease; }
+#usageTimeline [role="listitem"]:hover { transform: scaleY(1.14); filter: brightness(1.08); outline: none; }
 #usageModelsRow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .model-usage {
   display: grid;

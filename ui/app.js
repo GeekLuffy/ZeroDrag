@@ -347,23 +347,7 @@
   }
 
   function updateOnboardingProgress() {
-    const modeDone = localStorage.getItem("zd.onb.mode") === "1";
-    const keyDone = (state.providers || []).some((p) => Boolean(p.has_key));
-    const demoDone = localStorage.getItem("zd.onb.demo") === "1";
-    const count = (modeDone ? 1 : 0) + (keyDone ? 1 : 0) + (demoDone ? 1 : 0);
-
-    const tileMode = document.getElementById("onbTileMode");
-    const tileKey = document.getElementById("onbTileKey");
-    const tileDemo = document.getElementById("onbTileDemo");
-    if (tileMode) tileMode.classList.toggle("done", modeDone);
-    if (tileKey) tileKey.classList.toggle("done", keyDone);
-    if (tileDemo) tileDemo.classList.toggle("done", demoDone);
-
-    const badge = document.getElementById("onbProgressBadge");
-    if (badge) {
-      badge.textContent = count === 3 ? "All set ✓" : `${count} / 3 ready`;
-      badge.classList.toggle("done", count === 3);
-    }
+    // Centered welcome overlay manages first-run visibility via zd.onboarded.
   }
 
   function syncOnboardingApiKeyState() {
@@ -372,15 +356,12 @@
     const hasKey = (state.providers || []).some((p) => Boolean(p.has_key));
     btn.classList.toggle("done", hasKey);
     if (hasKey) {
-      btn.textContent = "✓ API key added";
-      btn.style.color = "var(--accent-emerald)";
-      btn.setAttribute("aria-label", "API key added");
+      btn.textContent = "✓ AI key connected";
+      btn.setAttribute("aria-label", "AI key connected");
     } else {
-      btn.textContent = "Add API key (Ctrl+3)";
-      btn.style.color = "";
+      btn.textContent = "Connect AI key (Ctrl+3)";
       btn.removeAttribute("aria-label");
     }
-    updateOnboardingProgress();
   }
 
   function appendLog(kind, text) {
@@ -832,14 +813,6 @@
         applyPref("data-theme", "zd.theme", btn.dataset.skin === "light" ? "light" : "dark");
       });
     });
-    document.getElementById("setupToggle")?.addEventListener("click", (e) => {
-      const btn = e.currentTarget;
-      const steps = document.getElementById("setupSteps");
-      if (!steps) return;
-      const open = btn.getAttribute("aria-expanded") !== "true";
-      btn.setAttribute("aria-expanded", open ? "true" : "false");
-      steps.hidden = !open;
-    });
     document.getElementById("contrastToggleBtn").addEventListener("click", (e) => {
       const next = document.documentElement.getAttribute("data-contrast") === "high" ? "normal" : "high";
       applyPref("data-contrast", "zd.contrast", next);
@@ -962,108 +935,6 @@
         }
         appendLog("error", `Submit goal failed: ${err}`);
       }
-    });
-
-    // Command Palette (#openPalette / Ctrl+K -> #commandPicker)
-    const commandPicker = document.getElementById("commandPicker");
-    const pickerInput = document.getElementById("pickerInput");
-    const pickerOptions = document.getElementById("pickerOptions");
-    let pickerIdx = 0;
-    let filteredPickerItems = [];
-    function getPickerItems() {
-      const quick = Array.from(document.querySelectorAll(".chip[data-goal]")).map((el) => ({
-        kind: "Command",
-        label: el.textContent.trim(),
-        goal: el.dataset.goal,
-      }));
-      const routines = (state.routines || [])
-        .map((r) => ({
-          kind: "Routine",
-          label: r.request || r.target || "Saved routine",
-          goal: r.request || "",
-        }))
-        .filter((x) => x.goal);
-      const nav = [
-        { kind: "Page", label: "Usage & Logs (Ctrl+2)", action: () => switchPage("logs") },
-        { kind: "Page", label: "BYOK & Models (Ctrl+3)", action: () => switchPage("byok") },
-        { kind: "Page", label: "Windows & Safety (Ctrl+4)", action: () => switchPage("windows") },
-        { kind: "Page", label: "Settings (Ctrl+5)", action: () => switchPage("settings") },
-        { kind: "View", label: "Toggle Compact HUD (Ctrl+H)", action: () => setHudMode(!hudActive) },
-      ];
-      return [...quick, ...routines, ...nav];
-    }
-    function applyPickerItem(item) {
-      if (!item) return;
-      commandPicker?.close();
-      if (item.action) {
-        item.action();
-        return;
-      }
-      if (hudActive) setHudMode(false);
-      if (state.activePage !== "command") switchPage("command");
-      goalInput.value = item.goal;
-      goalInput.focus();
-      goalInput.setSelectionRange(goalInput.value.length, goalInput.value.length);
-      renderRoute();
-    }
-    function renderPickerOptions() {
-      if (!pickerOptions) return;
-      const q = (pickerInput?.value || "").trim().toLowerCase();
-      filteredPickerItems = getPickerItems().filter(
-        (it) => !q || `${it.kind} ${it.label} ${it.goal || ""}`.toLowerCase().includes(q)
-      );
-      pickerIdx = Math.max(0, Math.min(pickerIdx, filteredPickerItems.length - 1));
-      pickerOptions.innerHTML = filteredPickerItems.length
-        ? filteredPickerItems
-            .map(
-              (it, i) =>
-                `<button type="button" class="picker-option${i === pickerIdx ? " active" : ""}" data-picker-idx="${i}">` +
-                `<span class="picker-option-label">${escHtml(it.label)}</span>` +
-                `<span class="picker-option-kind">${escHtml(it.kind)}</span></button>`
-            )
-            .join("")
-        : `<div class="empty-state">No matching commands or pages.</div>`;
-    }
-    function openCommandPicker() {
-      if (!commandPicker || commandPicker.open) return;
-      pickerIdx = 0;
-      if (pickerInput) pickerInput.value = "";
-      renderPickerOptions();
-      commandPicker.showModal();
-      pickerInput?.focus();
-    }
-    document.getElementById("openPalette")?.addEventListener("click", openCommandPicker);
-    window.addEventListener("keydown", (e) => {
-      if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        openCommandPicker();
-      }
-    });
-    pickerInput?.addEventListener("input", () => {
-      pickerIdx = 0;
-      renderPickerOptions();
-    });
-    pickerInput?.addEventListener("keydown", (e) => {
-      if (!filteredPickerItems.length) return;
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        pickerIdx = (pickerIdx + 1) % filteredPickerItems.length;
-        renderPickerOptions();
-      } else if (e.key === "ArrowUp") {
-        e.preventDefault();
-        pickerIdx = (pickerIdx - 1 + filteredPickerItems.length) % filteredPickerItems.length;
-        renderPickerOptions();
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        applyPickerItem(filteredPickerItems[pickerIdx]);
-      }
-    });
-    pickerOptions?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-picker-idx]");
-      if (btn) applyPickerItem(filteredPickerItems[Number(btn.dataset.pickerIdx)]);
-    });
-    commandPicker?.addEventListener("click", (e) => {
-      if (e.target === commandPicker) commandPicker.close();
     });
 
     document.getElementById("stopAgentBtn").addEventListener("click", async () => {
@@ -1437,8 +1308,9 @@
         }
         updateToast?.classList.remove("hidden");
       } catch (e) {
-        if (updateStatusText) updateStatusText.textContent = "Auto-update failed — opening release page";
-        if (updateToastNotes) updateToastNotes.textContent = "Auto-update failed — opening release page.";
+        const reason = String(e || "unknown error").slice(0, 120);
+        if (updateStatusText) updateStatusText.textContent = `Auto-update failed: ${reason}`;
+        if (updateToastNotes) updateToastNotes.textContent = `Auto-update failed (${reason}) — opening release page.`;
         appendLog("error", `Auto-update failed: ${e}`);
         if (latestReleaseUrl) {
           try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
@@ -1808,17 +1680,153 @@
       }
     });
 
-    // Onboarding dismiss, reopen, jump to Ctrl+3, and zero-key dry-run preview
+    // Centered welcome overlay + interactive spotlight UI tour
     const onboardingCard = document.getElementById("onboardingCard");
-    document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
+    const tourOverlay = document.getElementById("uiTourOverlay");
+    const tourSpotlight = document.getElementById("tourSpotlight");
+    const tourPopover = document.getElementById("tourPopover");
+    const tourTitle = document.getElementById("tourTitle");
+    const tourCounter = document.getElementById("tourCounter");
+    const tourBody = document.getElementById("tourBody");
+    const tourPrevBtn = document.getElementById("tourPrevBtn");
+    const tourNextBtn = document.getElementById("tourNextBtn");
+    const tourSkipBtn = document.getElementById("tourSkipBtn");
+
+    const TOUR_STEPS = [
+      {
+        selector: ".segmented",
+        title: "Choose your control mode",
+        body: "Guide highlights without clicking, Dry-Run previews every action first, and Drive acts directly. Press Esc twice anytime to stop.",
+      },
+      {
+        selector: ".composer-card",
+        title: "Type commands or run fast-paths",
+        body: "Enter any task or tap a quick chip. Common app launches, Windows settings, media, and shortcuts run locally in milliseconds.",
+      },
+      {
+        selector: "#voiceToggleBtn",
+        title: "Hands-free voice & Right Ctrl",
+        body: "Click Start for continuous listening, or hold Right Ctrl from any Windows app to speak on demand and release to run.",
+      },
+      {
+        selector: "#activeModelPill",
+        title: "Models & local engines",
+        body: "Click here (or Ctrl+3) to pick Gemini, OpenAI, Claude, DeepSeek, or offline Ollama and LM Studio models.",
+      },
+      {
+        selector: "#osDock",
+        title: "Workspace dock",
+        body: "Switch between Command (Ctrl+1), Usage & Logs (Ctrl+2), Models (Ctrl+3), Windows & Safety (Ctrl+4), Settings (Ctrl+5), or Compact HUD (Ctrl+H).",
+      },
+    ];
+    let tourIdx = -1;
+
+    function finishTour() {
+      tourIdx = -1;
+      tourOverlay?.classList.add("hidden");
+      localStorage.setItem("zd.tour.done", "1");
+    }
+
+    function positionTourStep() {
+      if (tourIdx < 0 || tourIdx >= TOUR_STEPS.length || !tourOverlay || !tourSpotlight || !tourPopover) return;
+      const step = TOUR_STEPS[tourIdx];
+      const target = document.querySelector(step.selector);
+      if (!target) {
+        if (tourIdx + 1 < TOUR_STEPS.length) {
+          tourIdx++;
+          positionTourStep();
+        } else {
+          finishTour();
+        }
+        return;
+      }
+      const r = target.getBoundingClientRect();
+      const padX = 7;
+      const padY = 5;
+      tourSpotlight.style.left = `${Math.max(4, r.left - padX)}px`;
+      tourSpotlight.style.top = `${Math.max(4, r.top - padY)}px`;
+      tourSpotlight.style.width = `${r.width + padX * 2}px`;
+      tourSpotlight.style.height = `${r.height + padY * 2}px`;
+
+      if (tourTitle) tourTitle.textContent = step.title;
+      if (tourCounter) tourCounter.textContent = `${tourIdx + 1} / ${TOUR_STEPS.length}`;
+      if (tourBody) tourBody.textContent = step.body;
+      if (tourPrevBtn) tourPrevBtn.disabled = tourIdx === 0;
+      if (tourNextBtn) tourNextBtn.textContent = tourIdx === TOUR_STEPS.length - 1 ? "Done" : "Next";
+
+      const popW = 330;
+      const left = Math.min(Math.max(14, r.left + r.width / 2 - popW / 2), window.innerWidth - popW - 14);
+      tourPopover.style.left = `${left}px`;
+      if (r.top + r.height / 2 < window.innerHeight * 0.52) {
+        tourPopover.style.top = `${Math.min(window.innerHeight - 170, r.bottom + 14)}px`;
+        tourPopover.style.bottom = "";
+      } else {
+        tourPopover.style.top = "";
+        tourPopover.style.bottom = `${Math.max(14, window.innerHeight - r.top + 14)}px`;
+      }
+    }
+
+    function startTour() {
+      if (hudActive) setHudMode(false);
+      if (state.activePage !== "command") switchPage("command");
+      tourIdx = 0;
+      tourOverlay?.classList.remove("hidden");
+      requestAnimationFrame(() => {
+        positionTourStep();
+        tourNextBtn?.focus();
+      });
+    }
+
+    function closeOnboarding(launchTour = false) {
       onboardingCard?.classList.add("hidden");
       localStorage.setItem("zd.onboarded", "1");
+      if (launchTour) startTour();
+    }
+
+    document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
+      const shouldTour = localStorage.getItem("zd.tour.done") !== "1";
+      closeOnboarding(shouldTour);
+    });
+    document.getElementById("startTourBtn")?.addEventListener("click", () => closeOnboarding(true));
+    tourSkipBtn?.addEventListener("click", finishTour);
+    tourPrevBtn?.addEventListener("click", () => {
+      if (tourIdx > 0) {
+        tourIdx--;
+        positionTourStep();
+      }
+    });
+    tourNextBtn?.addEventListener("click", () => {
+      if (tourIdx + 1 < TOUR_STEPS.length) {
+        tourIdx++;
+        positionTourStep();
+      } else {
+        finishTour();
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (tourIdx >= 0) positionTourStep();
+    });
+    onboardingCard?.addEventListener("click", (e) => {
+      if (e.target === onboardingCard) closeOnboarding(false);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (tourIdx >= 0) {
+        if (e.key === "Escape") { e.preventDefault(); finishTour(); }
+        else if (e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); tourNextBtn?.click(); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); tourPrevBtn?.click(); }
+        return;
+      }
+      if (e.key === "Escape" && onboardingCard && !onboardingCard.classList.contains("hidden")) {
+        closeOnboarding(false);
+      }
     });
     document.getElementById("onbApiKeyBtn")?.addEventListener("click", () => {
+      closeOnboarding(false);
       switchPage("byok");
     });
     document.getElementById("showOnboardingBtn")?.addEventListener("click", () => {
       localStorage.removeItem("zd.onboarded");
+      localStorage.removeItem("zd.tour.done");
       onboardingCard?.classList.remove("hidden");
       switchPage("command");
     });
@@ -1838,6 +1846,7 @@
       });
     });
     document.getElementById("tryDemoBtn")?.addEventListener("click", async () => {
+      closeOnboarding();
       const demoGoal = "what time is it";
       localStorage.setItem("zd.onb.demo", "1");
       updateOnboardingProgress();

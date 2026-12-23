@@ -101,7 +101,6 @@
                 <button type="button" class="chip" data-goal="open Calculator">Calculator</button>
                 <button type="button" class="chip" data-goal="open YouTube">YouTube</button>
                 <button type="button" class="chip" data-goal="describe what is on my screen">Describe Screen</button>
-                <button type="button" class="chip" id="openPalette" title="Browse commands (Ctrl+K)">More</button>
               </div>
               <div class="route-strip">
                 <button type="button" id="routeSettings" title="Open fast path settings">
@@ -115,51 +114,6 @@
                 </button>
               </div>
               <div id="commandRoutinesRow" class="quick-row hidden" aria-label="Pinned Routines"></div>
-            </div>
-
-            <!-- Interactive 3-Step First-Run Onboarding (dismissible, reopenable in Settings) -->
-            <div id="onboardingCard" class="onboarding-card onb-v2" role="region" aria-label="Quick Start Guide">
-              <div class="onb-top">
-                <div class="onb-heading">
-                  <span class="onb-badge" id="onbProgressBadge">0 / 3 ready</span>
-                  <button type="button" id="setupToggle" aria-expanded="false" aria-controls="setupSteps">Quick setup <svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
-                  <span class="onb-sub">Set up in 30 seconds — or jump right into local free commands.</span>
-                </div>
-                <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Dismiss</button>
-              </div>
-              <div class="onb-grid" id="setupSteps" hidden>
-                <div class="onb-tile" id="onbTileMode">
-                  <div class="onb-tile-num">1</div>
-                  <div class="onb-tile-body">
-                    <div class="onb-tile-title">Choose a safe mode</div>
-                    <div class="onb-tile-desc">Start in <b>Dry-Run</b> to preview actions, or <b>Drive</b> when ready.</div>
-                    <div class="onb-tile-actions">
-                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="DryRun">Dry-Run</button>
-                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="Drive">Drive</button>
-                    </div>
-                  </div>
-                </div>
-                <div class="onb-tile" id="onbTileKey">
-                  <div class="onb-tile-num">2</div>
-                  <div class="onb-tile-body">
-                    <div class="onb-tile-title">Connect AI (optional)</div>
-                    <div class="onb-tile-desc">Add Gemini, OpenAI, or Ollama for full screen control.</div>
-                    <div class="onb-tile-actions">
-                      <button id="onbApiKeyBtn" type="button" class="btn btn-xs btn-ghost onb-step onb-step-btn">Add API key (Ctrl+3)</button>
-                    </div>
-                  </div>
-                </div>
-                <div class="onb-tile" id="onbTileDemo">
-                  <div class="onb-tile-num">3</div>
-                  <div class="onb-tile-body">
-                    <div class="onb-tile-title">Try your first command</div>
-                    <div class="onb-tile-desc">Test a safe preview or hold <kbd>RCtrl</kbd> to speak.</div>
-                    <div class="onb-tile-actions">
-                      <button id="tryDemoBtn" type="button" class="btn btn-xs btn-primary">See it work first</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
             </div>
 
             <!-- Tier 2/3 Approval Card -->
@@ -186,7 +140,10 @@
               </div>
             </div>
             <div id="stepStream" class="step-stream">
-              <div class="empty-state">Type a command or hold <kbd>Right Ctrl</kbd> to speak.</div>
+              <div class="empty-state empty-clean">
+                <div class="empty-clean-main">Hold <kbd class="keycap">Right Ctrl</kbd> anywhere to speak</div>
+                <div class="empty-clean-sub">Or type a command above · Press <kbd class="keycap keycap-sm">Esc × 2</kbd> anytime to stop</div>
+              </div>
             </div>
           </div>
 
@@ -900,11 +857,72 @@
     </div>
   </aside>
 
+  <!-- Centered First-Run Welcome Overlay -->
+  <div id="onboardingCard" class="welcome-backdrop" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+    <section class="welcome-card">
+      <div class="welcome-mark">
+        <img src="logo.svg" alt="" width="40" height="40" aria-hidden="true" />
+      </div>
+      <h1 id="welcomeTitle" class="welcome-title">Welcome to ZeroDrag</h1>
+      <p class="welcome-lead">Voice and screen control for Windows 11 — fast local actions, BYOK, and local models.</p>
+      <ul class="welcome-points">
+        <li>
+          <span class="welcome-ico" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+          </span>
+          <span class="welcome-pt-body">
+            <strong>Hold Right Ctrl to speak</strong>
+            <small>Talk from any app on Windows. Release to run — no extra clicks.</small>
+          </span>
+        </li>
+        <li>
+          <span class="welcome-ico" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </span>
+          <span class="welcome-pt-body">
+            <strong>Instant local fast-path</strong>
+            <small>App launches, Windows settings, media, and shortcuts run locally with zero API key.</small>
+          </span>
+        </li>
+        <li>
+          <span class="welcome-ico" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </span>
+          <span class="welcome-pt-body">
+            <strong>Private &amp; safe by default</strong>
+            <small>Passwords redacted before capture, keys in Windows Vault, Esc × 2 stops anytime.</small>
+          </span>
+        </li>
+      </ul>
+      <button id="dismissOnboardingBtn" type="button" class="btn btn-primary welcome-cta">Get Started</button>
+      <div class="welcome-links">
+        <button id="startTourBtn" type="button" class="welcome-link">Take a 30s tour</button>
+        <button id="onbApiKeyBtn" type="button" class="welcome-link">Connect AI key (Ctrl+3)</button>
+        <button id="tryDemoBtn" type="button" class="welcome-link">Try safe preview</button>
+      </div>
+      <p class="welcome-foot">Switch Guide, Dry-Run, or Drive anytime in the top bar.</p>
+    </section>
+  </div>
+
+  <!-- Interactive Spotlight UI Tour -->
+  <div id="uiTourOverlay" class="tour-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+    <div id="tourSpotlight" class="tour-spotlight" aria-hidden="true"></div>
+    <div id="tourPopover" class="tour-popover">
+      <div class="tour-head">
+        <strong id="tourTitle">Quick Tour</strong>
+        <span id="tourCounter" class="tour-counter">1 / 5</span>
+      </div>
+      <p id="tourBody" class="tour-body"></p>
+      <div class="tour-actions">
+        <button id="tourSkipBtn" type="button" class="btn btn-xs btn-ghost">Skip</button>
+        <div class="tour-nav-btns">
+          <button id="tourPrevBtn" type="button" class="btn btn-xs btn-ghost">Back</button>
+          <button id="tourNextBtn" type="button" class="btn btn-xs btn-primary">Next</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script src="app.js"></script>
-  <dialog id="commandPicker" aria-label="Browse commands">
-    <form method="dialog"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4a7 7 0 1 0 .01 0M16 16l5 5"/></svg><input id="pickerInput" aria-label="Find a command" placeholder="Find a command or page" autocomplete="off" /><button aria-label="Close">Esc</button></form>
-    <div id="pickerOptions"></div>
-    <footer>Choose a command to edit it before running.</footer>
-  </dialog>
 </body>
 </html>
