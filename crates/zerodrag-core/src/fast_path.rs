@@ -1,8 +1,20 @@
 use crate::dsl::{ActionCommand, MediaAction, SnapDirection};
 
-/// A single local fast-path action and optional post-execution delay.
+/// Required desktop state before dispatching a dependent shortcut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalGuard {
+    None,
+    SpotifyRenderer,
+    SpotifySearch,
+    SpotifyResults(String),
+    CopyStart,
+    CopyFinish,
+    Calculator,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FastPathStep {
+    pub guard: LocalGuard,
     pub command: ActionCommand,
     pub delay_ms: u64,
 }
@@ -25,6 +37,7 @@ impl FastPathPlan {
                 let summary = format!("Executed (local): {}", format_action_command(&cmd));
                 (
                     vec![FastPathStep {
+                        guard: LocalGuard::None,
                         command: cmd,
                         delay_ms: 0,
                     }],
@@ -148,6 +161,14 @@ fn resolve_compound_clauses(clauses: &[&str]) -> Option<FastPathPlan> {
         return None;
     }
 
+    for idx in 1..all_steps.len() {
+        if matches!(&all_steps[idx-1].command, ActionCommand::Press{combo} if combo=="ctrl+a" || combo=="ctrl+l")
+            && matches!(&all_steps[idx].command,ActionCommand::Press{combo} if combo=="ctrl+c")
+        {
+            all_steps[idx - 1].guard = LocalGuard::CopyStart;
+            all_steps[idx].guard = LocalGuard::CopyFinish;
+        }
+    }
     let last_idx = all_steps.len() - 1;
     for (idx, step) in all_steps.iter_mut().enumerate() {
         if idx < last_idx && is_window_changing(&step.command) && step.delay_ms < 300 {
@@ -181,29 +202,30 @@ fn split_compound_clauses(input: &str) -> Option<Vec<&str>> {
         ", and ",
         ", ",
     ];
-    let lower = input.to_ascii_lowercase();
+    // Only commas and spaces can start a separator. Skip other bytes without
+    // allocating a lowercase copy or splitting a Unicode character.
     let mut clauses = Vec::new();
     let mut start = 0;
     let mut i = 0;
-    let mut found_sep = false;
-
-    while i < lower.len() {
-        if let Some(sep) = SEPARATORS.iter().find(|&&s| lower[i..].starts_with(s)) {
+    while let Some(offset) = input[i..].find([',', ' ']) {
+        i += offset;
+        let rest = &input.as_bytes()[i..];
+        if let Some(sep) = SEPARATORS.iter().find(|s| {
+            rest.get(..s.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(s.as_bytes()))
+        }) {
             let clause = input[start..i].trim();
             if clause.is_empty() {
                 return None;
             }
             clauses.push(clause);
-            found_sep = true;
             i += sep.len();
             start = i;
         } else {
-            let ch_len = lower[i..].chars().next()?.len_utf8();
-            i += ch_len;
+            i += 1;
         }
     }
-
-    if !found_sep {
+    if clauses.is_empty() {
         return None;
     }
 
@@ -226,6 +248,41 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
     }
 
     let lower = trimmed.to_ascii_lowercase();
+
+    // Only complete phrases are shortcuts. Never reinterpret arbitrary "and"
+    // in search text, titles or application names as a command boundary.
+    let combo = match lower.as_str() {
+        "focus address bar" | "select address bar" | "go to address bar" => Some("ctrl+l"),
+        "find on page" | "find in page" | "open find bar" => Some("ctrl+f"),
+        "find next" | "next match" => Some("f3"),
+        "find previous" | "previous match" => Some("shift+f3"),
+        "scroll to top" | "scroll to the top" | "go to top of page" => Some("ctrl+home"),
+        "scroll to bottom" | "scroll to the bottom" | "go to bottom of page" => Some("ctrl+end"),
+        "start of line" | "go to start of line" => Some("home"),
+        "end of line" | "go to end of line" => Some("end"),
+        "paste as plain text" | "paste without formatting" => Some("ctrl+shift+v"),
+        "open file explorer" | "show file explorer" => Some("win+e"),
+        "open windows settings" => Some("win+i"),
+        "open windows search" => Some("win+s"),
+        "next virtual desktop" => Some("win+ctrl+right"),
+        "previous virtual desktop" => Some("win+ctrl+left"),
+        "open a new tab" | "open new tab" => Some("ctrl+t"),
+        "switch to next tab" | "go to next tab" => Some("ctrl+tab"),
+        "switch to previous tab" | "go to previous tab" => Some("ctrl+shift+tab"),
+        "go to last tab" | "switch to last tab" => Some("ctrl+9"),
+        "select all and copy" | "copy all text" => {
+            return resolve_compound_clauses(&["select all", "copy"]);
+        }
+        "copy page url" | "copy current url" | "copy page address" => {
+            return resolve_compound_clauses(&["focus address bar", "copy"]);
+        }
+        _ => None,
+    };
+    if let Some(combo) = combo {
+        return Some(FastPathPlan::Single(ActionCommand::Press {
+            combo: combo.into(),
+        }));
+    }
 
     // Exact standalone phrases (checked before cue guardrails so "copy that" works).
     match lower.as_str() {
@@ -548,6 +605,161 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 target: "ms-settings:about".into(),
             }));
         }
+        "open night light" | "night light settings" | "night light" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:nightlight".into(),
+            }));
+        }
+        "open accessibility settings" | "accessibility settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:easeofaccess".into(),
+            }));
+        }
+        "open startup apps" | "startup apps" | "startup settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:startupapps".into(),
+            }));
+        }
+        "power settings" | "power and sleep" | "sleep settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:powersleep".into(),
+            }));
+        }
+        "open clipboard settings" | "clipboard settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:clipboard".into(),
+            }));
+        }
+        "open multitasking settings" | "multitasking settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:multitasking".into(),
+            }));
+        }
+        "open focus settings" | "do not disturb settings" | "focus assist" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:quiethours".into(),
+            }));
+        }
+        "open taskbar settings" | "taskbar settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:taskbar".into(),
+            }));
+        }
+        "open background settings" | "wallpaper settings" | "desktop background" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:personalization-background".into(),
+            }));
+        }
+        "open colors settings" | "theme settings" | "dark mode settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:colors".into(),
+            }));
+        }
+        "open lock screen settings" | "lock screen settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:lockscreen".into(),
+            }));
+        }
+        "open fonts settings" | "font settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:fonts".into(),
+            }));
+        }
+        "open mouse settings" | "mouse settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:mousetouchpad".into(),
+            }));
+        }
+        "open touchpad settings" | "touchpad settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:devices-touchpad".into(),
+            }));
+        }
+        "open keyboard settings" | "keyboard settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:keyboard".into(),
+            }));
+        }
+        "open language settings" | "language settings" | "region settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:regionlanguage".into(),
+            }));
+        }
+        "open hotspot settings" | "mobile hotspot" | "hotspot settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:network-mobilehotspot".into(),
+            }));
+        }
+        "open proxy settings" | "proxy settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:network-proxy".into(),
+            }));
+        }
+        "open microphone settings" | "microphone privacy" | "mic privacy" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:privacy-microphone".into(),
+            }));
+        }
+        "open camera settings" | "camera privacy" | "webcam privacy" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:privacy-webcam".into(),
+            }));
+        }
+        "open location settings" | "location privacy" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:privacy-location".into(),
+            }));
+        }
+        "open developer settings" | "developer mode" | "developer settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:developers".into(),
+            }));
+        }
+        "open accounts settings" | "account settings" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-settings:yourinfo".into(),
+            }));
+        }
+        "open windows security" | "windows security" | "windows defender" | "defender" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "windowsdefender:".into(),
+            }));
+        }
+        "open device manager" | "device manager" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "devmgmt.msc".into(),
+            }));
+        }
+        "open disk management" | "disk management" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "diskmgmt.msc".into(),
+            }));
+        }
+        "open services" | "windows services" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "services.msc".into(),
+            }));
+        }
+        "open system information" | "system information" | "msinfo32" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "msinfo32.exe".into(),
+            }));
+        }
+        "open disk cleanup" | "disk cleanup" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "cleanmgr.exe".into(),
+            }));
+        }
+        "open resource monitor" | "resource monitor" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "resmon.exe".into(),
+            }));
+        }
+        "snipping tool" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "ms-screenclip:".into(),
+            }));
+        }
         "play pause" | "play/pause" | "pause" | "pause music" | "pause spotify" | "resume" => {
             return Some(FastPathPlan::Single(ActionCommand::MediaKey {
                 action: MediaAction::PlayPause,
@@ -674,6 +886,9 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         .map(str::trim);
     if let Some(query) = spotify_query
         && !query.is_empty()
+        && !query.chars().any(char::is_control)
+        && !query.to_ascii_lowercase().ends_with("{enter}")
+        && !query.ends_with("\\n")
         && !query.to_ascii_lowercase().contains(" and ")
         && !matches!(
             query.to_ascii_lowercase().as_str(),
@@ -683,37 +898,42 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         return Some(FastPathPlan::Sequence {
             steps: vec![
                 FastPathStep {
+                    guard: LocalGuard::None,
                     command: ActionCommand::LaunchApp {
                         target: "Spotify".to_string(),
                     },
-                    delay_ms: 450,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::None,
                     command: ActionCommand::FocusWindow {
                         title: "Spotify".to_string(),
                     },
-                    delay_ms: 200,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::SpotifyRenderer,
                     command: ActionCommand::Press {
                         combo: "ctrl+k".to_string(),
                     },
-                    delay_ms: 150,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::SpotifySearch,
                     command: ActionCommand::Type {
                         text: query.to_string(),
                     },
-                    delay_ms: 350,
+                    delay_ms: 0,
                 },
                 FastPathStep {
+                    guard: LocalGuard::SpotifyResults(query.to_owned()),
                     command: ActionCommand::Press {
                         combo: "shift+enter".to_string(),
                     },
                     delay_ms: 0,
                 },
             ],
-            done_summary: format!("Playing {query} on Spotify"),
+            done_summary: format!("Requested playback of {query} on Spotify"),
         });
     }
 
@@ -778,12 +998,14 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         return Some(FastPathPlan::Sequence {
             steps: vec![
                 FastPathStep {
+                    guard: LocalGuard::None,
                     command: ActionCommand::LaunchApp {
                         target: "Calculator".into(),
                     },
                     delay_ms: 450,
                 },
                 FastPathStep {
+                    guard: LocalGuard::Calculator,
                     command: ActionCommand::Type {
                         text: format!("{expr}="),
                     },
@@ -994,6 +1216,11 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
             };
             format!("window_snap \"{label}\"")
         }
+        #[cfg(target_os = "linux")]
+        ActionCommand::RunShell { script } => format!(
+            "run_sh \"{}\"",
+            script.replace('\\', "\\\\").replace('"', "\\\"")
+        ),
         ActionCommand::RunPowershellSafe { script } => format!("run_ps \"{script}\""),
         ActionCommand::Wait { ms } => format!("wait {ms}"),
         ActionCommand::AskUser { question } => format!("ask \"{question}\""),
@@ -1258,12 +1485,14 @@ mod tests {
             FastPathPlan::Sequence {
                 steps: vec![
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::LaunchApp {
                             target: "Calculator".into()
                         },
                         delay_ms: 450,
                     },
                     FastPathStep {
+                        guard: LocalGuard::Calculator,
                         command: ActionCommand::Type {
                             text: "12 * 4=".into()
                         },
@@ -1441,12 +1670,14 @@ mod tests {
             FastPathPlan::Sequence {
                 steps: vec![
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::CloseWindow {
                             title: "calculator".into(),
                         },
                         delay_ms: 300,
                     },
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::LaunchApp {
                             target: "spotify".into(),
                         },
@@ -1608,6 +1839,45 @@ mod tests {
                 url: "https://mail.google.com/mail/?view=cm&fs=1".into()
             }))
         );
+    }
+
+    #[test]
+    fn local_shortcut_batches_preserve_order_and_require_exact_phrases() {
+        for (goal, keys) in [
+            ("Please copy page URL!", vec!["ctrl+l", "ctrl+c"]),
+            ("select all and copy", vec!["ctrl+a", "ctrl+c"]),
+            (
+                "scroll to bottom THEN find on page",
+                vec!["ctrl+end", "ctrl+f"],
+            ),
+            ("paste without formatting", vec!["ctrl+shift+v"]),
+            ("switch to previous tab", vec!["ctrl+shift+tab"]),
+            ("next virtual desktop", vec!["win+ctrl+right"]),
+        ] {
+            let (steps, _) = try_resolve_local(goal).unwrap().into_steps();
+            let expected: Vec<_> = keys
+                .into_iter()
+                .map(|key| FastPathStep {
+                    guard: LocalGuard::None,
+                    command: ActionCommand::Press { combo: key.into() },
+                    delay_ms: 0,
+                })
+                .collect();
+            let mut expected = expected;
+            if expected.len() == 2 && goal.to_ascii_lowercase().contains("copy") {
+                expected[0].guard = LocalGuard::CopyStart;
+                expected[1].guard = LocalGuard::CopyFinish;
+            }
+            assert_eq!(steps, expected, "{goal}");
+        }
+        for ambiguous in [
+            "copy page url?",
+            "copy page url and send it",
+            "select all and copy this field",
+            "scroll to bottom then click that",
+        ] {
+            assert_eq!(try_resolve_local(ambiguous), None, "{ambiguous}");
+        }
     }
 
     #[test]
@@ -1920,12 +2190,14 @@ mod tests {
             FastPathPlan::Sequence {
                 steps: vec![
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::WindowSnap {
                             direction: SnapDirection::Left,
                         },
                         delay_ms: 300,
                     },
                     FastPathStep {
+                        guard: LocalGuard::None,
                         command: ActionCommand::Press {
                             combo: "ctrl+shift+t".into(),
                         },
@@ -1990,7 +2262,14 @@ mod tests {
                 text: "Dooron Dooron".into()
             }
         );
-        assert_eq!(steps[3].delay_ms, 350);
+        assert_eq!(steps[2].guard, LocalGuard::SpotifyRenderer);
+        assert_eq!(steps[3].guard, LocalGuard::SpotifySearch);
+        assert_eq!(
+            steps[4].guard,
+            LocalGuard::SpotifyResults("Dooron Dooron".into())
+        );
+        assert!(!summary.starts_with("Playing"));
+        assert!(try_resolve_local("play abc{ENTER} on spotify").is_none());
         assert_eq!(
             steps[4].command,
             ActionCommand::Press {
@@ -2030,5 +2309,33 @@ mod tests {
                 target: "code".into()
             }))
         );
+    }
+
+    #[test]
+    fn windows_settings_and_system_tools_resolve_locally() {
+        let cases = [
+            ("night light", "ms-settings:nightlight"),
+            ("startup apps", "ms-settings:startupapps"),
+            ("power settings", "ms-settings:powersleep"),
+            ("open taskbar settings", "ms-settings:taskbar"),
+            ("dark mode settings", "ms-settings:colors"),
+            ("microphone privacy", "ms-settings:privacy-microphone"),
+            ("windows defender", "windowsdefender:"),
+            ("device manager", "devmgmt.msc"),
+            ("disk management", "diskmgmt.msc"),
+            ("open services", "services.msc"),
+            ("disk cleanup", "cleanmgr.exe"),
+            ("resource monitor", "resmon.exe"),
+            ("snipping tool", "ms-screenclip:"),
+        ];
+        for (input, target) in cases {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                    target: target.into(),
+                })),
+                "unexpected resolution for {input:?}"
+            );
+        }
     }
 }

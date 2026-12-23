@@ -17,6 +17,20 @@ const MAX_ERROR_BODY_LEN: usize = 500;
 /// Reads the Google Workspace OAuth2 access token from Windows Credential Manager (DPAPI).
 pub fn read_google_oauth_token() -> Result<String, String> {
     let target = vault::target_name(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE);
+    #[cfg(target_os = "linux")]
+    {
+        let token =
+            vault::read_secret(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE).map_err(|err| {
+                format!("Google Workspace token unavailable in Secret Service ({target}): {err}")
+            })?;
+        if token.trim().is_empty() {
+            return Err(format!(
+                "Empty Google Workspace token in Secret Service ({target})"
+            ));
+        }
+        Ok(token.trim().to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
     match vault::read_secret(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE) {
         Ok(token) if token.trim().is_empty() => Err(format!(
             "Google Workspace OAuth2 access token is empty in Windows Credential Manager (target: {target}). Store a valid access token before calling Google Workspace tools."
@@ -128,7 +142,31 @@ fn parse_csv_records(input: &str) -> Vec<Vec<String>> {
 /// Safe local headless CSV reader returning `{ headers, rows, truncated }`.
 /// `max_rows` is clamped to at most 200 data rows.
 pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
+    #[cfg(target_os = "linux")]
+    let home = std::env::home_dir().ok_or("Missing home directory")?;
+    #[cfg(not(target_os = "linux"))]
+    let home = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .ok_or("Missing user profile")?;
+    let roots = ["Documents", "Downloads", "Desktop"].map(|dir| home.join(dir));
+    read_csv_under(path, max_rows, &roots)
+}
+
+fn read_csv_under(
+    path: &str,
+    max_rows: usize,
+    roots: &[std::path::PathBuf],
+) -> Result<Value, String> {
     let trimmed = path.trim();
+    #[cfg(windows)]
+    let invalid_local_path = trimmed.starts_with(['\\', '/'])
+        || trimmed.chars().skip(2).any(|c| c == ':')
+        || !Path::new(trimmed).is_absolute();
+    #[cfg(not(windows))]
+    let invalid_local_path = !Path::new(trimmed).is_absolute();
+    if invalid_local_path {
+        return Err("CSV requires a local absolute path".into());
+    }
     if trimmed.is_empty() {
         return Err("CSV path must not be empty.".into());
     }
@@ -140,6 +178,20 @@ pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
     if !is_csv {
         return Err(format!("Only .csv files are supported (got '{trimmed}')."));
     }
+    let canonical = file_path
+        .canonicalize()
+        .map_err(|err| format!("Failed to read CSV file: {err}"))?;
+    if !roots.iter().any(|root| {
+        root.canonicalize()
+            .is_ok_and(|dir| canonical.starts_with(dir))
+    }) || !canonical
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+        || !canonical.is_file()
+    {
+        return Err("CSV must be in Documents, Downloads or Desktop".into());
+    }
+    let file_path = &canonical;
     let meta = std::fs::metadata(file_path)
         .map_err(|err| format!("Failed to read CSV file '{trimmed}': {err}"))?;
     if meta.len() > MAX_CSV_BYTES {
@@ -323,7 +375,9 @@ mod tests {
         std::fs::write(&path, csv).expect("write temp csv");
 
         let path_str = path.to_str().unwrap();
-        let limited = office_read_csv(path_str, 2).expect("read csv with limit 2");
+        let roots = [std::env::temp_dir()];
+        assert!(read_csv_under(path_str, 2, &[]).is_err());
+        let limited = read_csv_under(path_str, 2, &roots).expect("read csv with limit 2");
         assert_eq!(limited["headers"], json!(["name", "note", "amount"]));
         assert_eq!(limited["rows"].as_array().unwrap().len(), 2);
         assert_eq!(
@@ -332,7 +386,7 @@ mod tests {
         );
         assert_eq!(limited["truncated"], true);
 
-        let clamped = office_read_csv(path_str, 500).expect("read csv clamped to 200");
+        let clamped = read_csv_under(path_str, 500, &roots).expect("read csv clamped to 200");
         assert_eq!(clamped["rows"].as_array().unwrap().len(), 200);
         assert_eq!(clamped["truncated"], true);
 
@@ -341,8 +395,12 @@ mod tests {
 
     #[test]
     fn office_read_csv_handles_missing_file() {
-        let err = office_read_csv("Z:\\nonexistent\\__zerodrag_missing__.csv", 10)
-            .expect_err("missing file should error");
+        let missing = if cfg!(windows) {
+            "Z:\\nonexistent\\__zerodrag_missing__.csv"
+        } else {
+            "/nonexistent/__zerodrag_missing__.csv"
+        };
+        let err = office_read_csv(missing, 10).expect_err("missing file should error");
         assert!(err.contains("Failed to read CSV file"));
     }
 }

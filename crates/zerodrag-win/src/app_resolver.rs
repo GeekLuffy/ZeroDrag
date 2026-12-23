@@ -13,13 +13,24 @@ where
         return Err("application target cannot be empty".into());
     }
 
+    let lower = trimmed.to_ascii_lowercase();
+    if allowed_system_target(&lower) {
+        return shell_open(&lower);
+    }
+    if lower.len() > 120
+        || !lower.starts_with(|c: char| c.is_ascii_alphanumeric())
+        || (!lower
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+            && known_app_candidates(&lower).is_none())
+    {
+        return Err("Unsupported application target".into());
+    }
     // 1. If a visible window already matches (e.g. Telegram or Spotify already running), focus it.
     let base_query = trimmed.strip_suffix(".exe").unwrap_or(trimmed);
     if focus_window_by_query(base_query).is_ok() {
         return Ok(());
     }
-
-    let lower = trimmed.to_ascii_lowercase();
 
     // 2. Well-known Windows 11 aliases, install paths, and protocol URIs.
     if let Some(candidates) = known_app_candidates(&lower) {
@@ -39,8 +50,27 @@ where
         return Ok(());
     }
 
-    // 4. Direct ShellExecuteW fallback.
-    shell_open(trimmed)
+    Err("No registered application matched this target".into())
+}
+
+fn allowed_system_target(name: &str) -> bool {
+    name.strip_prefix("ms-settings:")
+        .is_some_and(|page| page.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'))
+        || matches!(
+            name,
+            "ms-screenclip:"
+                | "windowsdefender:"
+                | "excel.exe"
+                | "winword.exe"
+                | "powerpnt.exe"
+                | "control.exe"
+                | "devmgmt.msc"
+                | "diskmgmt.msc"
+                | "services.msc"
+                | "msinfo32.exe"
+                | "cleanmgr.exe"
+                | "resmon.exe"
+        )
 }
 
 fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
@@ -98,6 +128,19 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
             format!(r"{}\Programs\Microsoft VS Code\Code.exe", localappdata()),
             "code".into(),
         ]),
+        "cursor" | "cursor.exe" => Some(vec![
+            format!(r"{}\Programs\cursor\Cursor.exe", localappdata()),
+            "cursor".into(),
+        ]),
+        "windsurf" | "windsurf.exe" => Some(vec![
+            format!(r"{}\Programs\Windsurf\Windsurf.exe", localappdata()),
+            "windsurf".into(),
+        ]),
+        "claude" | "claude desktop" | "claude.exe" => Some(vec![
+            format!(r"{}\AnthropicClaude\claude.exe", localappdata()),
+            "claude".into(),
+        ]),
+        "codex" | "codex.exe" => Some(vec!["codex".into()]),
         _ => None,
     }
 }
@@ -137,7 +180,7 @@ fn walk_for_lnk(dir: &Path, needle_lower: &str, depth: usize) -> Option<PathBuf>
             && path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .is_some_and(|s| s.to_ascii_lowercase().contains(needle_lower))
+                .is_some_and(|s| s.eq_ignore_ascii_case(needle_lower))
         {
             return Some(path);
         }
@@ -162,5 +205,26 @@ mod tests {
 
         let settings = known_app_candidates("settings").unwrap();
         assert!(settings.iter().any(|c| c == "ms-settings:"));
+
+        let cursor = known_app_candidates("cursor").unwrap();
+        assert!(cursor.iter().any(|c| c == "cursor"));
+        assert!(known_app_candidates("windsurf").is_some());
+        assert!(known_app_candidates("claude").is_some());
+        assert!(known_app_candidates("codex").is_some());
+    }
+}
+
+#[test]
+fn arbitrary_targets_never_reach_shell() {
+    for bad in [
+        "file:///c:/a",
+        "ms-msdt:",
+        "bad.bat",
+        "bad.ps1",
+        "bad.exe",
+        r"\\server\a",
+        "ms-settings:foo?x",
+    ] {
+        assert!(launch_app(bad, |_| panic!("unexpected launch")).is_err());
     }
 }

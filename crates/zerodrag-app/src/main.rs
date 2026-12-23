@@ -2,8 +2,11 @@
 
 mod config;
 mod doctor;
+#[cfg(target_os = "linux")]
+mod linux;
 mod live;
 mod mcp;
+mod models;
 mod planner;
 mod runtime;
 mod updater;
@@ -24,7 +27,7 @@ use zerodrag_core::{
 use zerodrag_llm::gemini::{DEFAULT_GEMINI_MODEL, GeminiClient};
 use zerodrag_llm::{ProviderKind, default_presets};
 use zerodrag_win::audio::WasapiCaptureHandle;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use zerodrag_win::hooks::HookHandle;
 use zerodrag_win::hooks::SafetyHookState;
 use zerodrag_win::input::WinInputInjector;
@@ -39,6 +42,7 @@ enum RunMode {
     Gui,
     HeadlessDemo { goal: String },
     Mcp,
+    Connect(String),
     Doctor,
 }
 
@@ -48,6 +52,13 @@ where
 {
     let mut iter = args.into_iter().skip(1);
     while let Some(arg) = iter.next() {
+        if arg == "connect" {
+            return RunMode::Connect(
+                iter.next()
+                    .filter(|_| iter.next().is_none())
+                    .unwrap_or_default(),
+            );
+        }
         if arg == "--mcp" {
             return RunMode::Mcp;
         }
@@ -101,27 +112,14 @@ fn provider_vault_id(kind: &ProviderKind) -> &'static str {
 
 fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
     match kind {
-        ProviderKind::Gemini => vec![
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
-            "gemini-3.5-flash",
-            "gemini-3.5-pro",
-        ],
-        ProviderKind::OpenAi => vec!["gpt-6-luna", "gpt-4.1", "gpt-4o-mini", "o4-mini"],
-        ProviderKind::Anthropic => vec![
-            "claude-haiku-5.5",
-            "claude-sonnet-4-20250514",
-            "claude-3-5-haiku-20241022",
-        ],
+        ProviderKind::Gemini => vec![DEFAULT_GEMINI_MODEL, "gemini-3.6-flash"],
+        ProviderKind::OpenAi => vec!["gpt-4.1-mini", "gpt-4.1"],
+        ProviderKind::Anthropic => vec!["claude-haiku-5-5", "claude-sonnet-5-6"],
         ProviderKind::DeepSeek => vec!["deepseek-chat", "deepseek-reasoner"],
         ProviderKind::Qwen => vec!["qwen-plus", "qwen-max"],
-        ProviderKind::Glm => vec!["glm-4-plus", "glm-4-flash"],
+        ProviderKind::Glm => vec!["glm-4-flash", "glm-4-plus"],
         ProviderKind::Kimi => vec!["moonshot-v1-8k", "moonshot-v1-32k"],
-        ProviderKind::OpenRouter => vec![
-            "anthropic/claude-haiku-5.5",
-            "google/gemini-3.1-flash-lite",
-            "anthropic/claude-sonnet-4",
-        ],
+        ProviderKind::OpenRouter => vec!["openrouter/auto"],
         ProviderKind::Ollama => vec!["qwen2.5:7b", "llama3.2:latest"],
         ProviderKind::LmStudio | ProviderKind::Vllm | ProviderKind::OpenAiCompatible => {
             vec!["default"]
@@ -146,8 +144,11 @@ struct BootstrapStateDto {
     app_version: String,
     mode: String,
     voice_enabled: bool,
+    active_base_url: Option<String>,
+    config_warning: Option<String>,
     active_provider: String,
     active_model: String,
+    smart_fallback_model: String,
     log_path: String,
     providers: Vec<ProviderInfoDto>,
 }
@@ -180,10 +181,30 @@ async fn get_bootstrap_state(
         .unwrap_or_else(|_| "Guide".to_string());
     let cfg = state.planner_config.read().await.clone();
 
+    #[cfg(target_os = "linux")]
+    let stored_keys = blocking(|| {
+        let mut providers = std::collections::HashSet::new();
+        for p in default_presets() {
+            let id = provider_vault_id(&p.kind);
+            match vault::read_secret(id, "default") {
+                Ok(key) if !key.trim().is_empty() => {
+                    providers.insert(id);
+                }
+                // Stop probing the same inaccessible service for every provider.
+                Err(vault::VaultError::Os(_)) => break,
+                _ => {}
+            }
+        }
+        Ok(providers)
+    })
+    .await?;
     let providers = default_presets()
         .into_iter()
         .map(|p| {
             let vid = provider_vault_id(&p.kind);
+            #[cfg(target_os = "linux")]
+            let has_key = stored_keys.contains(vid);
+            #[cfg(not(target_os = "linux"))]
             let has_key = vault::read_secret(vid, "default")
                 .map(|k| !k.trim().is_empty())
                 .unwrap_or(false);
@@ -206,8 +227,11 @@ async fn get_bootstrap_state(
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         mode,
         voice_enabled: state.voice_enabled.load(Ordering::SeqCst),
+        active_base_url: cfg.base_url,
+        config_warning: config::config_warning(),
         active_provider: format!("{:?}", cfg.provider),
         active_model: cfg.model,
+        smart_fallback_model: cfg.smart_fallback_model,
         log_path: log_file_path().to_string_lossy().to_string(),
         providers,
     })
@@ -228,9 +252,10 @@ fn submit_goal(goal: String, state: tauri::State<'_, AppState>) -> Result<(), St
 
 #[tauri::command]
 fn set_mode(mode: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    if let Ok(mut guard) = state.active_mode.lock() {
-        *guard = mode;
+    if !matches!(mode.as_str(), "Guide" | "DryRun" | "Drive" | "Background") {
+        return Err("Unknown control mode".into());
     }
+    *state.active_mode.lock().map_err(|_| "Mode unavailable")? = mode;
     Ok(())
 }
 
@@ -240,41 +265,53 @@ fn get_user_config() -> crate::config::UserConfig {
 }
 
 #[tauri::command]
-fn save_user_config(config: crate::config::UserConfig) -> Result<(), String> {
-    crate::config::save_user_config(&config)?;
-    zerodrag_core::set_active_permission_mode(config.permission_mode);
-    crate::config::set_auto_startup(config.auto_startup)
+async fn save_user_config(mut config: crate::config::UserConfig) -> Result<(), String> {
+    blocking(move || {
+        config::update_config(|saved| {
+            config.model_provider = saved.model_provider.clone();
+            config.fast_model = saved.fast_model.clone();
+            config.smart_fallback_model = saved.smart_fallback_model.clone();
+            config.base_url = saved.base_url.clone();
+            *saved = config.clone();
+        })?;
+        zerodrag_core::set_active_permission_mode(config.permission_mode);
+        crate::config::set_auto_startup(config.auto_startup)
+    })
+    .await
 }
 
 #[tauri::command]
-fn list_routines() -> Vec<zerodrag_core::Routine> {
-    crate::config::load_routines()
+async fn list_routines() -> Result<Vec<zerodrag_core::Routine>, String> {
+    blocking(move || Ok(crate::config::load_routines())).await
 }
 
 #[tauri::command]
-fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
-    crate::config::delete_routine(index)
+async fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
+    blocking(move || crate::config::delete_routine(index)).await
 }
 
 #[tauri::command]
-fn save_routine(
+async fn save_routine(
     request: String,
     target: String,
     steps: Vec<zerodrag_core::routines::RoutineStep>,
 ) -> Result<(), String> {
-    let req = request.trim().to_string();
-    let tgt = target.trim().to_string();
-    if req.is_empty() || tgt.is_empty() {
-        return Err("request and target cannot be empty".to_string());
-    }
-    if steps.is_empty() {
-        return Err("routine must contain at least one step".to_string());
-    }
-    crate::config::save_routine(zerodrag_core::Routine {
-        request: req,
-        target: tgt,
-        steps,
+    blocking(move || {
+        let req = request.trim().to_string();
+        let tgt = target.trim().to_string();
+        if req.is_empty() || tgt.is_empty() {
+            return Err("request and target cannot be empty".to_string());
+        }
+        if steps.is_empty() {
+            return Err("routine must contain at least one step".to_string());
+        }
+        crate::config::save_routine(zerodrag_core::Routine {
+            request: req,
+            target: tgt,
+            steps,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -340,7 +377,8 @@ async fn resolve_verified_element_center(
     if let Some(exp) = expected
         && let Some(expected_hwnd) = exp.hwnd
     {
-        let current_fg = enumerate_visible_windows()
+        let current_fg = list_windows()
+            .await?
             .into_iter()
             .find(|w| w.is_foreground)
             .map(|w| w.hwnd);
@@ -374,21 +412,59 @@ async fn approve_pending_action(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    let pending = {
-        let mut guard = state
-            .pending_action
-            .lock()
-            .map_err(|_| "pending_action lock poisoned".to_string())?;
-        if let Some(req_id) = action_id
-            && guard.as_ref().is_some_and(|p| p.id != req_id)
-        {
-            return Ok(());
+    let id = action_id.ok_or("Missing approval ID")?;
+    let safety = &state.safety_state;
+    let generation = safety.abort_gen();
+    struct Armed<'a>(&'a SafetyHookState);
+    impl Drop for Armed<'_> {
+        fn drop(&mut self) {
+            self.0.disarm_approval();
         }
-        guard.take()
+    }
+    let initial = safety.arm_approval()?;
+    let armed = Armed(safety);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let pending = loop {
+        {
+            let mut guard = state
+                .pending_action
+                .lock()
+                .map_err(|_| "Pending action unavailable")?;
+            if guard.as_ref().map(|p| p.id) != Some(id) {
+                return Ok(());
+            }
+            let expired = tokio::time::Instant::now() >= deadline;
+            if expired || safety.is_aborted() || generation != safety.abort_gen() {
+                guard.take();
+                drop(guard);
+                let message = if expired {
+                    "Physical F8 confirmation timed out"
+                } else {
+                    "Approval cancelled"
+                };
+                let _ = app.emit(
+                    "zerodrag://event",
+                    &UiEvent::Error {
+                        message: message.into(),
+                    },
+                );
+                return Err(message.into());
+            }
+            if safety.approval_sequence() != initial {
+                break guard.take().ok_or("Confirmation expired")?;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     };
-    let Some(pending) = pending else {
-        return Ok(());
-    };
+    drop(armed);
+    struct Driving<'a>(&'a SafetyHookState);
+    impl Drop for Driving<'_> {
+        fn drop(&mut self) {
+            self.0.set_driving(false);
+        }
+    }
+    safety.set_driving(true);
+    let _driving = Driving(safety);
     let line = pending.line;
     let _ = app.emit(
         "zerodrag://event",
@@ -396,40 +472,53 @@ async fn approve_pending_action(
             message: "Approved action.".to_string(),
         },
     );
-    let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
-    let user_cfg = config::load_user_config();
-    let mode = state
-        .active_mode
-        .lock()
-        .map(|g| runtime::parse_agent_mode(&g))
-        .unwrap_or(zerodrag_core::AgentMode::Drive);
-    if mode == zerodrag_core::AgentMode::Guide {
-        return Err("Guide mode never injects OS input".to_string());
-    }
-    let background = mode == zerodrag_core::AgentMode::Background
-        || (mode == zerodrag_core::AgentMode::Drive && user_cfg.background_mode);
-    let injector = WinInputInjector::new(Arc::clone(&state.safety_state))
-        .with_smooth_cursor(user_cfg.show_cursor_movement)
-        .with_background_mode(background);
+    let result: Result<(), String> = async {
+        let cmd = parse_action_line(&line).map_err(|e| e.to_string())?;
+        let user_cfg = config::load_user_config();
+        let mode = state
+            .active_mode
+            .lock()
+            .map(|g| runtime::parse_agent_mode(&g))
+            .map_err(|_| "Unable to verify the current mode")?;
+        if mode == zerodrag_core::AgentMode::Guide {
+            return Err("Guide mode never injects OS input".to_string());
+        }
+        let background = mode == zerodrag_core::AgentMode::Background
+            || (mode == zerodrag_core::AgentMode::Drive && user_cfg.background_mode);
+        let injector = WinInputInjector::new(Arc::clone(&state.safety_state))
+            .with_smooth_cursor(user_cfg.show_cursor_movement)
+            .with_background_mode(background);
 
-    match cmd {
-        zerodrag_core::ActionCommand::ClickElement { id } => {
-            let (cx, cy) = resolve_verified_element_center(id, pending.target.as_ref()).await?;
-            injector
-                .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
-                .await
+        match cmd {
+            zerodrag_core::ActionCommand::ClickElement { id } => {
+                let (cx, cy) = resolve_verified_element_center(id, pending.target.as_ref()).await?;
+                injector
+                    .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
+                    .await
+            }
+            zerodrag_core::ActionCommand::TypeElement { id, text } => {
+                let (cx, cy) = resolve_verified_element_center(id, pending.target.as_ref()).await?;
+                injector
+                    .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
+                    .await?;
+                injector
+                    .execute(&zerodrag_core::ActionCommand::Type { text })
+                    .await
+            }
+            other => injector.execute(&other).await,
         }
-        zerodrag_core::ActionCommand::TypeElement { id, text } => {
-            let (cx, cy) = resolve_verified_element_center(id, pending.target.as_ref()).await?;
-            injector
-                .execute(&zerodrag_core::ActionCommand::Click { x: cx, y: cy })
-                .await?;
-            injector
-                .execute(&zerodrag_core::ActionCommand::Type { text })
-                .await
-        }
-        other => injector.execute(&other).await,
     }
+    .await;
+    let event = match &result {
+        Ok(()) => UiEvent::Status {
+            message: "Ready".into(),
+        },
+        Err(message) => UiEvent::Error {
+            message: message.clone(),
+        },
+    };
+    let _ = app.emit("zerodrag://event", &event);
+    result
 }
 
 #[tauri::command]
@@ -471,6 +560,14 @@ async fn save_provider_key(
             GeminiClient::new(&trimmed, DEFAULT_GEMINI_MODEL).map_err(|e| e.to_string())?;
         client.verify_key().await.map_err(|e| e.to_string())?;
     }
+    #[cfg(target_os = "linux")]
+    {
+        let key = trimmed.clone();
+        let vid = provider_vault_id(&kind);
+        blocking(move || vault::write_secret(vid, "default", &key).map_err(|e| e.to_string()))
+            .await?;
+    }
+    #[cfg(not(target_os = "linux"))]
     vault::write_secret(provider_vault_id(&kind), "default", &trimmed)
         .map_err(|e| format!("DPAPI vault save failed: {e}"))?;
 
@@ -481,31 +578,132 @@ async fn save_provider_key(
     Ok(())
 }
 
+fn resolve_model(kind: &ProviderKind, model: &str) -> String {
+    match model.trim() {
+        "" => suggested_models_for(kind)
+            .first()
+            .copied()
+            .unwrap_or("default")
+            .to_owned(),
+        custom => custom.to_owned(),
+    }
+}
+
+#[test]
+fn model_defaults_preserve_explicit_choices() {
+    for preset in default_presets() {
+        let kind = preset.kind;
+        assert_eq!(resolve_model(&kind, "  "), suggested_models_for(&kind)[0]);
+        assert_eq!(resolve_model(&kind, " custom/model "), "custom/model");
+    }
+}
+
+#[tauri::command]
+fn preview_local_steps(
+    goal: String,
+    aliases: std::collections::BTreeMap<String, String>,
+) -> Option<usize> {
+    runtime::preview_local_steps(goal, aliases)
+}
+
+#[tauri::command]
+async fn list_available_models(
+    provider: String,
+    base_url: Option<String>,
+) -> Result<Vec<String>, String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        models::list(parse_provider_kind(&provider)?, base_url.as_deref()),
+    )
+    .await
+    .map_err(|_| "Model discovery timed out")?
+}
+
+fn select_model_settings(
+    kind: ProviderKind,
+    model: &str,
+    smart: Option<String>,
+    base: Option<String>,
+) -> Result<PlannerConfig, String> {
+    let base_url = config::validated_endpoint(base)?;
+    Ok(PlannerConfig {
+        model: resolve_model(&kind, model),
+        provider: kind,
+        base_url,
+        smart_fallback_model: smart.unwrap_or_default().trim().to_owned(),
+        api_key: None,
+    })
+}
+
+#[test]
+fn select_provider_model_preserves_custom_endpoint_and_slots() {
+    let plan = select_model_settings(
+        ProviderKind::OpenAiCompatible,
+        " custom ",
+        Some(" large ".into()),
+        Some(" http://localhost:1234/v1/ ".into()),
+    )
+    .unwrap();
+    assert_eq!(plan.model, "custom");
+    assert_eq!(plan.base_url.as_deref(), Some("http://localhost:1234/v1"));
+    assert_eq!(plan.smart_fallback_model, "large");
+    assert!(
+        select_model_settings(
+            ProviderKind::Ollama,
+            "a",
+            None,
+            Some("http://remote.invalid".into())
+        )
+        .is_err()
+    );
+    assert!(default_presets().iter().any(|p| p.kind == plan.provider));
+}
+
 #[tauri::command]
 async fn select_provider_model(
+    smart_fallback_model: Option<String>,
     provider: String,
     model: String,
     base_url: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), String> {
-    let kind = parse_provider_kind(&provider)?;
-    let key = vault::read_secret(provider_vault_id(&kind), "default").ok();
+    let mut next = select_model_settings(
+        parse_provider_kind(&provider)?,
+        &model,
+        smart_fallback_model,
+        base_url,
+    )?;
     let mut cfg = state.planner_config.write().await;
-    cfg.provider = kind;
-    cfg.model = model;
-    cfg.base_url = base_url;
-    cfg.api_key = key;
+    *cfg = blocking(move || {
+        next.api_key = vault::read_secret(provider_vault_id(&next.provider), "default").ok();
+        config::update_config(|saved| {
+            saved.model_provider = format!("{:?}", next.provider);
+            saved.fast_model = next.model.clone();
+            saved.smart_fallback_model = next.smart_fallback_model.clone();
+            saved.base_url = next.base_url.clone();
+        })?;
+        Ok(next)
+    })
+    .await?;
     Ok(())
 }
 
-#[tauri::command]
-fn list_windows() -> Vec<WindowInfo> {
-    enumerate_visible_windows()
+async fn blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|e| format!("Background operation failed: {e}"))?
 }
 
 #[tauri::command]
-fn focus_window(query: String) -> Result<WindowInfo, String> {
-    focus_window_by_query(&query)
+async fn list_windows() -> Result<Vec<WindowInfo>, String> {
+    blocking(move || Ok(enumerate_visible_windows())).await
+}
+
+#[tauri::command]
+async fn focus_window(query: String) -> Result<WindowInfo, String> {
+    blocking(move || focus_window_by_query(&query)).await
 }
 
 #[tauri::command]
@@ -515,24 +713,27 @@ async fn snapshot_uia() -> Result<Vec<UiElement>, String> {
 }
 
 #[tauri::command]
-fn get_usage_summary() -> crate::usage::UsageLedger {
-    crate::usage::snapshot()
+async fn get_usage_summary() -> Result<crate::usage::UsageLedger, String> {
+    blocking(move || Ok(crate::usage::snapshot())).await
 }
 
 #[tauri::command]
-fn reset_usage_summary() -> crate::usage::UsageLedger {
-    crate::usage::reset()
+async fn reset_usage_summary() -> Result<crate::usage::UsageLedger, String> {
+    blocking(move || Ok(crate::usage::reset())).await
 }
 
 #[tauri::command]
-fn clear_logs() -> Result<(), String> {
-    crate::runtime::clear_disk_log();
-    Ok(())
+async fn clear_logs() -> Result<(), String> {
+    blocking(move || {
+        crate::runtime::clear_disk_log();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn tail_logs(max_lines: Option<usize>) -> Vec<String> {
-    crate::runtime::tail_disk_log(max_lines.unwrap_or(200))
+async fn tail_logs(max_lines: Option<usize>) -> Result<Vec<String>, String> {
+    blocking(move || Ok(crate::runtime::tail_disk_log(max_lines.unwrap_or(200)))).await
 }
 
 #[tauri::command]
@@ -548,7 +749,19 @@ fn open_log_dir() -> Result<(), String> {
             .map_err(|e| format!("failed to open log dir: {e}"))?;
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map(|mut child| {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            })
+            .map_err(|e| format!("failed to open log dir: {e}"))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err("open_log_dir is only supported on Windows".to_string())
     }
@@ -581,7 +794,19 @@ async fn install_update() -> Result<String, String> {
 #[tauri::command]
 fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate executable: {e}"))?;
-    std::process::Command::new(exe)
+    #[cfg(target_os = "linux")]
+    let launch_path = linux::UPDATED_EXE.get().cloned().unwrap_or(exe);
+    #[cfg(not(target_os = "linux"))]
+    let launch_path = if exe
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("old"))
+    {
+        exe.with_extension("")
+    } else {
+        exe
+    };
+    std::process::Command::new(launch_path)
         .spawn()
         .map_err(|e| format!("failed to restart ZeroDrag: {e}"))?;
     app.exit(0);
@@ -647,6 +872,13 @@ fn main() {
 
     match parse_args(std::env::args()) {
         RunMode::HeadlessDemo { goal } => run_headless_demo(goal),
+        RunMode::Connect(target) => {
+            if let Err(error) = mcp::connect(&target) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            println!("Registered ZeroDrag for {target}. Restart the client to reload its tools.");
+        }
         RunMode::Mcp => run_mcp(),
         RunMode::Doctor => run_doctor_cli(),
         RunMode::Gui => run_gui(),
@@ -664,14 +896,33 @@ fn run_doctor_cli() {
     }
 }
 
+#[cfg(windows)]
+fn require_hooks(safety: &Arc<SafetyHookState>) -> HookHandle {
+    HookHandle::spawn(Arc::clone(safety)).unwrap_or_else(|err| {
+        let message = format!("ZeroDrag stopped because Windows safety hooks failed: {err}");
+        eprintln!("{message}");
+        runtime::append_log("ERROR", &message);
+        std::process::exit(1)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn require_hooks(safety: &Arc<SafetyHookState>) -> Option<HookHandle> {
+    HookHandle::spawn(Arc::clone(safety)).map_err(|err| {
+        let message = format!("Global Esc x2, Right Ctrl and F8 unavailable: {err}. Use the on-screen Stop button.");
+        eprintln!("{message}");
+        runtime::append_log("WARN", &message);
+    }).ok()
+}
+
 fn run_mcp() {
     let Ok(rt) = tokio::runtime::Runtime::new() else {
         eprintln!("Failed to initialize Tokio runtime");
         return;
     };
     let safety_state = SafetyHookState::new();
-    #[cfg(windows)]
-    let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
+    #[cfg(any(windows, target_os = "linux"))]
+    let _hooks = require_hooks(&safety_state);
     let user_cfg = config::load_user_config();
     let mode = if user_cfg.background_mode {
         AgentMode::Background
@@ -692,17 +943,21 @@ fn run_headless_demo(goal: String) {
         let api_key = match vault::read_secret("gemini", "default") {
             Ok(key) if !key.trim().is_empty() => key,
             _ => {
+                #[cfg(target_os = "linux")]
+                eprintln!("Gemini key unavailable. Check your Secret Service session.");
+                #[cfg(not(target_os = "linux"))]
                 eprintln!("No Gemini API key found in DPAPI vault.");
                 return;
             }
         };
 
         let safety_state = SafetyHookState::new();
-        #[cfg(windows)]
-        let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
+        #[cfg(any(windows, target_os = "linux"))]
+        let _hooks = require_hooks(&safety_state);
         let planner_config = Arc::new(RwLock::new(PlannerConfig {
             provider: ProviderKind::Gemini,
             model: DEFAULT_GEMINI_MODEL.to_string(),
+            smart_fallback_model: String::new(),
             api_key: Some(api_key),
             base_url: None,
         }));
@@ -728,17 +983,20 @@ fn run_headless_demo(goal: String) {
 
 fn run_gui() {
     let safety_state = SafetyHookState::new();
-    #[cfg(windows)]
-    let _hooks = HookHandle::spawn(Arc::clone(&safety_state));
+    #[cfg(any(windows, target_os = "linux"))]
+    let _hooks = require_hooks(&safety_state);
     // Start paused so ZeroDrag only listens when explicitly started.
     let voice_enabled = Arc::new(AtomicBool::new(false));
     let active_mode = Arc::new(Mutex::new("Drive".to_string()));
-    let initial_key = vault::read_secret("gemini", "default").ok();
+    let saved = config::load_user_config();
+    let provider = parse_provider_kind(&saved.model_provider).unwrap_or(ProviderKind::Gemini);
+    let initial_key = vault::read_secret(provider_vault_id(&provider), "default").ok();
     let planner_config = Arc::new(RwLock::new(PlannerConfig {
-        provider: ProviderKind::Gemini,
-        model: DEFAULT_GEMINI_MODEL.to_string(),
+        model: resolve_model(&provider, &saved.fast_model),
+        smart_fallback_model: saved.smart_fallback_model,
+        provider,
         api_key: initial_key,
-        base_url: None,
+        base_url: saved.base_url,
     }));
 
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
@@ -790,7 +1048,9 @@ fn run_gui() {
             approve_pending_action,
             reject_pending_action,
             save_provider_key,
+            list_available_models,
             select_provider_model,
+            preview_local_steps,
             list_windows,
             focus_window,
             snapshot_uia,
@@ -809,12 +1069,34 @@ fn run_gui() {
             win_set_hud,
         ])
         .setup(move |app| {
+            let meter = app.handle().clone();
+            runtime::set_mic_sink(move |level| {
+                let _ = meter.emit("zerodrag://mic-level", level);
+            });
             let bridge_handle = app.handle().clone();
-            let island_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
             std::thread::Builder::new()
                 .name("zerodrag-ui-bridge".into())
                 .spawn(move || {
-                    while let Ok(ev) = ui_rx.recv() {
+                    // One resettable timeout for the whole burst of activity.
+                    // The bridge sleeps on the channel when there is no pending hide.
+                    let mut hide_after = None;
+                    loop {
+                        let ev = if let Some(delay) = hide_after.take() {
+                            match ui_rx.recv_timeout(delay) {
+                                Ok(ev) => ev,
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    if let Some(island) = bridge_handle.get_webview_window("island")
+                                    {
+                                        let _ = island.hide();
+                                    }
+                                    continue;
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else {
+                            let Ok(ev) = ui_rx.recv() else { break };
+                            ev
+                        };
                         if matches!(ev, UiEvent::Quit) {
                             bridge_handle.exit(0);
                             break;
@@ -867,24 +1149,18 @@ fn run_gui() {
                             let is_active = matches!(ev, UiEvent::Confirm { .. })
                                 || matches!(&ev, UiEvent::Status { message } if {
                                     let m = message.to_ascii_lowercase();
-                                    m.contains("listening")
-                                        || m.contains("hearing")
-                                        || m.contains("transcrib")
-                                        || m.contains("planning")
+                                    m.starts_with("listening")
+                                        || m.starts_with("ptt: listening")
+                                        || m.starts_with("transcrib")
+                                        || m.starts_with("planning")
                                 });
-                            let seq = island_gen.fetch_add(1, Ordering::SeqCst) + 1;
                             if !is_active {
-                                let gen_ref = Arc::clone(&island_gen);
-                                let h = bridge_handle.clone();
-                                std::thread::spawn(move || {
-                                    std::thread::sleep(std::time::Duration::from_millis(2400));
-                                    if gen_ref.load(Ordering::SeqCst) == seq
-                                        && let Some(w) = h.get_webview_window("island")
-                                    {
-                                        let _ = w.hide();
-                                    }
-                                });
+                                hide_after = Some(std::time::Duration::from_millis(2400));
                             }
+                        } else if main_focused
+                            && let Some(island) = bridge_handle.get_webview_window("island")
+                        {
+                            let _ = island.hide();
                         }
                     }
                 })

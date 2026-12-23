@@ -1,0 +1,14 @@
+[package]
+name = "zerodrag-cpal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = "=0.15.3"
+
+[profile.release]
+strip = true
+opt-level = "s"

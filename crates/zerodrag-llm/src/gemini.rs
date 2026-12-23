@@ -213,10 +213,73 @@ pub struct InlineData {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GenerationConfig {
+    #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
+    pub thinking_config: Option<PlannerThinking>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     #[serde(rename = "maxOutputTokens", skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum PlannerThinking {
+    Budget {
+        #[serde(rename = "thinkingBudget")]
+        budget: u32,
+    },
+    Level {
+        #[serde(rename = "thinkingLevel")]
+        level: String,
+    },
+}
+
+pub fn fast_thinking(model: &str) -> Option<PlannerThinking> {
+    let id = model.trim_start_matches("models/");
+    if id.starts_with("gemini-2.5-flash") {
+        return Some(PlannerThinking::Budget { budget: 0 });
+    }
+    if id.starts_with("gemini-3") || id.starts_with("gemini-4") {
+        return Some(PlannerThinking::Level {
+            level: "minimal".into(),
+        });
+    }
+    None
+}
+
+pub fn recovery_thinking(model: &str) -> Option<PlannerThinking> {
+    let id = model.trim_start_matches("models/");
+    if id.starts_with("gemini-2.5-flash") {
+        return Some(PlannerThinking::Budget { budget: 512 });
+    }
+    if id.starts_with("gemini-3") || id.starts_with("gemini-4") {
+        return Some(PlannerThinking::Level {
+            level: "low".into(),
+        });
+    }
+    None
+}
+
+#[test]
+fn planner_thinking_wire_format() {
+    for (model, expected) in [
+        ("gemini-2.5-flash", serde_json::json!({"thinkingBudget":0})),
+        (
+            DEFAULT_GEMINI_MODEL,
+            serde_json::json!({"thinkingLevel":"minimal"}),
+        ),
+    ] {
+        let cfg = GenerationConfig {
+            thinking_config: fast_thinking(model),
+            temperature: None,
+            max_output_tokens: None,
+        };
+        assert_eq!(
+            serde_json::to_value(cfg).unwrap()["thinkingConfig"],
+            expected
+        );
+    }
+    assert!(fast_thinking("gemini-2.5-pro").is_none());
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -346,6 +409,9 @@ impl GeminiClient {
         payload: &GenerateContentRequest,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
     {
+        if let Ok(mut g) = self.last_usage.lock() {
+            *g = None;
+        }
         let request = self.build_stream_request(payload)?;
         let api_key = self.api_key.clone();
 
@@ -543,15 +609,10 @@ impl<S> SseLineStream<S> {
         }
     }
 
-    fn drain_complete_lines(&mut self) {
-        while let Some(pos) = self.buffer.iter().position(|&b| b == b'\n') {
-            let mut raw_line: Vec<u8> = self.buffer.drain(..=pos).collect();
-            raw_line.pop();
-            if raw_line.last() == Some(&b'\r') {
-                raw_line.pop();
-            }
-            let line = String::from_utf8_lossy(&raw_line);
-            match parse_gemini_sse_line_with_usage(&line, &self.api_key) {
+    fn feed_chunk(&mut self, chunk: &[u8]) {
+        let mut tail = std::mem::take(&mut self.buffer);
+        crate::feed_lines(&mut tail, chunk, |line| {
+            match parse_gemini_sse_line_with_usage(line, &self.api_key) {
                 Ok((Some(text), usage)) => {
                     if let Some(u) = usage
                         && let Ok(mut g) = self.last_usage.lock()
@@ -571,7 +632,9 @@ impl<S> SseLineStream<S> {
                 }
                 Err(e) => self.pending.push_back(Err(e)),
             }
-        }
+            !self.finished
+        });
+        self.buffer = tail;
     }
 }
 
@@ -597,8 +660,7 @@ where
 
             match Pin::new(&mut self.inner).poll_next(cx) {
                 Poll::Ready(Some(Ok(bytes))) => {
-                    self.buffer.extend_from_slice(&bytes);
-                    self.drain_complete_lines();
+                    self.feed_chunk(&bytes);
                 }
                 Poll::Ready(Some(Err(e))) => {
                     let err_msg = sanitize_error(&e.to_string(), &self.api_key);
@@ -613,11 +675,19 @@ where
                         }
                         let line = String::from_utf8_lossy(&tail);
                         if !line.trim().is_empty() {
-                            match parse_gemini_sse_line(&line, &self.api_key) {
-                                Ok(Some(text)) if !text.is_empty() => {
-                                    self.pending.push_back(Ok(text))
+                            match parse_gemini_sse_line_with_usage(&line, &self.api_key) {
+                                Ok((text, usage)) => {
+                                    if let Some(u) = usage
+                                        && let Ok(mut g) = self.last_usage.lock()
+                                    {
+                                        *g = Some(u);
+                                    }
+                                    if let Some(t) = text
+                                        && !t.is_empty()
+                                    {
+                                        self.pending.push_back(Ok(t));
+                                    }
                                 }
-                                Ok(_) => {}
                                 Err(e) => self.pending.push_back(Err(e)),
                             }
                         }
@@ -1186,6 +1256,10 @@ pub struct GeminiLiveSession {
 }
 
 impl GeminiLiveSession {
+    pub fn is_closed(&self) -> bool {
+        self.out_tx.is_closed() || self.in_rx.is_closed()
+    }
+
     pub async fn connect(
         api_key: impl Into<String>,
         model: impl Into<String>,
@@ -1212,11 +1286,25 @@ impl GeminiLiveSession {
         let (in_tx, in_rx) = tokio::sync::mpsc::channel::<Result<LiveServerEvent, String>>(64);
 
         tokio::spawn(async move {
+            let mut activity = tokio::time::Instant::now();
+            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(15));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            heartbeat.tick().await;
             loop {
                 tokio::select! {
+                    _ = heartbeat.tick() => {
+                        if activity.elapsed().as_secs() >= 90 || in_tx.is_closed() {
+                            break;
+                        }
+                        if !matches!(tokio::time::timeout(std::time::Duration::from_secs(3),
+                            ws.send(Message::Ping(Default::default()))).await, Ok(Ok(()))) {
+                            break;
+                        }
+                    }
                     maybe_out = out_rx.recv() => {
                         match maybe_out {
                             Some(msg) => {
+                                activity = tokio::time::Instant::now();
                                 let text = match serde_json::to_string(&msg) {
                                     Ok(t) => t,
                                     Err(e) => {
@@ -1416,6 +1504,7 @@ mod tests {
             ])],
             system_instruction: Some(Content::system("Be concise.")),
             generation_config: Some(GenerationConfig {
+                thinking_config: None,
                 temperature: Some(0.2),
                 max_output_tokens: Some(256),
             }),

@@ -57,6 +57,26 @@ pub enum SafetyDecision {
 pub struct SafetyGate;
 
 impl SafetyGate {
+    /// Remote writes cannot be reviewed interactively by a stdio client.
+    pub fn evaluate_workspace_write(
+        &self,
+        mode: AgentMode,
+        permission: PermissionMode,
+    ) -> SafetyDecision {
+        match (mode, permission) {
+            (AgentMode::Guide, _) => SafetyDecision::Block {
+                reason: "Workspace writes disabled in Guide".into(),
+            },
+            (AgentMode::Drive | AgentMode::Background, PermissionMode::Turbo) => {
+                SafetyDecision::Allow
+            }
+            _ => SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                reason: "Workspace write needs approval".into(),
+            },
+        }
+    }
+
     pub fn evaluate(&self, mode: AgentMode, cmd: &ActionCommand) -> SafetyDecision {
         self.evaluate_with_permission(mode, PermissionMode::RequestReview, cmd)
     }
@@ -80,8 +100,20 @@ impl SafetyGate {
             };
         }
 
+        if let ActionCommand::OpenUrl { url } = cmd
+            && let Err(reason) = validate_open_url(url)
+        {
+            return SafetyDecision::Block { reason };
+        }
         let (tier, reason) = classify_risk(cmd);
 
+        #[cfg(target_os = "linux")]
+        if matches!(cmd, ActionCommand::RunShell { .. }) {
+            return SafetyDecision::RequireConfirm { tier, reason };
+        }
+        if matches!(cmd, ActionCommand::RunPowershellSafe { .. }) {
+            return SafetyDecision::RequireConfirm { tier, reason };
+        }
         if mode == AgentMode::DryRun {
             return SafetyDecision::RequireConfirm {
                 tier,
@@ -103,6 +135,42 @@ impl SafetyGate {
             },
         }
     }
+}
+
+/// Validates an `OpenUrl` target before passing it to `ShellExecuteW`.
+pub fn validate_open_url(url: &str) -> Result<(), String> {
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .ok_or("Only HTTPS is allowed")?;
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '"' | '<' | '>'))
+    {
+        return Err("Malformed URL".into());
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    // Accept DNS names only. Reject numeric and alternate IP representations
+    // before handing the URL to a browser with its own host parser.
+    let suffix = host.rsplit('.').next().unwrap_or("");
+    if !host.contains('.')
+        || host.len() > 253
+        || !suffix.starts_with(|c: char| c.is_ascii_alphabetic())
+        || matches!(suffix, "localhost" | "local" | "internal" | "home" | "lan")
+        || host.split('.').any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || label.starts_with('-')
+                || label.ends_with('-')
+                || !label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    {
+        return Err("Only external HTTPS DNS names are supported".into());
+    }
+    Ok(())
 }
 
 fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
@@ -161,17 +229,7 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         ActionCommand::CloseWindow { title } => {
             (RiskTier::Tier2High, format!("Close window: {title}"))
         }
-        ActionCommand::OpenUrl { url } => {
-            let lower = url.to_ascii_lowercase();
-            if lower.starts_with("https://") || lower.starts_with("http://") {
-                (RiskTier::Tier1Low, format!("Open URL: {url}"))
-            } else {
-                (
-                    RiskTier::Tier3Critical,
-                    format!("Non-HTTP URL scheme requires confirmation: {url}"),
-                )
-            }
-        }
+        ActionCommand::OpenUrl { .. } => (RiskTier::Tier1Low, "Open HTTPS URL".into()),
         ActionCommand::LaunchApp { target } => {
             let lower = target.to_ascii_lowercase();
             let file_name = lower.rsplit(['\\', '/']).next().unwrap_or(&lower).trim();
@@ -246,49 +304,15 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         | ActionCommand::WindowSnap { .. } => {
             (RiskTier::Tier1Low, "System media or window control".into())
         }
-        ActionCommand::RunPowershellSafe { script } => {
-            let lower = script.to_ascii_lowercase();
-            let critical_tokens = [
-                "remove-item",
-                "del",
-                "rm",
-                "stop-process",
-                "set-",
-                "invoke-expression",
-                "iex",
-                "invoke-webrequest",
-                "curl",
-                "downloadstring",
-                "downloadfile",
-                "frombase64string",
-                "start-process",
-                "-enc",
-                "-encodedcommand",
-                "reg",
-                "format-",
-                "net",
-                "sc",
-                "schtasks",
-                "certutil",
-                "bitsadmin",
-                "wmic",
-                "cipher",
-            ];
-            if critical_tokens
-                .iter()
-                .any(|tok| contains_ps_token(&lower, tok))
-            {
-                (
-                    RiskTier::Tier3Critical,
-                    "Destructive or networked PowerShell command".into(),
-                )
-            } else {
-                (
-                    RiskTier::Tier2High,
-                    "PowerShell script execution requires confirmation".into(),
-                )
-            }
-        }
+        #[cfg(target_os = "linux")]
+        ActionCommand::RunShell { .. } => (
+            RiskTier::Tier3Critical,
+            "Shell execution requires explicit approval".into(),
+        ),
+        ActionCommand::RunPowershellSafe { .. } => (
+            RiskTier::Tier3Critical,
+            "PowerShell execution requires explicit approval".into(),
+        ),
         ActionCommand::Move { .. } | ActionCommand::Scroll { .. } => {
             (RiskTier::Tier1Low, "Pointer movement or scroll".into())
         }
@@ -301,27 +325,6 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
             (RiskTier::Tier0ReadOnly, "Non-mutating control step".into())
         }
     }
-}
-
-fn is_ps_word_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn contains_ps_token(lower: &str, token: &str) -> bool {
-    let bytes = lower.as_bytes();
-    let prefix_match = token.ends_with('-');
-    let mut offset = 0;
-    while let Some(rel) = lower[offset..].find(token) {
-        let start = offset + rel;
-        let end = start + token.len();
-        let left_ok = start == 0 || !is_ps_word_char(bytes[start - 1]);
-        let right_ok = prefix_match || end == bytes.len() || !is_ps_word_char(bytes[end]);
-        if left_ok && right_ok {
-            return true;
-        }
-        offset = start + 1;
-    }
-    false
 }
 
 #[cfg(test)]
@@ -404,7 +407,7 @@ mod tests {
                 }
             ),
             SafetyDecision::RequireConfirm {
-                tier: RiskTier::Tier2High,
+                tier: RiskTier::Tier3Critical,
                 ..
             }
         ));
@@ -428,6 +431,13 @@ mod tests {
         let ps = ActionCommand::RunPowershellSafe {
             script: "Get-Date".into(),
         };
+        assert!(matches!(
+            gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Turbo, &ps),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
+        ));
         let destructive = ActionCommand::Type {
             text: "Remove-Item -Recurse foo".into(),
         };
@@ -436,10 +446,13 @@ mod tests {
             gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::RequestReview, &ps),
             SafetyDecision::RequireConfirm { .. }
         ));
-        assert_eq!(
+        assert!(matches!(
             gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Auto, &ps),
-            SafetyDecision::Allow
-        );
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
+        ));
         assert!(matches!(
             gate.evaluate_with_permission(AgentMode::Drive, PermissionMode::Auto, &destructive),
             SafetyDecision::RequireConfirm { .. }
@@ -456,10 +469,13 @@ mod tests {
             gate.evaluate_with_permission(AgentMode::DryRun, PermissionMode::Turbo, &ps),
             SafetyDecision::RequireConfirm { .. }
         ));
-        assert_eq!(
+        assert!(matches!(
             gate.evaluate_with_permission(AgentMode::Background, PermissionMode::Auto, &ps),
-            SafetyDecision::Allow
-        );
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
+        ));
         assert!(matches!(
             gate.evaluate_with_permission(
                 AgentMode::Background,
@@ -467,7 +483,7 @@ mod tests {
                 &ps
             ),
             SafetyDecision::RequireConfirm {
-                tier: RiskTier::Tier2High,
+                tier: RiskTier::Tier3Critical,
                 ..
             }
         ));
@@ -596,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn powershell_avoids_false_positives_on_benign_substrings() {
+    fn powershell_always_requires_approval() {
         let gate = SafetyGate;
         for script in [
             "Write-Output 'alarm '",
@@ -613,12 +629,42 @@ mod tests {
                         }
                     ),
                     SafetyDecision::RequireConfirm {
-                        tier: RiskTier::Tier2High,
+                        tier: RiskTier::Tier3Critical,
                         ..
                     }
                 ),
-                "expected Tier2High (no false positive) for `{script}`"
+                "expected Tier3Critical for `{script}`"
             );
         }
+    }
+}
+
+#[test]
+fn workspace_writes_respect_mode_and_permission() {
+    for mode in [AgentMode::Guide, AgentMode::DryRun] {
+        assert_ne!(
+            SafetyGate.evaluate_workspace_write(mode, PermissionMode::Turbo),
+            SafetyDecision::Allow
+        );
+    }
+    for mode in [AgentMode::Drive, AgentMode::Background] {
+        assert_ne!(
+            SafetyGate.evaluate_workspace_write(mode, PermissionMode::Auto),
+            SafetyDecision::Allow
+        );
+        assert_eq!(
+            SafetyGate.evaluate_workspace_write(mode, PermissionMode::Turbo),
+            SafetyDecision::Allow
+        );
+        assert!(matches!(
+            SafetyGate.evaluate_with_permission(
+                mode,
+                PermissionMode::Turbo,
+                &ActionCommand::OpenUrl {
+                    url: "http://example.com".into()
+                }
+            ),
+            SafetyDecision::Block { .. }
+        ));
     }
 }

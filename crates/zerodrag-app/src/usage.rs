@@ -50,12 +50,17 @@ pub struct UsageLedger {
 
 static USAGE_STORE: OnceLock<Mutex<UsageLedger>> = OnceLock::new();
 
+#[cfg(not(target_os = "linux"))]
 pub fn usage_file_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("ZeroDrag").join("logs").join("usage.json")
+}
+#[cfg(target_os = "linux")]
+pub fn usage_file_path() -> PathBuf {
+    crate::linux::log_dir().join("usage.json")
 }
 
 fn now_epoch_ms() -> u64 {
@@ -129,14 +134,36 @@ pub fn model_rate_micro_usd_per_mtok(provider: &str, model: &str) -> (u64, u64) 
     (200_000, 800_000)
 }
 
+#[allow(dead_code)]
 pub fn estimate_cost_micro_usd(
     provider: &str,
     model: &str,
     input_tokens: u64,
     output_tokens: u64,
 ) -> u64 {
+    estimate_cost_micro_usd_with_cache(provider, model, input_tokens, 0, output_tokens)
+}
+
+pub fn estimate_cost_micro_usd_with_cache(
+    provider: &str,
+    model: &str,
+    input_tokens: u64,
+    cached_tokens: u64,
+    output_tokens: u64,
+) -> u64 {
     let (in_rate, out_rate) = model_rate_micro_usd_per_mtok(provider, model);
-    let in_cost = input_tokens.saturating_mul(in_rate) / 1_000_000;
+    let p = provider.to_ascii_lowercase();
+    let cached_rate = if p.contains("anthropic") {
+        in_rate / 10
+    } else if p.contains("gemini") {
+        in_rate / 4
+    } else {
+        in_rate / 2
+    };
+    let cached = cached_tokens.min(input_tokens);
+    let uncached = input_tokens.saturating_sub(cached);
+    let in_cost =
+        (uncached.saturating_mul(in_rate) + cached.saturating_mul(cached_rate)) / 1_000_000;
     let out_cost = output_tokens.saturating_mul(out_rate) / 1_000_000;
     in_cost.saturating_add(out_cost)
 }
@@ -162,7 +189,13 @@ pub fn record_llm_call(
         0
     };
     let input_tokens = input_text_tokens.saturating_add(image_tokens);
-    let cost = estimate_cost_micro_usd(provider, model, input_tokens, output_tokens);
+    let cost = estimate_cost_micro_usd_with_cache(
+        provider,
+        model,
+        input_tokens,
+        cached_tokens,
+        output_tokens,
+    );
 
     if let Ok(mut ledger) = store().lock() {
         ledger.llm_calls = ledger.llm_calls.saturating_add(1);

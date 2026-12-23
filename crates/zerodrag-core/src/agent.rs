@@ -8,6 +8,40 @@ use crate::{
     UiaProvider, parse_action_line, uia_diff,
 };
 
+// The planner uses only the first 64 controls. Keep stable snapshot IDs
+// within each priority and stop once the highest priority fills the budget.
+fn ranked_controls(elements: &[UiElement]) -> impl Iterator<Item = (usize, &UiElement)> {
+    const LIMIT: usize = 64;
+    let mut groups: [Vec<_>; 4] = std::array::from_fn(|_| Vec::new());
+    for (idx, e) in elements.iter().enumerate() {
+        if e.name.trim().is_empty() && e.control_type != "Edit" {
+            continue;
+        }
+        let primary = matches!(
+            e.control_type.as_str(),
+            "Hyperlink"
+                | "Button"
+                | "Edit"
+                | "ListItem"
+                | "MenuItem"
+                | "CheckBox"
+                | "RadioButton"
+                | "ComboBox"
+                | "TabItem"
+                | "Slider"
+                | "TreeItem"
+        );
+        let priority = 2 * usize::from(e.bounds[1] < 120) + usize::from(!primary);
+        if groups[priority].len() < LIMIT {
+            groups[priority].push((idx, e));
+            if priority == 0 && groups[0].len() == LIMIT {
+                break;
+            }
+        }
+    }
+    groups.into_iter().flatten().take(LIMIT)
+}
+
 /// Per-step phase durations captured during [`AgentLoop::run_step`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StepTiming {
@@ -36,12 +70,53 @@ pub enum AgentEvent {
 /// Abstract planner interface so `zerodrag-core` stays decoupled from HTTP/LLM crates.
 #[async_trait::async_trait]
 pub trait PlannerBackend: Send + Sync {
+    fn set_recovery(&mut self, _enabled: bool) {}
+    fn has_smart_fallback(&self) -> bool {
+        false
+    }
+
     async fn plan_next_line(
         &self,
         goal: &str,
         frame: Option<&CapturedFrame>,
         ui_summary: &str,
     ) -> Result<String, String>;
+}
+
+// Preflight the entire response before accepting any tail actions. A command
+// requiring fresh focus, a higher risk tier or malformed output ends batching.
+fn parse_plan(output: &str, remaining: usize) -> Result<Vec<(&str, crate::ActionCommand)>, String> {
+    use crate::ActionCommand::*;
+    let mut lines = output.trim().lines().map(str::trim);
+    let first = lines.next().unwrap_or_default();
+    let mut actions = vec![(first, parse_action_line(first).map_err(|e| e.to_string())?)];
+    if remaining <= 1 || lines.clone().next().is_none() {
+        return Ok(actions);
+    }
+    let eligible = |cmd: &crate::ActionCommand| {
+        let independent = match cmd {
+            LaunchApp { target } => !target.contains(['/', '\\', ':']),
+            OpenUrl { .. } | MediaKey { .. } | SetVolume { .. } | ToggleMute => true,
+            _ => false,
+        };
+        independent && SafetyGate.evaluate(AgentMode::Drive, cmd) == SafetyDecision::Allow
+    };
+    if !eligible(&actions[0].1) {
+        return Ok(actions);
+    }
+    for line in lines {
+        let Ok(cmd) = parse_action_line(line) else {
+            actions.truncate(1);
+            break;
+        };
+        if actions.len() == 3 || !eligible(&cmd) || actions.iter().any(|(_, prev)| prev == &cmd) {
+            actions.truncate(1);
+            break;
+        }
+        actions.push((line, cmd));
+    }
+    actions.truncate(remaining);
+    Ok(actions)
 }
 
 /// Core agent orchestrator connecting capture, UIA, planner, safety gate, and input injection.
@@ -67,8 +142,10 @@ where
     pub feedback: Vec<String>,
     pub repeat_streak: usize,
     pub consecutive_errors: usize,
+    pub stalled_actions: usize,
     pub last_mutating_no_change: bool,
     pub done_rejected_once: bool,
+    pub failed_attempts: Vec<String>,
     pub excluded_rects: Vec<[i32; 4]>,
     pub last_fg_hwnd: Option<isize>,
     pub last_step_timing: Option<StepTiming>,
@@ -155,6 +232,88 @@ where
         )
     }
 
+    fn protected_layout(
+        &self,
+        windows: &[crate::WindowInfo],
+    ) -> Vec<(isize, [i32; 4], bool, bool)> {
+        windows
+            .iter()
+            .filter_map(|w| {
+                let excluded = self.excludes(w);
+                (w.is_foreground || excluded).then_some((
+                    w.hwnd,
+                    w.bounds,
+                    w.is_foreground,
+                    excluded,
+                ))
+            })
+            .collect()
+    }
+
+    fn excludes(&self, w: &crate::WindowInfo) -> bool {
+        self.excluded_rects.contains(&w.bounds)
+            || self.screen.excluded_apps().iter().any(|app| {
+                let key = app.trim().to_ascii_lowercase();
+                !key.is_empty()
+                    && (w.title.to_ascii_lowercase().contains(&key)
+                        || w.process_name.to_ascii_lowercase().contains(&key))
+            })
+    }
+
+    fn verify_goal_done(&self, goal: &str) -> bool {
+        let mut words = goal.split_whitespace().map(str::to_ascii_lowercase);
+        let verb = words.find(|word| {
+            !matches!(
+                word.as_str(),
+                "please" | "can" | "could" | "would" | "you" | "kindly"
+            )
+        });
+        let imperative = matches!(
+            verb.as_deref(),
+            Some(
+                "open"
+                    | "launch"
+                    | "click"
+                    | "type"
+                    | "press"
+                    | "write"
+                    | "save"
+                    | "send"
+                    | "close"
+                    | "start"
+                    | "stop"
+                    | "play"
+                    | "pause"
+                    | "create"
+                    | "move"
+                    | "delete"
+                    | "set"
+                    | "search"
+                    | "download"
+                    | "install"
+                    | "run"
+                    | "switch"
+                    | "scroll"
+                    | "copy"
+                    | "paste"
+                    | "submit"
+                    | "fill"
+                    | "turn"
+                    | "mute"
+                    | "change"
+            )
+        );
+        self.consecutive_errors == 0
+            && (!imperative || !self.step_history.is_empty() || self.mode == AgentMode::Guide)
+    }
+
+    fn remember_failure(&mut self, line: &str) {
+        if self.failed_attempts.len() >= 8 {
+            self.failed_attempts.remove(0);
+        }
+        self.failed_attempts.push(line.to_owned());
+    }
+
     fn is_fatal_exec_error(err: &str) -> bool {
         let lower = err.to_ascii_lowercase();
         lower.contains("cancel") || lower.contains("abort") || lower.contains("kill")
@@ -162,7 +321,7 @@ where
 
     pub fn set_excluded_rects(&mut self, rects: Vec<[i32; 4]>) {
         self.excluded_rects = rects;
-        self.screen.set_password_rects(self.excluded_rects.clone());
+        self.screen.set_excluded_rects(self.excluded_rects.clone());
     }
 
     fn push_feedback(&mut self, msg: impl Into<String>) {
@@ -173,69 +332,102 @@ where
         }
     }
 
+    async fn stop_if_aborted(&self) -> bool {
+        if !self.abort_flag.load(Ordering::SeqCst) {
+            return false;
+        }
+        let _ = self.injector.release_all_modifiers().await;
+        let _ = self
+            .events
+            .send(AgentEvent::Aborted("Emergency stop triggered".into()))
+            .await;
+        true
+    }
+
+    async fn plan_with_abort(
+        &self,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        ui_summary: &str,
+    ) -> Result<Option<String>, String> {
+        let fut = self.planner.plan_next_line(goal, frame, ui_summary);
+        tokio::pin!(fut);
+        loop {
+            if self.abort_flag.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            tokio::select! {
+                res = &mut fut => return res.map(Some),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {}
+            }
+        }
+    }
+
     pub async fn run_step(&mut self, goal: &str) -> Result<bool, String> {
-        if self.abort_flag.load(Ordering::SeqCst) {
-            let _ = self.injector.release_all_modifiers().await;
-            let _ = self
-                .events
-                .send(AgentEvent::Aborted("Emergency stop triggered".into()))
-                .await;
+        self.run_step_with_budget(goal, 1).await
+    }
+
+    /// One observation and plan can cover up to three independent actions.
+    /// No unexecuted commands survive this turn or a confirmation request.
+    pub async fn run_step_with_budget(
+        &mut self,
+        goal: &str,
+        remaining: usize,
+    ) -> Result<bool, String> {
+        self.run_step_with_context(goal, remaining, |_| None).await
+    }
+
+    /// Resolve notes only against this turn's verified, permitted foreground.
+    pub async fn run_step_with_context(
+        &mut self,
+        goal: &str,
+        remaining: usize,
+        context: impl FnOnce(&str) -> Option<String> + Send,
+    ) -> Result<bool, String> {
+        self.cached_elements.clear();
+        if self.stop_if_aborted().await || remaining == 0 {
             return Ok(false);
         }
 
         self.last_step_timing = None;
 
-        // Overlap screen capture with UIA queries. When cached_elements is empty (step 1),
-        // run snapshot_foreground() and list_windows() concurrently with next_frame().
-        // When cached_elements is populated, overlap next_frame() with list_windows() and
-        // only re-snapshot foreground elements when a new frame arrives so unchanged steps
-        // keep reusing cached_elements without extra UIA work.
-        let (frame, capture_ms, prefetched_fresh, windows, mut uia_ms) =
-            if self.cached_elements.is_empty() {
-                let capture_fut = async {
-                    let t = Instant::now();
-                    let res = self.screen.next_frame().await;
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let uia_fut = async {
-                    let t = Instant::now();
-                    let snap_fut = async {
-                        tokio::time::timeout(
-                            std::time::Duration::from_millis(1200),
-                            self.uia.snapshot_foreground(),
-                        )
-                        .await
-                        .unwrap_or_else(|_| Err("UIA snapshot timed out after 1200ms".into()))
-                    };
-                    let res = tokio::join!(snap_fut, self.uia.list_windows());
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let ((frame_res, cap_ms), ((fresh_res, windows_res), u_ms)) =
-                    tokio::join!(capture_fut, uia_fut);
-                let frame = frame_res?;
-                (
-                    frame,
-                    cap_ms,
-                    Some(fresh_res),
-                    windows_res.unwrap_or_default(),
-                    u_ms,
-                )
-            } else {
-                let capture_fut = async {
-                    let t = Instant::now();
-                    let res = self.screen.next_frame().await;
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let windows_fut = async {
-                    let t = Instant::now();
-                    let res = self.uia.list_windows().await;
-                    (res, t.elapsed().as_millis() as u64)
-                };
-                let ((frame_res, cap_ms), (windows_res, u_ms)) =
-                    tokio::join!(capture_fut, windows_fut);
-                let frame = frame_res?;
-                (frame, cap_ms, None, windows_res.unwrap_or_default(), u_ms)
-            };
+        let start = Instant::now();
+        let mut windows = self.uia.list_windows().await?;
+        let strict = self.screen.requires_privacy_preflight();
+        if strict && !windows.iter().any(|w| w.is_foreground) {
+            return Err("Cannot verify foreground window for private capture".into());
+        }
+        let mut masks = self.excluded_rects.clone();
+        for w in windows.iter().filter(|w| self.excludes(w)) {
+            if w.is_foreground {
+                return Err("Foreground app excluded from capture".into());
+            }
+            masks.push(w.bounds);
+        }
+        let mut fresh = tokio::time::timeout(
+            std::time::Duration::from_millis(1200),
+            self.uia.snapshot_foreground(),
+        )
+        .await
+        .map_err(|_| "Privacy check timed out")?
+        .map_err(|_| "Cannot verify password fields")?;
+        let mut passwords = Vec::new();
+        for el in fresh.iter_mut().filter(|e| e.is_password) {
+            if el.bounds[0] >= el.bounds[2] || el.bounds[1] >= el.bounds[3] {
+                return Err("Cannot determine password field bounds".into());
+            }
+            passwords.push(el.bounds);
+            el.name = "[REDACTED]".into();
+        }
+        let before = strict.then(|| self.protected_layout(&windows));
+        windows
+            .retain(|w| !self.excludes(w) && (!self.screen.private_capture() || w.is_foreground));
+        self.screen.set_excluded_rects(masks);
+        self.screen.set_password_rects(passwords);
+        let mut uia_ms = start.elapsed().as_millis() as u64;
+        let start = Instant::now();
+        let frame = self.screen.next_frame().await?;
+        let capture_ms = start.elapsed().as_millis() as u64;
 
         if let Some(ref f) = frame
             && f.secure_desktop_active
@@ -261,64 +453,51 @@ where
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("desktop");
 
+        let window_changed = self.last_fg_hwnd.zip(cur_hwnd).is_some_and(|(a, b)| a != b);
         if cur_hwnd.is_some() {
             self.last_fg_hwnd = cur_hwnd;
         }
 
-        let elements = if frame.is_some() {
-            let fresh_res = match prefetched_fresh {
-                Some(res) => res,
-                None => {
-                    let t = Instant::now();
-                    let res = tokio::time::timeout(
-                        std::time::Duration::from_millis(1200),
-                        self.uia.snapshot_foreground(),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err("UIA snapshot timed out after 1200ms".into()));
-                    uia_ms = uia_ms.saturating_add(t.elapsed().as_millis() as u64);
-                    res
-                }
-            };
-            match fresh_res {
-                Ok(elements) => {
-                    let mut pw_rects: Vec<[i32; 4]> = elements
-                        .iter()
-                        .filter(|el| el.is_password)
-                        .map(|el| el.bounds)
-                        .collect();
-                    pw_rects.extend_from_slice(&self.excluded_rects);
-                    self.screen.set_password_rects(pw_rects);
-                    elements
-                }
-                Err(err) => {
-                    let _ = self
-                        .events
-                        .send(AgentEvent::Error(format!("UIA snapshot failed: {err}")))
-                        .await;
-                    self.cached_elements.clone()
-                }
+        if let Some(before) = before {
+            let check = Instant::now();
+            let after = self.uia.list_windows().await?;
+            uia_ms += check.elapsed().as_millis() as u64;
+            if self.protected_layout(&after) != before {
+                return Err("Protected window layout changed during capture".into());
             }
-        } else if !self.cached_elements.is_empty() {
-            self.cached_elements.clone()
-        } else {
-            prefetched_fresh
-                .unwrap_or_else(|| Ok(Vec::new()))
-                .unwrap_or_default()
-        };
+        }
+        let note = context(fg_win.map(|w| w.title.trim()).unwrap_or_default());
+        let contextual = note.map(|note| format!("{goal}\n\n{note}"));
+        let goal = contextual.as_deref().unwrap_or(goal);
+        let elements = &fresh;
         if let Some(ref f) = frame {
             self.last_frame_hash = Some(Self::pack_frame_signature(
                 cur_hwnd,
-                &elements,
+                elements,
                 f.jpeg_bytes.len(),
             ));
         }
-        let frame_changed = self
+        let signature_changed = self
             .prev_frame_hash
             .zip(self.last_frame_hash)
             .map(|(a, b)| Self::frame_signature_changed(a, b))
             .unwrap_or(true);
-        if frame.is_some() && self.prev_frame_hash.is_some() {
+        let pixels = self.screen.take_progress();
+        let frame_changed = window_changed || pixels.unwrap_or(signature_changed);
+        if pixels.is_some() {
+            self.stalled_actions = if frame_changed {
+                0
+            } else {
+                self.stalled_actions + 1
+            };
+            if self.stalled_actions >= 3 {
+                let _ = self.events.send(AgentEvent::Status("Paused: three actions produced no visible progress. Check the target before resuming.".into())).await;
+                return Ok(false);
+            }
+        } else if window_changed || (frame.is_some() && signature_changed) {
+            self.stalled_actions = 0;
+        }
+        if pixels.is_some() || (frame.is_some() && self.prev_frame_hash.is_some()) {
             self.last_mutating_no_change = !frame_changed;
             if frame_changed {
                 self.done_rejected_once = false;
@@ -331,27 +510,7 @@ where
         // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
         // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
         let ui_section = {
-            let mut ranked: Vec<(usize, &crate::UiElement)> = elements
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| !e.name.trim().is_empty() || e.control_type == "Edit")
-                .collect();
-            ranked.sort_by_key(|(idx, e)| {
-                let in_content_area = e.bounds[1] >= 120;
-                let is_primary_interactive = matches!(
-                    e.control_type.as_str(),
-                    "Hyperlink" | "Button" | "Edit" | "ListItem" | "MenuItem"
-                );
-                (
-                    u8::from(!in_content_area),
-                    u8::from(!is_primary_interactive),
-                    *idx,
-                )
-            });
-
-            let ui_list = ranked
-                .into_iter()
-                .take(64)
+            let ui_list = ranked_controls(elements)
                 .map(|(idx, e)| uia_diff::format_element_line(idx + 1, e))
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -365,6 +524,9 @@ where
             }
         };
 
+        if pixels == Some(false) && !window_changed {
+            self.push_feedback("No pixel change at the last target. Verify the intended control before acting again.");
+        }
         let win_list = windows
             .iter()
             .take(16)
@@ -409,24 +571,54 @@ where
         }
         let ui_summary = sections.join("\n\n");
 
+        self.planner.set_recovery(
+            self.stalled_actions >= 2 || self.consecutive_errors >= 2 || self.repeat_streak >= 2,
+        );
         let llm_start = Instant::now();
-        let mut line = self
-            .planner
-            .plan_next_line(goal, frame.as_ref(), &ui_summary)
-            .await?;
-        self.cached_elements = elements.clone();
+        let Some(mut line) = self
+            .plan_with_abort(goal, frame.as_ref(), &ui_summary)
+            .await?
+        else {
+            let _ = self
+                .events
+                .send(AgentEvent::Aborted("Aborted during planning".into()))
+                .await;
+            return Ok(false);
+        };
+        self.cached_elements = fresh;
 
-        let cmd = match parse_action_line(&line) {
-            Ok(cmd) => cmd,
+        let actions = match parse_plan(&line, remaining) {
+            Ok(plan) => plan,
             Err(parse_err) => {
                 let retry_summary = format!(
                     "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line.]"
                 );
-                line = self
-                    .planner
-                    .plan_next_line(goal, frame.as_ref(), &retry_summary)
-                    .await?;
-                parse_action_line(&line).map_err(|e| e.to_string())?
+                let Some(retry_line) = self
+                    .plan_with_abort(goal, frame.as_ref(), &retry_summary)
+                    .await?
+                else {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Aborted("Aborted during planning".into()))
+                        .await;
+                    return Ok(false);
+                };
+                line = retry_line;
+                if parse_plan(&line, 1).is_err() && self.planner.has_smart_fallback() {
+                    self.planner.set_recovery(true);
+                    let Some(fallback_line) = self
+                        .plan_with_abort(goal, frame.as_ref(), &retry_summary)
+                        .await?
+                    else {
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Aborted("Aborted during planning".into()))
+                            .await;
+                        return Ok(false);
+                    };
+                    line = fallback_line;
+                }
+                parse_plan(&line, 1)?
             }
         };
         let llm_ms = llm_start.elapsed().as_millis() as u64;
@@ -437,49 +629,60 @@ where
             exec_ms: 0,
         });
 
-        let is_exact_repeat = self
-            .step_history
-            .last()
-            .is_some_and(|prev| Self::raw_step_line(prev) == line);
-        let is_oscillation = if self.step_history.len() >= 3 {
+        let batching = actions.len() > 1;
+        let mut changed_context = false;
+        let mut total_exec = std::time::Duration::ZERO;
+        for (text, cmd) in actions {
+            if self.stop_if_aborted().await {
+                return Ok(false);
+            }
+            let line = text.to_owned();
+            let is_exact_repeat = self
+                .step_history
+                .last()
+                .is_some_and(|prev| Self::raw_step_line(prev) == line);
             let n = self.step_history.len();
-            let a1 = Self::raw_step_line(&self.step_history[n - 3]);
-            let b1 = Self::raw_step_line(&self.step_history[n - 2]);
-            let a2 = Self::raw_step_line(&self.step_history[n - 1]);
-            a1 == a2 && b1 == line
-        } else {
-            false
-        };
-        if is_oscillation && (frame.is_none() || !frame_changed) {
-            let _ = self
-                .events
-                .send(AgentEvent::Status(format!(
-                    "Stopped: avoided repeating `{line}`"
-                )))
-                .await;
-            return Ok(false);
-        }
+            let dead_end = n >= 2
+                && !is_exact_repeat
+                && (frame.is_none() || !frame_changed)
+                && Self::raw_step_line(&self.step_history[n - 2]) == line;
+            if dead_end {
+                self.remember_failure(&line);
+            }
+            if self
+                .failed_attempts
+                .iter()
+                .any(|prev| parse_action_line(prev).ok().as_ref() == Some(&cmd))
+            {
+                let _ = self
+                    .events
+                    .send(AgentEvent::Status(format!(
+                        "Stopped: avoided repeating `{line}`"
+                    )))
+                    .await;
+                return Ok(false);
+            }
 
-        let repeat_exempt = matches!(
-            cmd,
-            crate::ActionCommand::Scroll { .. }
-                | crate::ActionCommand::Wait { .. }
-                | crate::ActionCommand::SetVolume { .. }
-        );
-        if is_exact_repeat {
-            if !frame_changed || !repeat_exempt {
-                self.repeat_streak += 1;
-                let max_repeats = if !frame_changed { 3 } else { 2 };
-                if self.repeat_streak >= max_repeats {
-                    let msg = if !frame_changed {
-                        format!("Stopped: stuck repeating `{line}` with no screen change")
-                    } else {
-                        format!("Stopped: avoided repeating `{line}` multiple times in a row")
-                    };
-                    let _ = self.events.send(AgentEvent::Status(msg)).await;
-                    return Ok(false);
-                }
-                self.push_feedback(if !frame_changed {
+            let repeat_exempt = matches!(
+                cmd,
+                crate::ActionCommand::Scroll { .. }
+                    | crate::ActionCommand::Wait { .. }
+                    | crate::ActionCommand::SetVolume { .. }
+            );
+            if is_exact_repeat {
+                if !frame_changed || !repeat_exempt {
+                    self.repeat_streak += 1;
+                    let max_repeats = if !frame_changed { 3 } else { 2 };
+                    if self.repeat_streak >= max_repeats {
+                        let msg = if !frame_changed {
+                            format!("Stopped: stuck repeating `{line}` with no screen change")
+                        } else {
+                            format!("Stopped: avoided repeating `{line}` multiple times in a row")
+                        };
+                        let _ = self.events.send(AgentEvent::Status(msg)).await;
+                        return Ok(false);
+                    }
+                    self.push_feedback(if !frame_changed {
                     format!(
                         "Command `{line}` repeated with no visible screen change ({}/{max_repeats}). Try a different action.",
                         self.repeat_streak
@@ -489,104 +692,142 @@ where
                         "Command `{line}` already ran in the previous step. Do not repeat it (e.g. avoid duplicate Enter/downloads); verify state or emit done."
                     )
                 });
-                let _ = self
-                    .events
-                    .send(AgentEvent::Status(format!(
-                        "Warning: `{line}` repeated ({}/{max_repeats})",
-                        self.repeat_streak
-                    )))
-                    .await;
-                return Ok(true);
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!(
+                            "Warning: `{line}` repeated ({}/{max_repeats})",
+                            self.repeat_streak
+                        )))
+                        .await;
+                    return Ok(true);
+                } else {
+                    self.repeat_streak = 0;
+                }
             } else {
                 self.repeat_streak = 0;
             }
-        } else {
-            self.repeat_streak = 0;
-        }
 
-        let decision = self.gate.evaluate_with_permission(
-            self.mode,
-            crate::safety::active_permission_mode(),
-            &cmd,
-        );
+            let decision = self.gate.evaluate_with_permission(
+                self.mode,
+                crate::safety::active_permission_mode(),
+                &cmd,
+            );
 
-        let _ = self
-            .events
-            .send(AgentEvent::PlannedAction {
-                line: line.clone(),
-                decision: decision.clone(),
-            })
-            .await;
+            let _ = self
+                .events
+                .send(AgentEvent::PlannedAction {
+                    line: line.clone(),
+                    decision: decision.clone(),
+                })
+                .await;
 
-        match decision {
-            SafetyDecision::Allow => {
-                if let crate::ActionCommand::Done { summary } = &cmd {
-                    if self.last_mutating_no_change && !self.done_rejected_once {
-                        self.done_rejected_once = true;
-                        self.push_feedback(
+            match decision {
+                SafetyDecision::Allow => {
+                    if let crate::ActionCommand::Done { summary } = &cmd {
+                        if !self.verify_goal_done(goal) {
+                            self.push_feedback("Completion unverified. Perform the requested action or ask for clarification.");
+                            let _ = self.events.send(AgentEvent::Status("Deferred done: no successful action since the last error or request".into())).await;
+                            return Ok(true);
+                        }
+                        if self.last_mutating_no_change && !self.done_rejected_once {
+                            self.done_rejected_once = true;
+                            self.push_feedback(
                             "Last action produced no visible change. Verify the screen before finishing.",
                         );
+                            let _ = self
+                                .events
+                                .send(AgentEvent::Status(
+                                    "Deferred done: last action produced no visible change".into(),
+                                ))
+                                .await;
+                            return Ok(true);
+                        }
                         let _ = self
                             .events
-                            .send(AgentEvent::Status(
-                                "Deferred done: last action produced no visible change".into(),
-                            ))
+                            .send(AgentEvent::Status(format!("Done: {summary}")))
                             .await;
+                        return Ok(false);
+                    }
+                    if let crate::ActionCommand::AskUser { question } = &cmd {
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Status(format!("Ask: {question}")))
+                            .await;
+                        return Ok(false);
+                    }
+                    if self.stop_if_aborted().await {
+                        return Ok(false);
+                    }
+                    let mutating = Self::is_mutating_command(&cmd);
+                    let hash_before_exec = self.last_frame_hash;
+                    let exec_start = Instant::now();
+                    let exec_res = self.execute_command(&cmd, &self.cached_elements).await;
+                    total_exec += exec_start.elapsed();
+                    let exec_ms = total_exec.as_millis() as u64;
+                    self.last_step_timing = Some(StepTiming {
+                        capture_ms,
+                        uia_ms,
+                        llm_ms,
+                        exec_ms,
+                    });
+                    if let Err(e) = exec_res {
+                        if Self::is_fatal_exec_error(&e) || self.abort_flag.load(Ordering::SeqCst) {
+                            return Err(e);
+                        }
+                        self.remember_failure(&line);
+                        self.consecutive_errors += 1;
+                        if self.consecutive_errors >= 3 {
+                            return Err(e);
+                        }
+                        self.push_feedback(format!("Previous command failed: {e}"));
+                        let _ = self.events.send(AgentEvent::Error(e)).await;
                         return Ok(true);
                     }
-                    let _ = self
-                        .events
-                        .send(AgentEvent::Status(format!("Done: {summary}")))
-                        .await;
+                    if mutating {
+                        use crate::ActionCommand::*;
+                        let bounds = match &cmd {
+                            ClickElement { id } | TypeElement { id, .. } => id
+                                .checked_sub(1)
+                                .and_then(|i| self.cached_elements.get(i))
+                                .map(|e| e.bounds),
+                            Click { x, y } | DoubleClick { x, y } | RightClick { x, y } => Some([
+                                x.saturating_sub(32),
+                                y.saturating_sub(32),
+                                x.saturating_add(32),
+                                y.saturating_add(32),
+                            ]),
+                            _ => None,
+                        };
+                        self.screen.watch_progress(bounds);
+                    }
+                    self.consecutive_errors = 0;
+                    let fg_proc = if changed_context { "system" } else { fg_proc };
+                    changed_context |= mutating;
+                    self.prev_frame_hash = if changed_context {
+                        hash_before_exec
+                    } else {
+                        None
+                    };
+                    if batching && mutating {
+                        // A launch can change focus; refresh element IDs next turn.
+                        self.cached_elements.clear();
+                    }
+                    let step_num = self.step_history.len() + 1;
+                    self.step_history
+                        .push(format!("{step_num}. [{fg_proc}] {line}"));
+                    let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
+                }
+                SafetyDecision::Block { reason } => {
+                    let _ = self.events.send(AgentEvent::Status(reason)).await;
                     return Ok(false);
                 }
-                if let crate::ActionCommand::AskUser { question } = &cmd {
-                    let _ = self
-                        .events
-                        .send(AgentEvent::Status(format!("Ask: {question}")))
-                        .await;
+                SafetyDecision::RequireConfirm { .. } => {
+                    // Caller / HUD handles confirmation before re-dispatching.
                     return Ok(false);
                 }
-                let mutating = Self::is_mutating_command(&cmd);
-                let hash_before_exec = self.last_frame_hash;
-                let exec_start = Instant::now();
-                let exec_res = self.execute_command(&cmd, &elements).await;
-                let exec_ms = exec_start.elapsed().as_millis() as u64;
-                self.last_step_timing = Some(StepTiming {
-                    capture_ms,
-                    uia_ms,
-                    llm_ms,
-                    exec_ms,
-                });
-                if let Err(e) = exec_res {
-                    if Self::is_fatal_exec_error(&e) || self.abort_flag.load(Ordering::SeqCst) {
-                        return Err(e);
-                    }
-                    self.consecutive_errors += 1;
-                    if self.consecutive_errors >= 3 {
-                        return Err(e);
-                    }
-                    self.push_feedback(format!("Previous command failed: {e}"));
-                    let _ = self.events.send(AgentEvent::Error(e)).await;
-                    return Ok(true);
-                }
-                self.consecutive_errors = 0;
-                self.prev_frame_hash = if mutating { hash_before_exec } else { None };
-                let step_num = self.step_history.len() + 1;
-                self.step_history
-                    .push(format!("{step_num}. [{fg_proc}] {line}"));
-                let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
-                Ok(true)
-            }
-            SafetyDecision::Block { reason } => {
-                let _ = self.events.send(AgentEvent::Status(reason)).await;
-                Ok(false)
-            }
-            SafetyDecision::RequireConfirm { .. } => {
-                // Caller / HUD handles confirmation before re-dispatching.
-                Ok(false)
             }
         }
+        Ok(true)
     }
 
     async fn execute_command(
@@ -673,6 +914,43 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranked_controls_match_full_sort_and_preserve_ids() {
+        let items: Vec<_> = (0..1200)
+            .map(|i| UiElement {
+                name: if i % 3 == 0 {
+                    String::new()
+                } else {
+                    i.to_string()
+                },
+                control_type: ["Text", "Button", "Edit", "MenuItem", "Image"][i % 5].into(),
+                bounds: [0, (i % 240) as i32, 10, 250],
+                is_enabled: true,
+                is_password: false,
+            })
+            .collect();
+        for n in [0, 1, 63, 64, 65, 121, 180, 256, 1200] {
+            let mut ids: Vec<_> = (0..n)
+                .filter(|&i| !items[i].name.is_empty() || items[i].control_type == "Edit")
+                .collect();
+            ids.sort_by_key(|&i| {
+                (
+                    items[i].bounds[1] < 120,
+                    matches!(items[i].control_type.as_str(), "Text" | "Image"),
+                    i,
+                )
+            });
+            ids.truncate(64);
+            assert_eq!(
+                ranked_controls(&items[..n])
+                    .map(|x| x.0)
+                    .collect::<Vec<_>>(),
+                ids
+            );
+        }
+    }
+
     use crate::{ActionCommand, UiElement};
     use std::sync::Mutex;
 
@@ -721,21 +999,31 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn abort_flag_stops_step_and_releases_modifiers() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let abort = Arc::new(AtomicBool::new(true));
-        let mut agent = AgentLoop {
+    fn mock_agent<I: InputInjector>(
+        plan: &'static str,
+        injector: I,
+    ) -> (
+        AgentLoop<MockScreen, MockUia, MockPlanner, I>,
+        mpsc::Receiver<AgentEvent>,
+    ) {
+        test_agent(MockScreen, MockUia, MockPlanner(plan), injector)
+    }
+
+    fn test_agent<S: ScreenSource, U: UiaProvider, P: PlannerBackend, I: InputInjector>(
+        screen: S,
+        uia: U,
+        planner: P,
+        injector: I,
+    ) -> (AgentLoop<S, U, P, I>, mpsc::Receiver<AgentEvent>) {
+        let (tx, rx) = mpsc::channel(8);
+        let agent = AgentLoop {
             mode: AgentMode::Drive,
-            screen: MockScreen,
-            uia: MockUia,
-            planner: MockPlanner("click 10 10"),
-            injector: MockInjector {
-                executed: Mutex::new(vec![]),
-                released: AtomicBool::new(false),
-            },
+            screen,
+            uia,
+            planner,
+            injector,
             gate: SafetyGate,
-            abort_flag: abort,
+            abort_flag: Arc::new(AtomicBool::new(false)),
             events: tx,
             step_history: Vec::new(),
             cached_elements: Vec::new(),
@@ -744,13 +1032,314 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
         };
 
+        (agent, rx)
+    }
+
+    #[tokio::test]
+    async fn three_stalls_pause_before_fourth_call() {
+        struct Deferred(bool);
+        #[async_trait::async_trait]
+        impl ScreenSource for Deferred {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(None)
+            }
+            fn watch_progress(&mut self, bounds: Option<[i32; 4]>) {
+                assert!(bounds.is_some());
+                self.0 = true;
+            }
+            fn take_progress(&mut self) -> Option<bool> {
+                std::mem::take(&mut self.0).then_some(false)
+            }
+        }
+        struct Turns(bool, Mutex<Vec<bool>>);
+        #[async_trait::async_trait]
+        impl PlannerBackend for Turns {
+            fn set_recovery(&mut self, enabled: bool) {
+                self.0 = enabled;
+            }
+            async fn plan_next_line(
+                &self,
+                _: &str,
+                _: Option<&CapturedFrame>,
+                _: &str,
+            ) -> Result<String, String> {
+                let mut calls = self.1.lock().unwrap();
+                calls.push(self.0);
+                Ok(format!("click {} 100", calls.len() * 100))
+            }
+        }
+        let (mut agent, mut rx) = test_agent(
+            Deferred(false),
+            MockUia,
+            Turns(false, Mutex::new(vec![])),
+            mock_injector(),
+        );
+        for _ in 0..3 {
+            assert!(agent.run_step("test").await.unwrap());
+        }
+        assert!(!agent.run_step("test").await.unwrap());
+        assert_eq!(*agent.planner.1.lock().unwrap(), [false, false, true]);
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 3);
+        let mut paused = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Status(s) = ev {
+                paused |= s.starts_with("Paused:");
+            }
+        }
+        assert!(paused);
+    }
+
+    fn mock_injector() -> MockInjector {
+        MockInjector {
+            executed: Mutex::new(Vec::new()),
+            released: AtomicBool::new(false),
+        }
+    }
+
+    #[tokio::test]
+    async fn privacy_preflight_precedes_capture_and_blocks_unsafe_snapshots() {
+        #[derive(Default)]
+        struct Screen(Mutex<Vec<[i32; 4]>>, Vec<[i32; 4]>, usize, Vec<String>);
+        #[async_trait::async_trait]
+        impl ScreenSource for Screen {
+            fn requires_privacy_preflight(&self) -> bool {
+                true
+            }
+            fn excluded_apps(&self) -> &[String] {
+                &self.3
+            }
+            fn set_password_rects(&self, p: Vec<[i32; 4]>) {
+                *self.0.lock().unwrap() = p;
+            }
+            fn set_excluded_rects(&mut self, p: Vec<[i32; 4]>) {
+                self.1 = p;
+            }
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                assert_eq!(*self.0.lock().unwrap(), [[1, 2, 3, 4]]);
+                assert_eq!(self.1, [[20, 30, 40, 50]]);
+                self.2 += 1;
+                Ok(None)
+            }
+        }
+        struct Uia(bool, bool);
+        #[async_trait::async_trait]
+        impl UiaProvider for Uia {
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![
+                    crate::WindowInfo {
+                        hwnd: 1,
+                        title: "Secret".into(),
+                        process_name: "vault.exe".into(),
+                        bounds: [20, 30, 40, 50],
+                        is_foreground: self.0,
+                    },
+                    crate::WindowInfo {
+                        hwnd: 2,
+                        title: "Public".into(),
+                        process_name: "safe".into(),
+                        bounds: [0, 0, 20, 20],
+                        is_foreground: !self.0,
+                    },
+                ])
+            }
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                if self.1 {
+                    return Err("failed".into());
+                }
+                Ok(vec![UiElement {
+                    name: "sensitive".into(),
+                    control_type: "Edit".into(),
+                    bounds: [1, 2, 3, 4],
+                    is_enabled: true,
+                    is_password: true,
+                }])
+            }
+        }
+        struct Planner;
+        #[async_trait::async_trait]
+        impl PlannerBackend for Planner {
+            async fn plan_next_line(
+                &self,
+                _: &str,
+                _: Option<&CapturedFrame>,
+                summary: &str,
+            ) -> Result<String, String> {
+                assert!(summary.contains("Public"));
+                for secret in ["Secret", "sensitive", "vault"] {
+                    assert!(!summary.contains(secret));
+                }
+                Ok("done".into())
+            }
+        }
+        let (mut agent, _rx) = test_agent(
+            Screen::default(),
+            Uia(false, false),
+            Planner,
+            mock_injector(),
+        );
+        agent.screen.3.push("VAULT".into());
+        agent
+            .run_step_with_context("test", 1, |title| {
+                assert_eq!(title, "Public");
+                None
+            })
+            .await
+            .unwrap();
+        assert_eq!(agent.cached_elements[0].name, "[REDACTED]");
+        agent.uia = Uia(false, true);
+        assert!(
+            agent
+                .run_step_with_context("test", 1, |_| panic!("unsafe context"))
+                .await
+                .is_err()
+        );
+        assert!(agent.cached_elements.is_empty());
+        agent.uia = Uia(true, false);
+        assert!(agent.run_step("test").await.is_err());
+
+        assert_eq!(agent.screen.2, 1);
+    }
+
+    #[tokio::test]
+    async fn errors_and_empty_imperative_goals_cannot_claim_completion() {
+        struct Failing;
+        #[async_trait::async_trait]
+        impl InputInjector for Failing {
+            async fn execute(&self, _: &ActionCommand) -> Result<(), String> {
+                Err("unavailable".into())
+            }
+            async fn release_all_modifiers(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let (mut agent, mut rx) = mock_agent("done", Failing);
+        assert!(agent.run_step("Please open calculator").await.unwrap());
+        assert!(agent.verify_goal_done("What is on screen?"));
+        for command in ["click 1 1", "click 2 2"] {
+            agent.planner = MockPlanner(command);
+            assert!(agent.run_step("test").await.unwrap());
+        }
+        while rx.try_recv().is_ok() {}
+        agent.planner = MockPlanner("done");
+        assert!(agent.run_step("test").await.unwrap());
+        agent.planner = MockPlanner("click 3 3");
+        assert_eq!(agent.run_step("test").await.unwrap_err(), "unavailable");
+        assert_eq!(agent.consecutive_errors, 3);
+        for e in ["CANCELLED", "Abort requested", "Kill switch"] {
+            assert!(AgentLoop::<MockScreen, MockUia, MockPlanner, Failing>::is_fatal_exec_error(e));
+        }
+        assert!(
+            !AgentLoop::<MockScreen, MockUia, MockPlanner, Failing>::is_fatal_exec_error(
+                "unavailable"
+            )
+        );
+    }
+
+    #[test]
+    fn batch_preflight_rejects_entire_tail_on_invalid_or_dependent_actions() {
+        for tail in [
+            "click #1",
+            "type hello",
+            "press Enter",
+            "done",
+            "unknown",
+            "launch cmd",
+            "launch C:\\apps\\notepad.exe",
+            "open_url file:///test",
+            "mute",
+            "media next\nlaunch calc",
+        ] {
+            let plan = format!("mute\nset_volume 33\n{tail}");
+            let actions = parse_plan(&plan, 3).unwrap();
+            assert_eq!(actions, vec![("mute", ActionCommand::ToggleMute)], "{plan}");
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_obeys_remaining_budget_and_emits_per_action_history() {
+        for remaining in 0..=4 {
+            let (mut agent, mut rx) = mock_agent(
+                "launch calc\r\nset_volume 35\r\nmedia stop",
+                mock_injector(),
+            );
+            assert_eq!(
+                agent.run_step_with_budget("test", remaining).await.unwrap(),
+                remaining > 0
+            );
+            let count = remaining.min(3);
+            assert_eq!(agent.injector.executed.lock().unwrap().len(), count);
+            assert_eq!(agent.step_history.len(), count);
+            for entry in &agent.step_history {
+                let AgentEvent::PlannedAction {
+                    line,
+                    decision: SafetyDecision::Allow,
+                } = rx.try_recv().unwrap()
+                else {
+                    panic!()
+                };
+                assert!(entry.ends_with(&line));
+                assert!(
+                    matches!(rx.try_recv(), Ok(AgentEvent::ExecutedAction {line: executed}) if executed == line)
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_stops_on_confirmation_failure_or_cancellation() {
+        struct Interrupt(Option<Arc<AtomicBool>>);
+        #[async_trait::async_trait]
+        impl InputInjector for Interrupt {
+            async fn execute(&self, cmd: &ActionCommand) -> Result<(), String> {
+                assert_eq!(*cmd, ActionCommand::ToggleMute);
+                if let Some(flag) = &self.0 {
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    Err("cannot mute".into())
+                }
+            }
+            async fn release_all_modifiers(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let plan = "mute\nlaunch calc";
+        let (mut agent, mut rx) = mock_agent(plan, Interrupt(None));
+        agent.mode = AgentMode::DryRun;
+        assert!(!agent.run_step_with_budget("test", 3).await.unwrap());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(AgentEvent::PlannedAction {
+                decision: SafetyDecision::RequireConfirm { .. },
+                ..
+            })
+        ));
+        agent.mode = AgentMode::Drive;
+        assert!(agent.run_step_with_budget("test", 3).await.unwrap());
+        assert_eq!(agent.consecutive_errors, 1);
+        assert!(agent.step_history.is_empty());
+        assert!(!agent.run_step_with_budget("test", 3).await.unwrap());
+        assert_eq!(agent.consecutive_errors, 1);
+        let (mut agent, _rx) = mock_agent(plan, Interrupt(None));
+        agent.injector.0 = Some(agent.abort_flag.clone());
+        assert!(!agent.run_step_with_budget("test", 3).await.unwrap());
+        assert_eq!(agent.step_history.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn abort_flag_stops_step_and_releases_modifiers() {
+        let (mut agent, mut rx) = mock_agent("click 10 10", mock_injector());
+        agent.abort_flag.store(true, Ordering::SeqCst);
         let cont = agent.run_step("test").await.unwrap();
         assert!(!cont);
         assert!(agent.injector.released.load(Ordering::SeqCst));
@@ -758,7 +1347,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reuses_cached_elements_when_next_frame_returns_none_on_step_2() {
+    async fn refreshes_password_bounds_even_when_frame_is_unchanged() {
         use std::collections::VecDeque;
         use std::sync::atomic::AtomicUsize;
 
@@ -856,8 +1445,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -869,7 +1460,7 @@ mod tests {
         assert_eq!(agent.cached_elements.len(), 1);
 
         assert!(agent.run_step("save file").await.unwrap());
-        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(snapshot_calls.load(Ordering::SeqCst), 2);
         let summaries = agent.planner.summaries.lock().unwrap();
         assert_eq!(summaries.len(), 2);
         assert!(summaries[0].contains("#1 [Button] \"Save\""));
@@ -941,8 +1532,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1007,8 +1600,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1039,8 +1634,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1104,8 +1701,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1113,13 +1712,12 @@ mod tests {
 
         assert!(agent.run_step("oscillate").await.unwrap());
         assert!(agent.run_step("oscillate").await.unwrap());
-        assert!(agent.run_step("oscillate").await.unwrap());
         assert!(!agent.run_step("oscillate").await.unwrap());
 
-        assert_eq!(agent.step_history.len(), 3);
+        assert_eq!(agent.step_history.len(), 2);
         assert_eq!(agent.step_history[0], "1. [desktop] click 10 10");
         assert_eq!(agent.step_history[1], "2. [desktop] click 20 20");
-        assert_eq!(agent.step_history[2], "3. [desktop] click 10 10");
+        assert_eq!(agent.failed_attempts, ["click 10 10"]);
 
         let mut saw_stopped = false;
         while let Ok(ev) = rx.try_recv() {
@@ -1182,8 +1780,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1251,8 +1851,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1300,8 +1902,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
@@ -1393,8 +1997,10 @@ mod tests {
             feedback: Vec::new(),
             repeat_streak: 0,
             consecutive_errors: 0,
+            stalled_actions: 0,
             last_mutating_no_change: false,
             done_rejected_once: false,
+            failed_attempts: Vec::new(),
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,

@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct UserConfig {
+    pub model_provider: String,
+    #[serde(default, deserialize_with = "deserialize_endpoint")]
+    pub base_url: Option<String>,
+    pub fast_model: String,
+    pub smart_fallback_model: String,
     pub fast_path_enabled: bool,
     pub vad_rms_threshold: f32,
     pub endpoint_silence_ms: u32,
@@ -29,6 +34,10 @@ pub struct UserConfig {
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
+            model_provider: "Gemini".into(),
+            base_url: None,
+            fast_model: String::new(),
+            smart_fallback_model: String::new(),
             fast_path_enabled: true,
             vad_rms_threshold: 0.025,
             endpoint_silence_ms: 850,
@@ -79,6 +88,7 @@ pub fn format_app_note_context(
 }
 
 /// Returns `%APPDATA%\ZeroDrag\config.json` when `APPDATA` is set and non-empty.
+#[cfg(not(target_os = "linux"))]
 pub fn default_config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     if appdata.is_empty() {
@@ -86,8 +96,13 @@ pub fn default_config_path() -> Option<PathBuf> {
     }
     Some(PathBuf::from(appdata).join("ZeroDrag").join("config.json"))
 }
+#[cfg(target_os = "linux")]
+pub fn default_config_path() -> Option<PathBuf> {
+    crate::linux::config_dir().map(|p| p.join("config.json"))
+}
 
 /// Returns `%APPDATA%\ZeroDrag\routines.json` when `APPDATA` is set and non-empty.
+#[cfg(not(target_os = "linux"))]
 pub fn default_routines_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     if appdata.is_empty() {
@@ -98,6 +113,10 @@ pub fn default_routines_path() -> Option<PathBuf> {
             .join("ZeroDrag")
             .join("routines.json"),
     )
+}
+#[cfg(target_os = "linux")]
+pub fn default_routines_path() -> Option<PathBuf> {
+    crate::linux::config_dir().map(|p| p.join("routines.json"))
 }
 
 pub fn load_routines_from(path: &Path) -> Vec<zerodrag_core::Routine> {
@@ -118,9 +137,29 @@ fn atomic_write_file(path: &Path, content: &str) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .unwrap_or("zerodrag")
     );
+    #[cfg(target_os = "linux")]
+    let tmp_name = format!(
+        "{tmp_name}.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
     let tmp_path = parent.join(tmp_name);
     {
         use std::io::Write;
+        #[cfg(target_os = "linux")]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .map_err(|e| format!("create temp file failed: {e}"))?
+        };
+        #[cfg(not(target_os = "linux"))]
         let mut f = std::fs::File::create(&tmp_path)
             .map_err(|e| format!("create temp file failed: {e}"))?;
         f.write_all(content.as_bytes())
@@ -149,6 +188,9 @@ pub fn load_routines() -> Vec<zerodrag_core::Routine> {
 
 pub fn save_routine(routine: zerodrag_core::Routine) -> Result<(), String> {
     let Some(path) = default_routines_path() else {
+        #[cfg(target_os = "linux")]
+        return Err("Missing XDG configuration directory".into());
+        #[cfg(not(target_os = "linux"))]
         return Err("APPDATA unavailable".to_string());
     };
     let mut routines = load_routines_from(&path);
@@ -160,6 +202,9 @@ pub fn save_routine(routine: zerodrag_core::Routine) -> Result<(), String> {
 
 pub fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
     let Some(path) = default_routines_path() else {
+        #[cfg(target_os = "linux")]
+        return Err("Missing XDG configuration directory".into());
+        #[cfg(not(target_os = "linux"))]
         return Err("APPDATA unavailable".to_string());
     };
     let mut routines = load_routines_from(&path);
@@ -170,45 +215,163 @@ pub fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, Strin
     Ok(routines)
 }
 
-/// Loads `UserConfig` from `path`, falling back cleanly to `UserConfig::default()`
-/// if the file is missing, unreadable, or contains malformed JSON.
-pub fn load_config_from(path: &Path) -> UserConfig {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return UserConfig::default();
-    };
-    let mut cfg = serde_json::from_str::<UserConfig>(&raw).unwrap_or_default();
+static CONFIG_WARNING: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn config_warning() -> Option<String> {
+    CONFIG_WARNING.lock().ok()?.clone()
+}
+
+fn warn(msg: String) {
+    eprintln!("{msg}");
+    if let Ok(mut warning) = CONFIG_WARNING.lock() {
+        *warning = Some(msg);
+    }
+}
+
+pub fn validated_endpoint(base: Option<String>) -> Result<Option<String>, String> {
+    let base_url = base
+        .map(|url| url.trim().trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty());
+    if let Some(endpoint) = &base_url {
+        let url = reqwest::Url::parse(endpoint).map_err(|_| "Invalid base URL")?;
+        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        if !(url.scheme() == "https" || local && url.scheme() == "http")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err("Use HTTPS or a loopback HTTP server without embedded credentials or query parameters.".into());
+        }
+    }
+    Ok(base_url)
+}
+
+fn deserialize_endpoint<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    validated_endpoint(Option::<String>::deserialize(d)?).map_err(serde::de::Error::custom)
+}
+
+fn normalize(mut cfg: UserConfig) -> UserConfig {
     cfg.endpoint_silence_ms = cfg.endpoint_silence_ms.clamp(300, 2500);
+    cfg.vad_rms_threshold = cfg.vad_rms_threshold.clamp(0.001, 0.5);
+    cfg.barge_in_speech_ms = cfg.barge_in_speech_ms.clamp(100, 3000);
+    cfg.max_agent_steps = cfg.max_agent_steps.clamp(1, 100);
+    cfg.step_delay_ms = cfg.step_delay_ms.min(5000);
+    cfg.post_action_cooldown_ms = cfg.post_action_cooldown_ms.min(10000);
+    if cfg.live_model.trim().is_empty() {
+        cfg.live_model = UserConfig::default().live_model;
+    }
+    if cfg.background_mode {
+        cfg.show_cursor_movement = false;
+    }
+    cfg.base_url = cfg
+        .base_url
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty());
     cfg
 }
 
-/// Loads `UserConfig` from `default_config_path()`, or returns defaults if unavailable.
-pub fn load_user_config() -> UserConfig {
-    match default_config_path() {
-        Some(path) => load_config_from(&path),
-        None => UserConfig::default(),
+fn backup_invalid(path: &Path, raw: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let mut backup = path.as_os_str().to_os_string();
+    backup.push(".invalid.bak");
+    let mut dest = PathBuf::from(backup);
+    if std::fs::read(&dest).is_ok_and(|data| data != raw) {
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        dest.set_extension(format!("{time}.bak"));
     }
+    if std::fs::read(&dest).is_ok_and(|data| data == raw) {
+        return Ok(dest);
+    }
+    let mut out = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&dest)
+        .map_err(|e| e.to_string())?;
+    out.write_all(raw)
+        .and_then(|_| out.sync_all())
+        .map_err(|e| e.to_string())?;
+    Ok(dest)
 }
 
-/// Persists `UserConfig` as pretty-printed JSON to `path`, creating parent directories as needed.
+pub fn load_config_from(path: &Path) -> UserConfig {
+    let raw = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return UserConfig::default(),
+        Err(e) => {
+            warn(format!("Cannot read settings: {e}"));
+            return UserConfig::default();
+        }
+    };
+    if let Ok(cfg) = serde_json::from_slice::<UserConfig>(&raw) {
+        return normalize(cfg);
+    }
+    let mut recovered = serde_json::Map::new();
+    if let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(&raw) {
+        for (key, value) in fields {
+            let mut field = serde_json::Map::new();
+            field.insert(key.clone(), value.clone());
+            if serde_json::from_value::<UserConfig>(field.into()).is_ok() {
+                recovered.insert(key, value);
+            }
+        }
+    }
+    match backup_invalid(path, &raw) {
+        Ok(dest) => warn(format!(
+            "Invalid settings detected. Restored readable fields. Original saved to {}",
+            dest.display()
+        )),
+        Err(e) => warn(format!(
+            "Could not back up damaged settings: {e}. Saving is blocked."
+        )),
+    }
+    normalize(serde_json::from_value(recovered.into()).expect("individually validated settings"))
+}
+
+fn cache() -> &'static std::sync::Mutex<UserConfig> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<UserConfig>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        std::sync::Mutex::new(
+            default_config_path()
+                .map(|path| load_config_from(&path))
+                .unwrap_or_default(),
+        )
+    })
+}
+
+pub fn load_user_config() -> UserConfig {
+    cache().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn save_config_to(path: &Path, cfg: &UserConfig) -> Result<(), String> {
-    let mut normalized = cfg.clone();
-    normalized.endpoint_silence_ms = normalized.endpoint_silence_ms.clamp(300, 2500);
-    if normalized.live_model.trim().is_empty() {
-        normalized.live_model = UserConfig::default().live_model;
+    match std::fs::read(path) {
+        Ok(raw) if serde_json::from_slice::<UserConfig>(&raw).is_err() => {
+            backup_invalid(path, &raw)?;
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
     }
-    if normalized.background_mode {
-        normalized.show_cursor_movement = false;
-    }
-    let json = serde_json::to_string_pretty(&normalized)
-        .map_err(|e| format!("serialize config failed: {e}"))?;
+    let json = serde_json::to_string_pretty(&normalize(cfg.clone())).map_err(|e| e.to_string())?;
     atomic_write_file(path, &json)
 }
 
-/// Saves `UserConfig` to `default_config_path()`.
-pub fn save_user_config(cfg: &UserConfig) -> Result<(), String> {
-    let path = default_config_path()
-        .ok_or_else(|| "APPDATA is not set; cannot determine config path".to_string())?;
-    save_config_to(&path, cfg)
+// Serialize read-modify-write operations so a settings change cannot undo model selection.
+pub fn update_config(edit: impl FnOnce(&mut UserConfig)) -> Result<(), String> {
+    let mut guard = cache().lock().map_err(|_| "Settings unavailable")?;
+    let mut next = guard.clone();
+    edit(&mut next);
+    #[cfg(target_os = "linux")]
+    let path = default_config_path().ok_or("Missing XDG configuration directory")?;
+    #[cfg(not(target_os = "linux"))]
+    let path = default_config_path().ok_or("APPDATA is not set")?;
+    save_config_to(&path, &next)?;
+    *guard = normalize(next);
+    Ok(())
 }
 
 /// Syncs Windows auto-startup via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
@@ -243,7 +406,20 @@ pub fn set_auto_startup(enabled: bool) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let path = crate::linux::autostart_path().ok_or("Missing XDG config directory")?;
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            atomic_write_file(&path, &crate::linux::autostart_entry(&exe)?)
+        } else {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = enabled;
         Ok(())
@@ -320,7 +496,38 @@ mod tests {
         let cfg = load_config_from(&path);
         let _ = std::fs::remove_file(&path);
 
+        std::fs::remove_file(format!("{}.invalid.bak", path.display())).unwrap();
         assert_eq!(cfg, UserConfig::default());
+    }
+
+    #[test]
+    fn unsafe_saved_endpoint_is_recovered_without_losing_privacy_settings() {
+        let path = unique_temp_path("unsafe_endpoint");
+        std::fs::write(
+            &path,
+            r#"{"base_url":"http://example.org/v1","private_capture":true}"#,
+        )
+        .unwrap();
+        let cfg = load_config_from(&path);
+        assert_eq!(cfg.base_url, None);
+        assert!(cfg.private_capture);
+        std::fs::remove_file(format!("{}.invalid.bak", path.display())).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn invalid_field_preserves_other_fields_and_raw_backup() {
+        let path = unique_temp_path("salvage");
+        let raw = r#"{"vad_rms_threshold":"broken","max_agent_steps":999,"private_capture":true,"base_url":" http://localhost:1234/v1/ "}"#;
+        std::fs::write(&path, raw).unwrap();
+        let cfg = load_config_from(&path);
+        assert!(cfg.private_capture);
+        assert_eq!(cfg.max_agent_steps, 100);
+        assert_eq!(cfg.base_url.as_deref(), Some("http://localhost:1234/v1"));
+        let backup = PathBuf::from(format!("{}.invalid.bak", path.display()));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), raw);
+        std::fs::remove_file(backup).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -335,6 +542,10 @@ mod tests {
     fn save_config_round_trips_all_fields() {
         let path = unique_temp_path("save_round_trip");
         let mut cfg = UserConfig {
+            model_provider: "Ollama".into(),
+            base_url: Some("http://localhost:2234/v1".into()),
+            fast_model: "small".into(),
+            smart_fallback_model: "large".into(),
             fast_path_enabled: false,
             vad_rms_threshold: 0.04,
             endpoint_silence_ms: 900,

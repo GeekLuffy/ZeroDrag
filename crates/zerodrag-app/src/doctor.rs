@@ -20,6 +20,7 @@ pub struct ReadinessReport {
     pub problems: Vec<String>,
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn default_readiness_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     if appdata.is_empty() {
@@ -30,6 +31,10 @@ pub fn default_readiness_path() -> Option<PathBuf> {
             .join("ZeroDrag")
             .join("readiness.json"),
     )
+}
+#[cfg(target_os = "linux")]
+pub fn default_readiness_path() -> Option<PathBuf> {
+    crate::linux::config_dir().map(|p| p.join("readiness.json"))
 }
 
 fn probe_microphone_bounded() -> String {
@@ -73,6 +78,7 @@ async fn probe_gemini_ping(api_key: &str) -> Result<u128, String> {
         contents: vec![Content::user(vec![Part::text("ping")])],
         system_instruction: None,
         generation_config: Some(GenerationConfig {
+            thinking_config: None,
             temperature: Some(0.0),
             max_output_tokens: Some(20),
         }),
@@ -95,6 +101,8 @@ async fn probe_gemini_ping(api_key: &str) -> Result<u128, String> {
 
 pub async fn run_doctor() -> ReadinessReport {
     let mut problems = Vec::new();
+    #[cfg(target_os = "linux")]
+    crate::linux::diagnostics(&mut problems);
     let cfg_path = crate::config::default_config_path();
     let routines_count = crate::config::load_routines().len();
     let gemini_key = zerodrag_win::vault::read_secret("gemini", "default")
@@ -111,6 +119,9 @@ pub async fn run_doctor() -> ReadinessReport {
             }
         }
     } else {
+        #[cfg(target_os = "linux")]
+        problems.push("No Gemini key available. Check Secret Service and Ctrl+3.".into());
+        #[cfg(not(target_os = "linux"))]
         problems.push("No Gemini API key stored in Windows Credential Manager (Ctrl+3).".into());
         "skipped (no key)".to_string()
     };

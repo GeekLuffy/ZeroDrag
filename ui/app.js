@@ -7,15 +7,19 @@
     mode: "Drive",
     voiceEnabled: false,
     activePage: "command",
+    logsTab: "overview",
     logFilter: "all",
     logSearch: "",
+    lastGoal: "",
     diskLogsLoaded: false,
     providers: [],
     selectedProvider: "Gemini",
     activeProvider: "Gemini",
     activeModel: "gemini-3.5-flash-lite",
     running: false,
+    fastPath: null,
     logs: [],
+    routines: [],
   };
 
   function friendlyTierLabel(tier) {
@@ -26,7 +30,45 @@
     return "Standard action";
   }
 
+  let previewTimer;
+  let previewVersion = 0;
+  function renderRoute() {
+    const version = ++previewVersion;
+    clearTimeout(previewTimer);
+    const local = state.fastPath && state.mode !== "Guide";
+    const button = document.getElementById("routeSettings");
+    button.dataset.enabled = String(Boolean(local));
+    document.getElementById("routeLabel").textContent =
+      state.fastPath === null ? "Routing unavailable" :
+      !state.fastPath ? "Fast path off" :
+      state.mode === "Guide" ? "Guide mode" : "Local first";
+    button.title = local
+      ? "Supported commands run locally. Other requests may use your model. Open settings."
+      : "Open fast path settings";
+    const goal = document.getElementById("goalInput").value.trim();
+    if (!local || !goal || !invoke || goal.length > 4096) return;
+    previewTimer = setTimeout(async () => {
+      try {
+        const steps = await invoke("preview_local_steps", { goal, aliases: state.aliases || {} });
+        if (version !== previewVersion) return;
+        document.getElementById("routeLabel").textContent =
+          steps == null ? "May use model" : steps === 0 ? "Local reply" :
+          steps === 1 ? "1 local action" : steps + " local actions";
+        button.dataset.enabled = String(steps != null);
+      } catch {
+        // The general routing indicator remains valid without a preview.
+      }
+    }, 180);
+  }
+
+  let usageTimer;
+  function scheduleUsage() {
+    clearTimeout(usageTimer);
+    usageTimer = setTimeout(loadUsageSummary, 250);
+  }
+
   function setAgentRunning(running) {
+    if (state.running && !running) scheduleUsage();
     state.running = Boolean(running);
     const stopBtn = document.getElementById("stopAgentBtn");
     const runBtn = document.getElementById("runGoalBtn");
@@ -41,7 +83,7 @@
     return (
       !s ||
       s === "ready" ||
-      s === "paused" ||
+      s.startsWith("paused") ||
       s === "listening" ||
       s === "listening..." ||
       s === "error" ||
@@ -150,6 +192,7 @@
     });
   }
 
+  let reloadSettings;
   function switchPage(page) {
     state.activePage = page;
     document.querySelectorAll(".page").forEach((p) => {
@@ -165,9 +208,13 @@
     if (page === "logs") {
       if (!state.diskLogsLoaded) loadDiskLogs();
       loadUsageSummary();
+      if (state.logsTab === "raw") renderStreams();
     }
-    if (page === "command") refreshUia();
-    if (page === "settings") loadUserConfig();
+    if (page === "command") {
+      refreshUia();
+      document.getElementById("goalInput")?.focus();
+    }
+    if (page === "settings") reloadSettings?.();
   }
 
   function classifyDiskLogLine(line) {
@@ -223,27 +270,51 @@
     const callsEl = document.getElementById("usageCallsSub");
     const modelsEl = document.getElementById("usageModelsRow");
 
+    document.getElementById("routeLocal").textContent = fmtCompact(fastSaved);
+    document.getElementById("routeCalls").textContent = fmtCompact(llmCalls);
     if (spendEl) spendEl.textContent = fmtUsd(u.estimated_cost_micro_usd);
     if (savedEl) savedEl.textContent = `Saved ${fmtUsd(u.estimated_saved_micro_usd)} locally`;
     if (tokEl) tokEl.textContent = fmtCompact(inTok + outTok);
     if (tokSub) tokSub.textContent = `${fmtCompact(inTok)} in · ${fmtCompact(outTok)} out · ${fmtCompact(cachedTok)} cached`;
     if (fastEl) fastEl.textContent = fmtCompact(fastSaved);
-    if (hitEl) hitEl.textContent = `${hitPct}% local`;
+    if (hitEl) {
+      hitEl.textContent = totalActions ? `${hitPct}% local` : "—";
+      hitEl.title = "Local runs divided by local runs plus model calls. A task can include several calls.";
+    }
     if (barEl) barEl.style.width = `${hitPct}%`;
     if (skipEl) skipEl.textContent = fmtCompact(skipped);
     if (callsEl) callsEl.textContent = `${fmtCompact(llmCalls)} LLM call${llmCalls === 1 ? "" : "s"}`;
 
+    const timeline = document.getElementById("usageTimeline");
+    const events = (u.recent || []).slice(0, 40).reverse();
+    document.getElementById("usageRange").textContent = events.length
+      ? `Last ${events.length} event${events.length === 1 ? "" : "s"} · newest on right` : "Recent activity";
+    timeline.innerHTML = events.length ? events.map((event) => {
+      const local = event.kind === "fast_path";
+      const timestamp = new Date(event.timestamp_ms).toLocaleString();
+      const label = escHtml(`${timestamp} · ${local ? "Local run" : event.model || "Model call"}`);
+      return `<span role="listitem" class="${local ? "local-event" : "model-event"}" title="${label}" aria-label="${label}"></span>`;
+    }).join("") : '<span class="usage-empty">Run a command to see how it was handled.</span>';
+
     if (modelsEl) {
       const entries = Object.entries(u.per_model || {}).sort((a, b) => (b[1].calls || 0) - (a[1].calls || 0));
       if (!entries.length) {
-        modelsEl.innerHTML = `<span class="usage-empty">No model calls recorded yet.</span>`;
+        modelsEl.innerHTML = fastSaved
+          ? '<span class="usage-empty">All recorded runs were handled locally.</span>'
+          : '<span class="usage-empty">Model calls, tokens and estimated spend will appear here.</span>';
       } else {
         modelsEl.innerHTML = entries
-          .slice(0, 6)
           .map(([model, m]) => {
             const total = (Number(m.input_tokens) || 0) + (Number(m.output_tokens) || 0);
-            const costLabel = m.cost_micro_usd ? fmtUsd(m.cost_micro_usd) : "$0 (local/free)";
-            return `<span class="usage-model-chip"><strong>${escHtml(model)}</strong><span>${m.calls}x</span><span>${fmtCompact(total)} tok</span><span>${costLabel}</span></span>`;
+            const calls = Number(m.calls) || 0;
+            const share = llmCalls ? Math.min(100, 100 * calls / llmCalls) : 0;
+            return `<div class="model-usage">
+              <strong title="${escHtml(model)}">${escHtml(model)}</strong>
+              <meter min="0" max="100" value="${share}" aria-label="Share of model calls"></meter>
+              <span>${fmtCompact(calls)} call${calls === 1 ? "" : "s"}</span>
+              <span>${fmtCompact(total)} tokens</span>
+              <span>${fmtUsd(m.cost_micro_usd)}</span>
+            </div>`;
           })
           .join("");
       }
@@ -276,23 +347,7 @@
   }
 
   function updateOnboardingProgress() {
-    const modeDone = localStorage.getItem("zd.onb.mode") === "1";
-    const keyDone = (state.providers || []).some((p) => Boolean(p.has_key));
-    const demoDone = localStorage.getItem("zd.onb.demo") === "1";
-    const count = (modeDone ? 1 : 0) + (keyDone ? 1 : 0) + (demoDone ? 1 : 0);
-
-    const tileMode = document.getElementById("onbTileMode");
-    const tileKey = document.getElementById("onbTileKey");
-    const tileDemo = document.getElementById("onbTileDemo");
-    if (tileMode) tileMode.classList.toggle("done", modeDone);
-    if (tileKey) tileKey.classList.toggle("done", keyDone);
-    if (tileDemo) tileDemo.classList.toggle("done", demoDone);
-
-    const badge = document.getElementById("onbProgressBadge");
-    if (badge) {
-      badge.textContent = count === 3 ? "All set ✓" : `${count} / 3 ready`;
-      badge.classList.toggle("done", count === 3);
-    }
+    // Centered welcome overlay manages first-run visibility via zd.onboarded.
   }
 
   function syncOnboardingApiKeyState() {
@@ -301,46 +356,86 @@
     const hasKey = (state.providers || []).some((p) => Boolean(p.has_key));
     btn.classList.toggle("done", hasKey);
     if (hasKey) {
-      btn.textContent = "✓ API key added";
-      btn.style.color = "var(--accent-emerald)";
-      btn.setAttribute("aria-label", "API key added");
+      btn.textContent = "✓ AI key connected";
+      btn.setAttribute("aria-label", "AI key connected");
     } else {
-      btn.textContent = "Add API key (Ctrl+3)";
-      btn.style.color = "";
+      btn.textContent = "Connect AI key (Ctrl+3)";
       btn.removeAttribute("aria-label");
     }
-    updateOnboardingProgress();
   }
 
   function appendLog(kind, text) {
     const entry = { kind, text, ts: new Date().toLocaleTimeString() };
     state.logs.push(entry);
     if (state.logs.length > 250) state.logs.shift();
-    renderStreams();
+    if (typeof text === "string" && text.startsWith("Goal: ")) {
+      const g = text.slice(6).trim();
+      if (g) {
+        state.lastGoal = g;
+        document.getElementById("saveLastRoutineBtn")?.classList.remove("hidden");
+      }
+    }
+    prependStreamEntry(entry);
+  }
+
+  function makeStreamNode(entry, isLatest) {
+    const el = document.createElement("div");
+    el.className = `stream-item ${entry.kind}${isLatest ? " latest" : ""}`;
+    el.textContent = `[${entry.ts}] ${entry.text}`;
+    return el;
+  }
+
+  function prependStreamEntry(entry) {
+    const stepStream = document.getElementById("stepStream");
+    if (stepStream) {
+      stepStream.querySelector(".empty-state")?.remove();
+      stepStream.querySelector(".latest")?.classList.remove("latest");
+      stepStream.prepend(makeStreamNode(entry, true));
+      while (stepStream.children.length > 24) {
+        stepStream.lastElementChild?.remove();
+      }
+    }
+    const logStream = document.getElementById("logStream");
+    if (logStream && state.activePage === "logs" && state.logsTab === "raw") {
+      const query = (state.logSearch || "").trim().toLowerCase();
+      const matchesFilter = state.logFilter === "all" || entry.kind === state.logFilter;
+      const matchesSearch = !query || String(entry.text || "").toLowerCase().includes(query);
+      if (matchesFilter && matchesSearch) {
+        logStream.querySelector(".empty-state")?.remove();
+        logStream.prepend(makeStreamNode(entry, false));
+        while (logStream.children.length > 250) {
+          logStream.lastElementChild?.remove();
+        }
+      }
+    }
   }
 
   function renderStreams() {
     const stepStream = document.getElementById("stepStream");
     const logStream = document.getElementById("logStream");
 
-    const recent = state.logs.slice(-24).reverse();
-    stepStream.innerHTML = recent.length
-      ? recent
-          .map(
-            (l, i) =>
-              `<div class="stream-item ${escHtml(l.kind)}${i === 0 ? " latest" : ""}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`
-          )
-          .join("")
-      : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
+    if (stepStream) {
+      const recent = state.logs.slice(-24).reverse();
+      stepStream.innerHTML = recent.length
+        ? recent
+            .map(
+              (l, i) =>
+                `<div class="stream-item ${escHtml(l.kind)}${i === 0 ? " latest" : ""}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`
+            )
+            .join("")
+        : `<div class="empty-state">Ready. Enter a command or speak into your microphone.</div>`;
+    }
 
-    const query = (state.logSearch || "").trim().toLowerCase();
-    const filtered = state.logs
-      .filter((l) => (state.logFilter === "all" || l.kind === state.logFilter) && (!query || String(l.text || "").toLowerCase().includes(query)))
-      .slice()
-      .reverse();
-    logStream.innerHTML = filtered.length
-      ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
-      : `<div class="empty-state">No log entries matching filter.</div>`;
+    if (logStream) {
+      const query = (state.logSearch || "").trim().toLowerCase();
+      const filtered = state.logs
+        .filter((l) => (state.logFilter === "all" || l.kind === state.logFilter) && (!query || String(l.text || "").toLowerCase().includes(query)))
+        .slice()
+        .reverse();
+      logStream.innerHTML = filtered.length
+        ? filtered.map((l) => `<div class="stream-item ${escHtml(l.kind)}">[${escHtml(l.ts)}] ${escHtml(l.text)}</div>`).join("")
+        : `<div class="empty-state">${state.logs.length ? "No matches. Clear the search or select All." : "No activity yet. Run a command to see its execution log."}</div>`;
+    }
   }
 
   function renderProviders() {
@@ -366,7 +461,19 @@
     });
   }
 
+  let discoveryVersion = 0;
+  function resetDiscovery() {
+    discoveryVersion++;
+    document.getElementById("modelPickerRow").hidden = true;
+    document.getElementById("availableModels").replaceChildren();
+    document.getElementById("liveModelPicker").replaceChildren();
+    document.getElementById("modelDiscoveryStatus").textContent = "Load available IDs for either field.";
+    document.getElementById("discoverModelsBtn").disabled = false;
+  }
+
   function selectProviderCard(kind) {
+    resetDiscovery();
+    document.getElementById("smartModelInput").value = kind === state.activeProvider ? state.smartModel || "" : "";
     state.selectedProvider = kind;
     const p = state.providers.find((x) => x.kind === kind);
     if (!p) return;
@@ -383,24 +490,43 @@
       statusEl.textContent = "Key Required";
       statusEl.className = "badge";
     }
-    document.getElementById("modelInput").value = p.default_model || "";
+    const input = document.getElementById("modelInput");
+    input.placeholder = p.default_model ? `Default: ${p.default_model}` : "Enter a model ID";
+    input.value = kind === state.activeProvider && state.activeModel ? state.activeModel : p.default_model || "";
     document.getElementById("baseUrlInput").value = p.default_base_url || "";
     document.getElementById("apiKeyInput").value = "";
 
     const row = document.getElementById("modelPresetsRow");
-    row.innerHTML = (p.suggested_models || [])
-      .map((m) => `<button type="button" class="chip" data-model="${escHtml(m)}">${escHtml(m)}</button>`)
-      .join("");
-    row.querySelectorAll(".chip").forEach((c) => {
-      c.addEventListener("click", () => {
-        document.getElementById("modelInput").value = c.dataset.model;
+    const models = [...new Set([p.default_model, input.value, ...(p.suggested_models || [])].filter(Boolean))];
+    row.innerHTML = models.map((model) =>
+      `<button type="button" class="chip" data-model="${escHtml(model)}">${escHtml(model)}${model === p.default_model ? " · Default" : ""}</button>`
+    ).join("");
+    function syncSelection() {
+      row.querySelectorAll(".chip").forEach((chip) => {
+        chip.setAttribute("aria-pressed", String(chip.dataset.model === (input.value.trim() || p.default_model)));
       });
-    });
+    }
+    input.oninput = syncSelection;
+    row.onclick = (event) => {
+      const model = event.target.closest("[data-model]")?.dataset.model;
+      if (!model) return;
+      input.value = model;
+      syncSelection();
+    };
+    syncSelection();
     renderProviders();
   }
 
+  let scanning = false;
+  let scanQueued = false;
   async function refreshUia() {
-    if (!invoke) return;
+    if (!invoke || state.activePage !== "command" ||
+        document.getElementById("inspectorPanel").classList.contains("hidden")) return;
+    if (scanning) {
+      scanQueued = true;
+      return;
+    }
+    scanning = true;
     try {
       const elements = await invoke("snapshot_uia");
       document.getElementById("uiaCountBadge").textContent = `${elements.length} items`;
@@ -415,6 +541,12 @@
         : `<div class="empty-state">No clickable items detected in this window.</div>`;
     } catch (e) {
       appendLog("error", `Screen scan error: ${e}`);
+    } finally {
+      scanning = false;
+      if (scanQueued) {
+        scanQueued = false;
+        refreshUia();
+      }
     }
   }
 
@@ -489,6 +621,7 @@
     if (!container || !invoke) return;
     try {
       const routines = await invoke("list_routines");
+      state.routines = Array.isArray(routines) ? routines : [];
       const pinnedRow = document.getElementById("commandRoutinesRow");
       if (pinnedRow) {
         const top = Array.isArray(routines) ? routines.slice(0, 3) : [];
@@ -675,6 +808,11 @@
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       applyPref("data-theme", "zd.theme", next);
     });
+    document.querySelectorAll(".theme-picker [data-skin]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyPref("data-theme", "zd.theme", btn.dataset.skin === "light" ? "light" : "dark");
+      });
+    });
     document.getElementById("contrastToggleBtn").addEventListener("click", (e) => {
       const next = document.documentElement.getAttribute("data-contrast") === "high" ? "normal" : "high";
       applyPref("data-contrast", "zd.contrast", next);
@@ -696,6 +834,12 @@
       if (!btn.dataset.page) return;
       btn.addEventListener("click", () => switchPage(btn.dataset.page));
     });
+    document.getElementById("routeSettings").addEventListener("click", () => {
+      switchPage("settings");
+      document.querySelector('[data-settings-tab="general"]').click();
+      document.getElementById("cfgFastPathEnabled").scrollIntoView({ block: "center" });
+    });
+    document.getElementById("routeLedger").addEventListener("click", () => switchPage("logs"));
     document.getElementById("activeModelPill").addEventListener("click", () => switchPage("byok"));
     window.addEventListener("keydown", (e) => {
       if (e.ctrlKey && !e.altKey && !e.metaKey && e.key >= "1" && e.key <= "5") {
@@ -710,6 +854,7 @@
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         state.mode = btn.dataset.mode;
+        renderRoute();
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
         if (invoke) {
           try { await invoke("set_mode", { mode: state.mode }); }
@@ -743,26 +888,59 @@
       document.getElementById("statusText").textContent = next ? "Listening" : "Paused";
     });
 
+    const goalInput = document.getElementById("goalInput");
+    const goalHistory = [];
+    let goalHistoryIdx = -1;
+    let goalHistoryDraft = "";
+    function pushGoalHistory(goal) {
+      if (goal && goalHistory[0] !== goal) {
+        goalHistory.unshift(goal);
+        if (goalHistory.length > 50) goalHistory.pop();
+      }
+      goalHistoryIdx = -1;
+      goalHistoryDraft = "";
+    }
+    goalInput.addEventListener("input", renderRoute);
+    goalInput.addEventListener("keydown", (e) => {
+      if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || !goalHistory.length) return;
+      e.preventDefault();
+      if (e.key === "ArrowUp") {
+        if (goalHistoryIdx === -1) goalHistoryDraft = goalInput.value;
+        goalHistoryIdx = Math.min(goalHistory.length - 1, goalHistoryIdx + 1);
+        goalInput.value = goalHistory[goalHistoryIdx];
+      } else if (goalHistoryIdx > -1) {
+        goalHistoryIdx -= 1;
+        goalInput.value = goalHistoryIdx === -1 ? goalHistoryDraft : goalHistory[goalHistoryIdx];
+      }
+      goalInput.setSelectionRange(goalInput.value.length, goalInput.value.length);
+      renderRoute();
+    });
     // Goal submission & quick chips
     document.getElementById("goalForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const input = document.getElementById("goalInput");
-      const goal = input.value.trim();
+      const goal = goalInput.value.trim();
       if (!goal || !invoke) return;
-      input.value = "";
+      pushGoalHistory(goal);
+      goalInput.value = "";
+      renderRoute();
       setAgentRunning(true);
       appendLog("info", `Goal: ${goal}`);
       try {
         await invoke("submit_goal", { goal });
       } catch (err) {
         setAgentRunning(false);
+        if (!goalInput.value) {
+          goalInput.value = goal;
+          renderRoute();
+        }
         appendLog("error", `Submit goal failed: ${err}`);
       }
     });
 
     document.getElementById("stopAgentBtn").addEventListener("click", async () => {
       appendLog("abort", "Stop requested from UI");
-      setStatus("Stopping...");
+      const statusText = document.getElementById("statusText");
+      if (statusText) statusText.textContent = "Stopping...";
       if (invoke) {
         try {
           await invoke("abort_agent");
@@ -832,12 +1010,13 @@
     let pendingActionId = null;
     document.getElementById("approveActionBtn").addEventListener("click", async () => {
       const actionId = pendingActionId;
-      pendingActionId = null;
-      document.getElementById("approvalCard").classList.add("hidden");
-      if (invoke) {
-        try { await invoke("approve_pending_action", { actionId }); }
-        catch (e) { appendLog("error", `Approve failed: ${e}`); }
-      }
+      if (!actionId || !invoke) return;
+      const btn = document.getElementById("approveActionBtn");
+      btn.disabled = true;
+      btn.textContent = "Press physical F8 within 10s";
+      try { await invoke("approve_pending_action", { actionId }); }
+      catch (e) { appendLog("error", `Approve failed: ${e}`); }
+      finally { btn.disabled = false; btn.textContent = "Allow"; }
     });
     document.getElementById("rejectActionBtn").addEventListener("click", async () => {
       const actionId = pendingActionId;
@@ -850,10 +1029,10 @@
     });
 
     // Logs filters & actions
-    document.querySelectorAll(".filter-btn").forEach((btn) => {
+    document.querySelectorAll(".filter-group .filter-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.logFilter = btn.dataset.filter;
-        document.querySelectorAll(".filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".filter-group .filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
         renderStreams();
       });
     });
@@ -912,6 +1091,41 @@
       }
     });
 
+    document.getElementById("baseUrlInput").addEventListener("input", resetDiscovery);
+    document.getElementById("discoverModelsBtn").addEventListener("click", async (event) => {
+      if (!invoke) return;
+      resetDiscovery();
+      const version = discoveryVersion;
+      const btn = event.currentTarget;
+      const status = document.getElementById("modelDiscoveryStatus");
+      const picker = document.getElementById("liveModelPicker");
+      btn.disabled = true;
+      status.textContent = "Fetching models…";
+      try {
+        const ids = await invoke("list_available_models", {
+          provider: state.selectedProvider,
+          baseUrl: document.getElementById("baseUrlInput").value.trim() || null,
+        });
+        if (version !== discoveryVersion) return;
+        for (const id of ids) {
+          picker.add(new Option(id, id));
+          document.getElementById("availableModels").append(new Option(id, id));
+        }
+        document.getElementById("modelPickerRow").hidden = !ids.length;
+        status.textContent = ids.length ? ids.length + " available · choose a chat or vision model" : "No models returned.";
+      } catch (err) {
+        if (version === discoveryVersion) status.textContent = String(err);
+      } finally {
+        if (version === discoveryVersion) btn.disabled = false;
+      }
+    });
+    for (const [button,field] of [["useFastModel","modelInput"],["useSmartModel","smartModelInput"]]) {
+      document.getElementById(button).addEventListener("click", () => {
+        const target = document.getElementById(field);
+        target.value = document.getElementById("liveModelPicker").value;
+        target.dispatchEvent(new Event("input"));
+      });
+    }
     // BYOK & Router actions
     document.getElementById("saveKeyBtn").addEventListener("click", async () => {
       const key = document.getElementById("apiKeyInput").value.trim();
@@ -932,20 +1146,34 @@
     });
 
     document.getElementById("applyRouterBtn").addEventListener("click", async () => {
-      const model = document.getElementById("modelInput").value.trim();
+      const provider = state.selectedProvider;
+      const input = document.getElementById("modelInput");
+      const model = input.value.trim() || state.providers.find((p) => p.kind === provider)?.default_model;
       const baseUrl = document.getElementById("baseUrlInput").value.trim();
       const fb = document.getElementById("byokFeedback");
-      if (!model || !invoke) return;
+      if (!model) {
+        fb.textContent = "Enter a model ID for this provider.";
+        input.focus();
+        return;
+      }
+      if (!invoke) return;
+      input.value = model;
+      input.dispatchEvent(new Event("input"));
       try {
+        const smartFallbackModel = document.getElementById("smartModelInput").value.trim();
         await invoke("select_provider_model", {
-          provider: state.selectedProvider,
+          smartFallbackModel,
+          provider,
           model,
           baseUrl: baseUrl || null,
         });
-        state.activeProvider = state.selectedProvider;
+        state.activeProvider = provider;
         state.activeModel = model;
+        state.smartModel = smartFallbackModel;
         document.getElementById("activeModelPill").textContent = `${state.activeProvider.toLowerCase()} · ${model}`;
-        fb.textContent = `Active: ${state.activeProvider} / ${model}`;
+        const preset = state.providers.find(p => p.kind === provider);
+        const temporary = baseUrl && baseUrl !== preset?.default_base_url;
+        fb.textContent = (temporary ? "Session only · " : "Active · ") + model + (smartFallbackModel ? " → " + smartFallbackModel : "");
         renderProviders();
       } catch (err) {
         fb.textContent = `Error: ${err}`;
@@ -989,7 +1217,7 @@
       runUpdateCheck(true);
     });
     async function openReportIssue() {
-      const version = (menuVersionText?.textContent || "Version 1.3.1").replace(/^Version\s+/i, "v");
+      const version = (menuVersionText?.textContent || "Version 1.4.0").replace(/^Version\s+/i, "v");
       const body = [
         "### Environment",
         `- ZeroDrag: ${version}`,
@@ -1080,8 +1308,9 @@
         }
         updateToast?.classList.remove("hidden");
       } catch (e) {
-        if (updateStatusText) updateStatusText.textContent = "Auto-update failed — opening release page";
-        if (updateToastNotes) updateToastNotes.textContent = "Auto-update failed — opening release page.";
+        const reason = String(e || "unknown error").slice(0, 120);
+        if (updateStatusText) updateStatusText.textContent = `Auto-update failed: ${reason}`;
+        if (updateToastNotes) updateToastNotes.textContent = `Auto-update failed (${reason}) — opening release page.`;
         appendLog("error", `Auto-update failed: ${e}`);
         if (latestReleaseUrl) {
           try { await invoke("open_release_url", { url: latestReleaseUrl }); } catch {}
@@ -1238,6 +1467,7 @@
       settingsStatus.className = kind ? `settings-nav-status feedback-msg ${kind}` : "settings-nav-status feedback-msg";
     }
 
+    reloadSettings = loadUserConfig;
     async function loadUserConfig() {
       try {
         if (!invoke) {
@@ -1246,6 +1476,9 @@
         }
         const cfg = await invoke("get_user_config");
         loadedUserConfig = cfg || {};
+        state.aliases = loadedUserConfig.custom_aliases;
+        state.fastPath = Boolean(loadedUserConfig.fast_path_enabled);
+        renderRoute();
         cfgFastPathEnabled.checked = Boolean(loadedUserConfig.fast_path_enabled);
         cfgLiveVoiceEnabled.checked = Boolean(loadedUserConfig.live_voice_enabled);
         cfgShowCursorMovement.checked = loadedUserConfig.show_cursor_movement !== false;
@@ -1329,6 +1562,9 @@
       try {
         await invoke("save_user_config", { config: merged });
         loadedUserConfig = merged;
+        state.aliases = loadedUserConfig.custom_aliases;
+        state.fastPath = Boolean(loadedUserConfig.fast_path_enabled);
+        renderRoute();
         cfgLiveModel.value = modelVal;
         if (warnings.length) {
           setSettingsStatus(`${label} · ${warnings.length} warning${warnings.length === 1 ? "" : "s"}`, "error");
@@ -1385,17 +1621,212 @@
       });
     });
 
-    // Onboarding dismiss, reopen, jump to Ctrl+3, and zero-key dry-run preview
+    document.getElementById("resetVoiceDefaultsBtn")?.addEventListener("click", () => {
+      if (cfgVadRmsThreshold) cfgVadRmsThreshold.value = "0.025";
+      if (cfgEndpointSilenceMs) cfgEndpointSilenceMs.value = "850";
+      if (cfgBargeInSpeechMs) cfgBargeInSpeechMs.value = "450";
+      if (cfgPostActionCooldownMs) cfgPostActionCooldownMs.value = "650";
+      if (cfgStepDelayMs) cfgStepDelayMs.value = "80";
+      document.querySelectorAll(".voice-preset-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.vad === "0.025" && b.dataset.silence === "850");
+      });
+      saveUserConfigNow("Voice defaults restored");
+    });
+
+    document.getElementById("saveLastRoutineBtn")?.addEventListener("click", async () => {
+      if (!state.lastGoal) return;
+      try {
+        await invoke("save_routine", { request: state.lastGoal, target: "Command", steps: [] });
+        appendLog("info", `Saved routine: "${state.lastGoal}"`);
+        refreshRoutines();
+      } catch (err) {
+        appendLog("error", `Routine save failed: ${err}`);
+      }
+    });
+
+    document.querySelectorAll(".logs-subtab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.logsTab || "overview";
+        state.logsTab = tab;
+        document.querySelectorAll(".logs-subtab").forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        document.getElementById("usageShell")?.classList.toggle("hidden", tab !== "overview");
+        document.getElementById("rawLogsPanel")?.classList.toggle("hidden", tab !== "raw");
+        if (tab === "raw") renderStreams();
+      });
+    });
+
+    document.getElementById("settingsSearchInput")?.addEventListener("input", (e) => {
+      const q = String(e.target.value || "").trim().toLowerCase();
+      document.querySelectorAll(".settings-pane").forEach((pane) => {
+        let matches = 0;
+        pane.querySelectorAll(".setting-row, .perm-option").forEach((row) => {
+          const hit = !q || (row.textContent || "").toLowerCase().includes(q);
+          row.classList.toggle("hidden", !hit);
+          if (hit) matches++;
+        });
+        if (q) {
+          pane.classList.toggle("active", matches > 0);
+        }
+      });
+      if (!q) {
+        const activeTab = document.querySelector(".settings-nav-item.active")?.dataset.settingsTab || "general";
+        document.querySelectorAll(".settings-pane").forEach((pane) => {
+          pane.classList.toggle("active", pane.dataset.settingsPane === activeTab);
+        });
+      }
+    });
+
+    // Centered welcome overlay + interactive spotlight UI tour
     const onboardingCard = document.getElementById("onboardingCard");
-    document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
+    const tourOverlay = document.getElementById("uiTourOverlay");
+    const tourSpotlight = document.getElementById("tourSpotlight");
+    const tourPopover = document.getElementById("tourPopover");
+    const tourTitle = document.getElementById("tourTitle");
+    const tourCounter = document.getElementById("tourCounter");
+    const tourBody = document.getElementById("tourBody");
+    const tourPrevBtn = document.getElementById("tourPrevBtn");
+    const tourNextBtn = document.getElementById("tourNextBtn");
+    const tourSkipBtn = document.getElementById("tourSkipBtn");
+
+    const TOUR_STEPS = [
+      {
+        selector: ".segmented",
+        title: "Choose your control mode",
+        body: "Guide highlights without clicking, Dry-Run previews every action first, and Drive acts directly. Press Esc twice anytime to stop.",
+      },
+      {
+        selector: ".composer-card",
+        title: "Type commands or run fast-paths",
+        body: "Enter any task or tap a quick chip. Common app launches, Windows settings, media, and shortcuts run locally in milliseconds.",
+      },
+      {
+        selector: "#voiceToggleBtn",
+        title: "Hands-free voice & Right Ctrl",
+        body: "Click Start for continuous listening, or hold Right Ctrl from any Windows app to speak on demand and release to run.",
+      },
+      {
+        selector: "#activeModelPill",
+        title: "Models & local engines",
+        body: "Click here (or Ctrl+3) to pick Gemini, OpenAI, Claude, DeepSeek, or offline Ollama and LM Studio models.",
+      },
+      {
+        selector: "#osDock",
+        title: "Workspace dock",
+        body: "Switch between Command (Ctrl+1), Usage & Logs (Ctrl+2), Models (Ctrl+3), Windows & Safety (Ctrl+4), Settings (Ctrl+5), or Compact HUD (Ctrl+H).",
+      },
+    ];
+    let tourIdx = -1;
+
+    function finishTour() {
+      tourIdx = -1;
+      tourOverlay?.classList.add("hidden");
+      localStorage.setItem("zd.tour.done", "1");
+    }
+
+    function positionTourStep() {
+      if (tourIdx < 0 || tourIdx >= TOUR_STEPS.length || !tourOverlay || !tourSpotlight || !tourPopover) return;
+      const step = TOUR_STEPS[tourIdx];
+      const target = document.querySelector(step.selector);
+      if (!target) {
+        if (tourIdx + 1 < TOUR_STEPS.length) {
+          tourIdx++;
+          positionTourStep();
+        } else {
+          finishTour();
+        }
+        return;
+      }
+      const r = target.getBoundingClientRect();
+      const padX = 7;
+      const padY = 5;
+      tourSpotlight.style.left = `${Math.max(4, r.left - padX)}px`;
+      tourSpotlight.style.top = `${Math.max(4, r.top - padY)}px`;
+      tourSpotlight.style.width = `${r.width + padX * 2}px`;
+      tourSpotlight.style.height = `${r.height + padY * 2}px`;
+
+      if (tourTitle) tourTitle.textContent = step.title;
+      if (tourCounter) tourCounter.textContent = `${tourIdx + 1} / ${TOUR_STEPS.length}`;
+      if (tourBody) tourBody.textContent = step.body;
+      if (tourPrevBtn) tourPrevBtn.disabled = tourIdx === 0;
+      if (tourNextBtn) tourNextBtn.textContent = tourIdx === TOUR_STEPS.length - 1 ? "Done" : "Next";
+
+      const popW = 330;
+      const left = Math.min(Math.max(14, r.left + r.width / 2 - popW / 2), window.innerWidth - popW - 14);
+      tourPopover.style.left = `${left}px`;
+      if (r.top + r.height / 2 < window.innerHeight * 0.52) {
+        tourPopover.style.top = `${Math.min(window.innerHeight - 170, r.bottom + 14)}px`;
+        tourPopover.style.bottom = "";
+      } else {
+        tourPopover.style.top = "";
+        tourPopover.style.bottom = `${Math.max(14, window.innerHeight - r.top + 14)}px`;
+      }
+    }
+
+    function startTour() {
+      if (hudActive) setHudMode(false);
+      if (state.activePage !== "command") switchPage("command");
+      tourIdx = 0;
+      tourOverlay?.classList.remove("hidden");
+      requestAnimationFrame(() => {
+        positionTourStep();
+        tourNextBtn?.focus();
+      });
+    }
+
+    function closeOnboarding(launchTour = false) {
       onboardingCard?.classList.add("hidden");
       localStorage.setItem("zd.onboarded", "1");
+      if (launchTour) startTour();
+    }
+
+    document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
+      const shouldTour = localStorage.getItem("zd.tour.done") !== "1";
+      closeOnboarding(shouldTour);
+    });
+    document.getElementById("startTourBtn")?.addEventListener("click", () => closeOnboarding(true));
+    tourSkipBtn?.addEventListener("click", finishTour);
+    tourPrevBtn?.addEventListener("click", () => {
+      if (tourIdx > 0) {
+        tourIdx--;
+        positionTourStep();
+      }
+    });
+    tourNextBtn?.addEventListener("click", () => {
+      if (tourIdx + 1 < TOUR_STEPS.length) {
+        tourIdx++;
+        positionTourStep();
+      } else {
+        finishTour();
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (tourIdx >= 0) positionTourStep();
+    });
+    onboardingCard?.addEventListener("click", (e) => {
+      if (e.target === onboardingCard) closeOnboarding(false);
+    });
+    window.addEventListener("keydown", (e) => {
+      if (tourIdx >= 0) {
+        if (e.key === "Escape") { e.preventDefault(); finishTour(); }
+        else if (e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); tourNextBtn?.click(); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); tourPrevBtn?.click(); }
+        return;
+      }
+      if (e.key === "Escape" && onboardingCard && !onboardingCard.classList.contains("hidden")) {
+        closeOnboarding(false);
+      }
     });
     document.getElementById("onbApiKeyBtn")?.addEventListener("click", () => {
+      closeOnboarding(false);
       switchPage("byok");
     });
     document.getElementById("showOnboardingBtn")?.addEventListener("click", () => {
       localStorage.removeItem("zd.onboarded");
+      localStorage.removeItem("zd.tour.done");
       onboardingCard?.classList.remove("hidden");
       switchPage("command");
     });
@@ -1404,6 +1835,7 @@
         const picked = btn.dataset.mode;
         if (!picked) return;
         state.mode = picked;
+        renderRoute();
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === picked));
         localStorage.setItem("zd.onb.mode", "1");
         updateOnboardingProgress();
@@ -1414,6 +1846,7 @@
       });
     });
     document.getElementById("tryDemoBtn")?.addEventListener("click", async () => {
+      closeOnboarding();
       const demoGoal = "what time is it";
       localStorage.setItem("zd.onb.demo", "1");
       updateOnboardingProgress();
@@ -1468,6 +1901,7 @@
         syncVoiceButton(boot.voice_enabled);
         state.activeProvider = boot.active_provider;
         state.activeModel = boot.active_model;
+        state.smartModel = boot.smart_fallback_model || "";
         state.providers = boot.providers || [];
         if (boot.app_version) {
           if (menuVersionText) menuVersionText.textContent = `Version ${boot.app_version}`;
@@ -1485,6 +1919,7 @@
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
         selectProviderCard(boot.active_provider);
         loadUserConfig();
+        scheduleUsage();
         refreshUia();
         refreshRoutines();
         runUpdateCheck(false);
@@ -1516,6 +1951,7 @@
           }
           appendLog("info", p.message);
         } else if (p.kind === "executed") {
+          scheduleUsage();
           appendLog("action", `Executed: ${p.line}`);
           refreshUia();
         } else if (p.kind === "error") {

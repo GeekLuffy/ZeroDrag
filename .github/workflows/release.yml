@@ -12,8 +12,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  linux:
+    name: Build Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxcb1-dev libxdo-dev libssl-dev pkg-config python3-pil python3-gi gir1.2-atspi-2.0 python3-xlib
+      - run: cargo test --locked -- --skip credential
+      - run: cargo build --locked --release -p zerodrag-app
+      - run: cp target/release/zerodrag zerodrag-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: zerodrag-linux-x86_64
+          if-no-files-found: error
+
   release:
-    name: Build & Publish Windows Release
+    needs: linux
+    name: Build Windows and publish both platforms
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -51,6 +74,9 @@ jobs:
       - name: Build release binary
         run: cargo build --release -p zerodrag-app
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
@@ -60,6 +86,8 @@ jobs:
           }
           $hash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  zerodrag.exe" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
+          $linuxHash = (Get-FileHash -Path "zerodrag-linux-x86_64" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$linuxHash  zerodrag-linux-x86_64" | Add-Content -Path "SHA256SUMS.txt" -Encoding ascii
           Get-Content "SHA256SUMS.txt"
 
       - name: Upload release assets
@@ -67,4 +95,5 @@ jobs:
         with:
           files: |
             target/release/zerodrag.exe
+            zerodrag-linux-x86_64
             SHA256SUMS.txt

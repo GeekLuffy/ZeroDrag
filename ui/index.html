@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ZeroDrag</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="usage.css" />
 </head>
 <body>
   <div class="os-shell">
@@ -26,7 +27,7 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.3.1</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.4.0</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
@@ -45,7 +46,7 @@
       </div>
 
       <div class="titlebar-controls">
-        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light" aria-label="Toggle dark or light theme">◐</button>
+        <button id="themeToggleBtn" class="win-util-btn" title="Toggle Dark/Light" aria-label="Toggle dark or light theme"><span class="sun-icon"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7a5 5 0 1 0 .01 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.6 1.6M18.4 18.4 20 20M4 20l1.6-1.6M18.4 5.6 20 4"/></svg></span><span class="moon-icon"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9.1 9.1 0 0 1 11 3a9.1 9.1 0 1 0 10 10Z"/></svg></span></button>
         <button id="winMinBtn" class="win-ctrl-btn" title="Minimize" aria-label="Minimize">─</button>
         <button id="winMaxBtn" class="win-ctrl-btn" title="Maximize" aria-label="Maximize">□</button>
         <button id="winCloseBtn" class="win-ctrl-btn win-close" title="Close" aria-label="Close">✕</button>
@@ -58,63 +59,17 @@
       <section id="page-command" class="page active" aria-label="Command Workspace">
         <div class="command-grid">
           <div class="panel panel-main">
-            <!-- Interactive 3-Step First-Run Onboarding (dismissible, reopenable in Settings) -->
-            <div id="onboardingCard" class="onboarding-card onb-v2" role="region" aria-label="Quick Start Guide">
-              <div class="onb-top">
-                <div class="onb-heading">
-                  <span class="onb-badge" id="onbProgressBadge">0 / 3 ready</span>
-                  <strong>Welcome to ZeroDrag</strong>
-                  <span class="onb-sub">Set up in 30 seconds — or jump right into local free commands.</span>
-                </div>
-                <button id="dismissOnboardingBtn" type="button" class="btn btn-xs btn-ghost">Got it</button>
-              </div>
-              <div class="onb-grid">
-                <div class="onb-tile" id="onbTileMode">
-                  <div class="onb-tile-num">1</div>
-                  <div class="onb-tile-body">
-                    <div class="onb-tile-title">Choose a safe mode</div>
-                    <div class="onb-tile-desc">Start in <b>Dry-Run</b> to preview actions, or <b>Drive</b> when ready.</div>
-                    <div class="onb-tile-actions">
-                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="DryRun">Dry-Run</button>
-                      <button type="button" class="btn btn-xs btn-ghost onb-mode-pick" data-mode="Drive">Drive</button>
-                    </div>
-                  </div>
-                </div>
-                <div class="onb-tile" id="onbTileKey">
-                  <div class="onb-tile-num">2</div>
-                  <div class="onb-tile-body">
-                    <div class="onb-tile-title">Connect AI (optional)</div>
-                    <div class="onb-tile-desc">Add Gemini, OpenAI, or Ollama for full screen control.</div>
-                    <div class="onb-tile-actions">
-                      <button id="onbApiKeyBtn" type="button" class="btn btn-xs btn-ghost onb-step onb-step-btn">Add API key (Ctrl+3)</button>
-                    </div>
-                  </div>
-                </div>
-                <div class="onb-tile" id="onbTileDemo">
-                  <div class="onb-tile-num">3</div>
-                  <div class="onb-tile-body">
-                    <div class="onb-tile-title">Try your first command</div>
-                    <div class="onb-tile-desc">Test a safe preview or hold <kbd>RCtrl</kbd> to speak.</div>
-                    <div class="onb-tile-actions">
-                      <button id="tryDemoBtn" type="button" class="btn btn-xs btn-primary">See it work first</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
             <!-- Command Control Bar -->
             <div class="command-hero-bar">
               <div class="command-hero-left">
+                <h1>Command center</h1>
                 <span id="statusPill" class="pill pill-status">
                   <span class="status-dot"></span>
                   <span id="statusText" aria-live="polite">Ready</span>
                 </span>
               </div>
               <div class="command-hero-right">
-                <span id="activeModelPill" class="pill pill-model" data-tip="Active AI model · click to switch" title="Click to choose your AI model">
-                  gemini · gemini-3.5-flash-lite
-                </span>
+                <button id="activeModelPill" type="button" class="pill pill-model" title="Choose a model (Ctrl+3)">Choose model</button>
                 <button id="voiceToggleBtn" class="pill pill-voice" type="button" data-tip="Turn continuous voice listening on or off" title="Start or Stop ZeroDrag voice listening">
                   <svg class="voice-mic-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="9" y="3" width="6" height="11" rx="3"/>
@@ -122,31 +77,41 @@
                     <line x1="12" y1="18" x2="12" y2="21"/>
                   </svg>
                   <span class="voice-dot"></span>
-                  <span id="voiceLabel">Start</span>
+                  <span id="voiceLabel">Voice</span>
                 </button>
               </div>
             </div>
 
             <div class="composer-card">
-              <form id="goalForm" class="composer-row">
+              <form id="goalForm" class="composer-row"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l6 6-6 6m9 0h7"/></svg>
                 <input
                   id="goalInput"
                   type="text"
-                  placeholder="Tell ZeroDrag what to do (e.g. open YouTube, mute audio)..."
+                  placeholder="What would you like to do?"
                   aria-label="Command input"
                   autocomplete="off"
                 />
-                <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run</button>
+                <button id="runGoalBtn" type="submit" class="btn btn-primary" data-tip="Run this command now">Run <svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
                 <button id="stopAgentBtn" type="button" class="btn btn-danger hidden" data-tip="Stop the running task (or press Esc twice)" title="Stop current task (Esc×2)">Stop</button>
               </form>
-              <div class="quick-row">
-                <span class="quick-label">Quick:</span>
+              <div class="quick-row launchers">
                 <button type="button" class="chip" data-goal="open Gmail">Gmail</button>
                 <button type="button" class="chip" data-goal="open Google Meet">Meet</button>
                 <button type="button" class="chip" data-goal="open Google Sheets">Sheets</button>
                 <button type="button" class="chip" data-goal="open Calculator">Calculator</button>
                 <button type="button" class="chip" data-goal="open YouTube">YouTube</button>
                 <button type="button" class="chip" data-goal="describe what is on my screen">Describe Screen</button>
+              </div>
+              <div class="route-strip">
+                <button type="button" id="routeSettings" title="Open fast path settings">
+                  <span class="route-indicator" aria-hidden="true"></span>
+                  <span id="routeLabel">Checking routing</span>
+                </button>
+                <button type="button" id="routeLedger" title="Open usage and savings">
+                  <span><b id="routeLocal">–</b> local runs</span>
+                  <span><b id="routeCalls">–</b> model calls</span>
+                  <span aria-hidden="true">→</span>
+                </button>
               </div>
               <div id="commandRoutinesRow" class="quick-row hidden" aria-label="Pinned Routines"></div>
             </div>
@@ -167,14 +132,18 @@
 
             <!-- Live Step Feed -->
             <div class="panel-subhead">
-              <span>Activity</span>
+              <span class="activity-heading"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Activity</span>
               <div class="row-actions">
-                <button id="toggleInspectorBtn" class="btn btn-xs btn-ghost" aria-pressed="false" title="Show or hide clickable screen items">On Screen</button>
+                <button id="saveLastRoutineBtn" type="button" class="btn btn-xs btn-ghost hidden" title="Save the most recent command as a reusable routine">Save as routine</button>
+                <button id="toggleInspectorBtn" class="btn btn-xs btn-ghost" aria-pressed="false" title="Show or hide clickable screen items"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12q10-15 20 0-10 15-20 0Zm7 0a3 3 0 1 0 6 0 3 3 0 1 0-6 0"/></svg>On screen</button>
                 <button id="refreshPerceptionBtn" class="btn btn-xs btn-ghost hidden">Refresh</button>
               </div>
             </div>
             <div id="stepStream" class="step-stream">
-              <div class="empty-state">Ready. Type a command or hold Right Ctrl to speak.</div>
+              <div class="empty-state empty-clean">
+                <div class="empty-clean-main">Hold <kbd class="keycap">Right Ctrl</kbd> anywhere to speak</div>
+                <div class="empty-clean-sub">Or type a command above · Press <kbd class="keycap keycap-sm">Esc × 2</kbd> anytime to stop</div>
+              </div>
             </div>
           </div>
 
@@ -193,12 +162,16 @@
 
       <!-- Page 2: Execution Trace & Logs (Ctrl+2) -->
       <section id="page-logs" class="page" aria-label="Execution Logs">
-        <div class="usage-shell panel" aria-label="Token and Cost Ledger">
+        <div class="logs-subtabs" role="tablist" aria-label="Logs view">
+          <button type="button" class="logs-subtab active" role="tab" aria-selected="true" data-logs-tab="overview">Overview</button>
+          <button type="button" class="logs-subtab" role="tab" aria-selected="false" data-logs-tab="raw">Raw Logs</button>
+        </div>
+        <div id="usageShell" class="usage-shell panel" aria-label="Token and Cost Ledger">
           <div class="usage-head">
             <div class="usage-title-group">
               <span class="usage-dot" aria-hidden="true"></span>
-              <span class="usage-title">Usage &amp; Savings Ledger</span>
-              <span class="usage-note">Est. tokens from prompt/frame/output · exact local savings</span>
+              <span class="usage-title">Usage since reset</span>
+              <span class="usage-note">Costs and savings are estimates.</span>
             </div>
             <div class="row-actions">
               <button id="refreshUsageBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
@@ -214,10 +187,10 @@
             <div class="usage-card">
               <div class="usage-label">Tokens</div>
               <div id="usageTokensVal" class="usage-value">0</div>
-              <div id="usageTokensSub" class="usage-sub">0 in · 0 out · 0 cached</div>
+              <div id="usageTokensSub" class="usage-sub">0 in &middot; 0 out &middot; 0 cached</div>
             </div>
             <div class="usage-card usage-card-fast">
-              <div class="usage-label">Fast-Path Saved</div>
+              <div class="usage-label">Local runs</div>
               <div class="usage-value-row">
                 <span id="usageFastVal" class="usage-value">0</span>
                 <span id="usageHitRate" class="usage-pill">0% local</span>
@@ -230,12 +203,21 @@
               <div id="usageCallsSub" class="usage-sub">0 LLM calls</div>
             </div>
           </div>
+          <div class="usage-history">
+            <div class="usage-caption">
+              <strong id="usageRange">Recent activity</strong>
+              <span class="usage-key">Local run</span>
+              <span class="usage-key model-key">Model call</span>
+            </div>
+            <div id="usageTimeline" role="list" aria-label="Activity from oldest to newest"></div>
+          </div>
+          <div class="usage-caption"><strong>Model breakdown</strong><span>Sorted by calls</span></div>
           <div id="usageModelsRow" class="usage-models">
-            <span class="usage-empty">No model calls recorded yet.</span>
+            <span class="usage-empty">Waiting for usage data…</span>
           </div>
         </div>
-        <div class="panel panel-full">
-          <div class="toolbar-row">
+        <div id="rawLogsPanel" class="panel panel-full hidden">
+          <div class="toolbar-row logs-toolbar-top">
             <div class="filter-group">
               <button class="filter-btn active" data-filter="all">All</button>
               <button class="filter-btn" data-filter="info">Info</button>
@@ -243,9 +225,11 @@
               <button class="filter-btn" data-filter="abort">Abort</button>
               <button class="filter-btn" data-filter="error">Errors</button>
             </div>
-            <div class="toolbar-right">
-              <input id="logSearchInput" type="text" placeholder="Search logs..." aria-label="Search logs" autocomplete="off" style="width: 150px; padding: 4px 8px; font-size: 11.5px;" />
-              <span id="diskLogPath" class="mono-muted">%LOCALAPPDATA%\ZeroDrag\logs\zerodrag.log</span>
+            <input id="logSearchInput" class="logs-search-input" type="text" placeholder="Search logs..." aria-label="Search logs" autocomplete="off" />
+          </div>
+          <div class="toolbar-meta-row">
+            <span id="diskLogPath" class="mono-muted logs-path-trunc">%LOCALAPPDATA%\ZeroDrag\logs\zerodrag.log</span>
+            <div class="toolbar-actions">
               <button id="refreshLogsBtn" class="btn btn-xs btn-ghost">Refresh</button>
               <button id="openLogDirBtn" class="btn btn-xs btn-ghost">Open Folder</button>
               <button id="copyLogsBtn" class="btn btn-xs btn-ghost">Copy</button>
@@ -277,10 +261,24 @@
 
             <div class="form-stack">
               <label class="field-label">
-                <span>Model ID</span>
-                <input id="modelInput" type="text" placeholder="e.g. gemini-3.5-flash-lite" />
+                <span>Fast model · normal steps</span>
+                <input id="modelInput" list="availableModels" type="text" placeholder="Leave blank for the provider default" />
               </label>
               <div id="modelPresetsRow" class="quick-row"></div>
+              <label class="field-label">
+                <span>Smart fallback · after two failed or stalled actions</span>
+                <input id="smartModelInput" list="availableModels" type="text" placeholder="Leave blank to keep the fast model" />
+              </label>
+              <datalist id="availableModels"></datalist>
+              <div class="row-actions">
+                <button type="button" id="discoverModelsBtn" class="btn">Fetch models</button>
+                <span class="muted-note" id="modelDiscoveryStatus" role="status">Load available IDs for either field.</span>
+              </div>
+              <div class="row-actions" id="modelPickerRow" hidden>
+                <select id="liveModelPicker" aria-label="Available models"></select>
+                <button type="button" id="useFastModel" class="chip">Use fast</button>
+                <button type="button" id="useSmartModel" class="chip">Use smart</button>
+              </div>
 
               <label class="field-label">
                 <span>Base URL (optional override)</span>
@@ -320,22 +318,22 @@
               <span>Safety Guards</span>
               <span class="badge badge-emerald">Active</span>
             </div>
-            <div class="safety-cards">
+            <div class="safety-cards safety-grid">
               <div class="info-row">
-                <span>Emergency Stop</span>
-                <span class="badge badge-danger">Press Esc twice</span>
+                <span class="safety-label">Emergency Stop</span>
+                <span class="badge badge-danger">Esc × 2</span>
               </div>
               <div class="info-row">
-                <span>API Key Storage</span>
+                <span class="safety-label">API Key Storage</span>
                 <span class="badge badge-emerald">Windows Vault</span>
               </div>
               <div class="info-row">
-                <span>Password Privacy</span>
+                <span class="safety-label">Password Privacy</span>
                 <span class="badge badge-emerald">Auto-hidden</span>
               </div>
               <div class="info-row">
-                <span>Push-to-Talk</span>
-                <span class="badge badge-emerald">Hold Right Ctrl</span>
+                <span class="safety-label">Push-to-Talk</span>
+                <span class="badge badge-emerald">Right Ctrl</span>
               </div>
             </div>
 
@@ -343,17 +341,20 @@
               <span>Saved Routines</span>
               <button id="refreshRoutinesBtn" type="button" class="btn btn-xs btn-ghost">Refresh</button>
             </div>
-            <form id="newRoutineForm" class="form-stack" style="margin-bottom: 10px;">
-              <div class="row-actions" style="gap: 6px;">
-                <input id="routineRequestInput" type="text" placeholder="Request (e.g. play lofi)" aria-label="Routine request" style="flex: 1;" />
-                <input id="routineTargetInput" type="text" placeholder="Target (e.g. Spotify)" aria-label="Routine target" style="flex: 1;" />
-              </div>
-              <textarea id="routineStepsInput" class="setting-textarea" rows="2" placeholder="Steps (one per line, e.g. Click Button: Play or Plan)"></textarea>
-              <div class="row-actions" style="justify-content: space-between; align-items: center;">
-                <span id="routineFormStatus" class="feedback-msg"></span>
-                <button id="saveRoutineBtn" type="submit" class="btn btn-xs btn-primary">New Routine</button>
-              </div>
-            </form>
+            <details class="routine-creator">
+              <summary>+ Add routine manually</summary>
+              <form id="newRoutineForm" class="form-stack routine-form">
+                <div class="routine-input-pair">
+                  <input id="routineRequestInput" type="text" placeholder="Request (e.g. play lofi)" aria-label="Routine request" />
+                  <input id="routineTargetInput" type="text" placeholder="Target (e.g. Spotify)" aria-label="Routine target" />
+                </div>
+                <textarea id="routineStepsInput" class="setting-textarea" rows="2" placeholder="Steps (one per line, e.g. Click Button: Play or Plan)"></textarea>
+                <div class="routine-form-foot">
+                  <span id="routineFormStatus" class="feedback-msg"></span>
+                  <button id="saveRoutineBtn" type="submit" class="btn btn-xs btn-primary">Save Routine</button>
+                </div>
+              </form>
+            </details>
             <div id="routineList" class="routine-list">
               <div class="empty-state">No saved routines yet.</div>
             </div>
@@ -364,6 +365,7 @@
       <section id="page-settings" class="page" aria-label="Settings">
         <div class="settings-shell">
           <aside class="settings-nav" aria-label="Settings Sections">
+            <input id="settingsSearchInput" class="settings-search" type="search" placeholder="Search settings..." aria-label="Search settings" autocomplete="off" />
             <div class="settings-nav-group">Preferences</div>
             <button class="settings-nav-item active" type="button" data-settings-tab="general">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -509,7 +511,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.3.1</div>
+                    <div id="updateStatusText" class="setting-desc">v1.4.0</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
@@ -532,6 +534,10 @@
               <div class="settings-header">
                 <h2>Appearance</h2>
                 <p>Customize ZeroDrag's visual theme, contrast, density, and motion.</p>
+              </div>
+              <div class="theme-picker" role="group" aria-label="Color theme">
+                <button type="button" data-skin="dark"><span></span>Midnight</button>
+                <button type="button" data-skin="light"><span></span>Porcelain</button>
               </div>
 
               <div class="setting-section-title">Display</div>
@@ -690,6 +696,14 @@
                     </div>
                     <input id="cfgStepDelayMs" class="setting-num" type="number" min="0" max="5000" step="10" />
                   </div>
+
+                  <div class="setting-row">
+                    <div class="setting-meta">
+                      <div class="setting-title">Reset voice tuning</div>
+                      <div class="setting-desc">Restore recommended defaults (0.025 threshold, 850 ms silence, 450 ms barge-in, 650 ms cooldown, 80 ms delay).</div>
+                    </div>
+                    <button id="resetVoiceDefaultsBtn" type="button" class="btn btn-xs btn-ghost">Reset to defaults</button>
+                  </div>
                 </div>
               </details>
             </div>
@@ -792,14 +806,14 @@
           <rect x="14" y="14" width="7" height="7" rx="1.6"/>
         </svg>
       </button>
-      <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Logs">
+      <button class="dock-item" type="button" data-page="logs" data-shortcut="Ctrl+2" data-label="Logs (Ctrl+2)" aria-label="Usage and logs">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M18 20V10"/>
           <path d="M12 20V4"/>
           <path d="M6 20v-6"/>
         </svg>
       </button>
-      <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="BYOK">
+      <button class="dock-item" type="button" data-page="byok" data-shortcut="Ctrl+3" data-label="BYOK (Ctrl+3)" aria-label="Models and providers">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="8" cy="15" r="4"/>
           <path d="M11 12l9-9"/>
@@ -842,6 +856,72 @@
       <button id="updateToastChangelogBtn" type="button" class="btn btn-xs btn-ghost">Changelog</button>
     </div>
   </aside>
+
+  <!-- Centered First-Run Welcome Overlay -->
+  <div id="onboardingCard" class="welcome-backdrop" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle">
+    <section class="welcome-card">
+      <div class="welcome-mark">
+        <img src="logo.svg" alt="" width="40" height="40" aria-hidden="true" />
+      </div>
+      <h1 id="welcomeTitle" class="welcome-title">Welcome to ZeroDrag</h1>
+      <p class="welcome-lead">Voice and screen control for Windows &amp; Linux — fast local actions, BYOK, and local models.</p>
+      <ul class="welcome-points">
+        <li>
+          <span class="welcome-ico" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+          </span>
+          <span class="welcome-pt-body">
+            <strong>Hold Right Ctrl to speak</strong>
+            <small>Talk from any app. Release to run — no extra clicks.</small>
+          </span>
+        </li>
+        <li>
+          <span class="welcome-ico" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </span>
+          <span class="welcome-pt-body">
+            <strong>Instant local fast-path</strong>
+            <small>App launches, system settings, media, and shortcuts run locally with zero API key.</small>
+          </span>
+        </li>
+        <li>
+          <span class="welcome-ico" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </span>
+          <span class="welcome-pt-body">
+            <strong>Private &amp; safe by default</strong>
+            <small>Passwords redacted before capture, keys in system vault, Esc × 2 stops anytime.</small>
+          </span>
+        </li>
+      </ul>
+      <button id="dismissOnboardingBtn" type="button" class="btn btn-primary welcome-cta">Get Started</button>
+      <div class="welcome-links">
+        <button id="startTourBtn" type="button" class="welcome-link">Take a 30s tour</button>
+        <button id="onbApiKeyBtn" type="button" class="welcome-link">Connect AI key (Ctrl+3)</button>
+        <button id="tryDemoBtn" type="button" class="welcome-link">Try safe preview</button>
+      </div>
+      <p class="welcome-foot">Switch Guide, Dry-Run, or Drive anytime in the top bar.</p>
+    </section>
+  </div>
+
+  <!-- Interactive Spotlight UI Tour -->
+  <div id="uiTourOverlay" class="tour-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+    <div id="tourSpotlight" class="tour-spotlight" aria-hidden="true"></div>
+    <div id="tourPopover" class="tour-popover">
+      <div class="tour-head">
+        <strong id="tourTitle">Quick Tour</strong>
+        <span id="tourCounter" class="tour-counter">1 / 5</span>
+      </div>
+      <p id="tourBody" class="tour-body"></p>
+      <div class="tour-actions">
+        <button id="tourSkipBtn" type="button" class="btn btn-xs btn-ghost">Skip</button>
+        <div class="tour-nav-btns">
+          <button id="tourPrevBtn" type="button" class="btn btn-xs btn-ghost">Back</button>
+          <button id="tourNextBtn" type="button" class="btn btn-xs btn-primary">Next</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

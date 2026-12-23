@@ -126,6 +126,24 @@ pub fn default_presets() -> Vec<ProviderPreset> {
             note: "Multi-vendor router".into(),
         },
         ProviderPreset {
+            kind: ProviderKind::OpenAiCompatible,
+            display_name: "OpenAI-compatible".into(),
+            default_base_url: "http://127.0.0.1:8000/v1".into(),
+            requires_key: false,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Custom endpoint. Use HTTPS for remote servers. A key is optional.".into(),
+        },
+        ProviderPreset {
+            kind: ProviderKind::LmStudio,
+            display_name: "LM Studio (Local)".into(),
+            default_base_url: "http://127.0.0.1:1234/v1".into(),
+            requires_key: false,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Discover models from the local server.".into(),
+        },
+        ProviderPreset {
             kind: ProviderKind::Ollama,
             display_name: "Ollama (Local)".into(),
             default_base_url: "http://127.0.0.1:11434/v1".into(),
@@ -133,6 +151,15 @@ pub fn default_presets() -> Vec<ProviderPreset> {
             recommended: false,
             supports_live_chat: false,
             note: "100% offline local models".into(),
+        },
+        ProviderPreset {
+            kind: ProviderKind::Vllm,
+            display_name: "vLLM (Local)".into(),
+            default_base_url: "http://127.0.0.1:8000/v1".into(),
+            requires_key: false,
+            recommended: false,
+            supports_live_chat: false,
+            note: "Local vLLM OpenAI-compatible server".into(),
         },
     ]
 }
@@ -163,5 +190,47 @@ mod tests {
                 .iter()
                 .any(|p| p.kind == ProviderKind::Ollama && !p.requires_key)
         );
+    }
+}
+
+// Borrow complete lines directly. Assemble fragmented bytes before decoding UTF-8.
+fn feed_lines(tail: &mut Vec<u8>, chunk: &[u8], mut emit: impl FnMut(&str) -> bool) {
+    for part in chunk.split_inclusive(|&byte| byte == b'\n') {
+        let Some(body) = part.strip_suffix(b"\n") else {
+            tail.extend_from_slice(part);
+            return;
+        };
+        let bytes = if tail.is_empty() {
+            body
+        } else {
+            tail.extend_from_slice(body);
+            tail.as_slice()
+        };
+        let line = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        let keep_reading = emit(&String::from_utf8_lossy(line));
+        tail.clear();
+        if !keep_reading {
+            break;
+        }
+    }
+}
+
+#[test]
+fn stream_lines_survive_every_chunk_boundary() {
+    let input = "data: caf\u{e9} \u{1f680}\r\n\nstop\nignored\n".as_bytes();
+    for split in 0..=input.len() {
+        let mut tail = Vec::new();
+        let mut lines = Vec::new();
+        for chunk in [&input[..split], &input[split..]] {
+            feed_lines(&mut tail, chunk, |line| {
+                lines.push(line.to_owned());
+                line != "stop"
+            });
+            if lines.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(lines, ["data: caf\u{e9} \u{1f680}", "", "stop"]);
+        assert!(tail.is_empty());
     }
 }

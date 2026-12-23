@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use zerodrag_llm::gemini::{GeminiLiveSession, LiveServerEvent};
 
-const LIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+const LIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const LIVE_SETUP_TIMEOUT: Duration = Duration::from_secs(4);
-const LIVE_TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(8);
+const LIVE_TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maintains a persistent Gemini Live WebSocket session across utterances,
 /// reconnecting only on credential/model changes or transport failures.
@@ -30,7 +30,7 @@ impl PersistentLiveSession {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.session.is_some()
+        self.session.as_ref().is_some_and(|s| !s.is_closed())
     }
 
     pub fn disconnect(&mut self) {
@@ -97,14 +97,30 @@ impl PersistentLiveSession {
             return Ok(String::new());
         }
 
-        self.ensure_connected(api_key, live_model).await?;
-
-        // Drain stale buffered events from the previous turn so a trailing
-        // turnComplete never prematurely ends the new turn.
-        if let Some(session) = self.session.as_mut() {
-            let _ = session.drain_pending_events();
+        let result = self.attempt(api_key, live_model, pcm16).await;
+        if let Err(error) = &result {
+            self.disconnect();
+            if retry_transport(error) {
+                let retry = self.attempt(api_key, live_model, pcm16).await;
+                if retry.is_err() {
+                    self.disconnect();
+                }
+                return retry;
+            }
         }
+        result
+    }
 
+    async fn attempt(&mut self, key: &str, model: &str, pcm16: &[i16]) -> Result<String, String> {
+        tokio::time::timeout(LIVE_CONNECT_TIMEOUT, self.ensure_connected(key, model))
+            .await
+            .map_err(|_| "Live connection/setup timed out".to_string())??;
+        tokio::time::timeout(LIVE_TRANSCRIPT_TIMEOUT, self.turn(pcm16))
+            .await
+            .map_err(|_| "Live transcription timed out".to_string())?
+    }
+
+    async fn turn(&mut self, pcm16: &[i16]) -> Result<String, String> {
         // Stream 200ms PCM16 chunks (3200 samples @ 16kHz) matching full-duplex cadence,
         // then signal audioStreamEnd so server VAD finalizes immediately.
         let send_result = if let Some(session) = self.session.as_mut() {
@@ -128,50 +144,46 @@ impl PersistentLiveSession {
         }
 
         let mut transcript = String::new();
-        let deadline = tokio::time::Instant::now() + LIVE_TRANSCRIPT_TIMEOUT;
-        while tokio::time::Instant::now() < deadline {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let event = match self.session.as_mut() {
-                Some(session) => tokio::time::timeout(remaining, session.next_event()).await,
-                None => break,
-            };
-            match event {
-                Ok(Some(Ok(LiveServerEvent::InputTranscription { text, finished }))) => {
-                    if !text.is_empty() {
-                        transcript = merge_transcript_chunk(&transcript, &text);
-                    }
-                    if finished && !transcript.trim().is_empty() {
-                        return Ok(crate::planner::normalize_transcript(&transcript));
-                    }
+        // A finished transcript is not a turn boundary. Only reuse the socket
+        // after the corresponding completion event has actually been consumed.
+        let session = self.session.as_mut().ok_or("live session closed")?;
+        while let Some(event) = session.next_event().await {
+            match event? {
+                LiveServerEvent::InputTranscription { text, .. } if !text.is_empty() => {
+                    transcript = merge_transcript_chunk(&transcript, &text);
                 }
-                Ok(Some(Ok(LiveServerEvent::ServerContent { turn_complete, .. }))) => {
-                    if turn_complete && !transcript.trim().is_empty() {
-                        return Ok(crate::planner::normalize_transcript(&transcript));
-                    }
+                LiveServerEvent::ServerContent {
+                    turn_complete: true,
+                    ..
+                } => {
+                    return Ok(crate::planner::normalize_transcript(&transcript));
                 }
-                Ok(Some(Err(e))) => {
-                    self.disconnect();
-                    return Err(e);
-                }
-                Ok(None) => {
-                    self.disconnect();
-                    break;
-                }
-                Err(_) => {
-                    self.disconnect();
-                    break;
-                }
-                _ => continue,
+                _ => {}
             }
         }
-
-        let cleaned = crate::planner::normalize_transcript(&transcript);
-        if cleaned.is_empty() {
-            Err("Gemini Live returned no transcript before timeout".to_string())
-        } else {
-            Ok(cleaned)
-        }
+        Err("live session closed".into())
     }
+}
+
+fn retry_transport(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "broken pipe",
+        "connection reset",
+        "live session closed",
+        "os error 109",
+        "os error 10054",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+}
+
+#[test]
+fn retry_only_transport_failures() {
+    assert!(retry_transport("IO: Broken pipe"));
+    assert!(retry_transport("live session closed"));
+    assert!(!retry_transport("quota exceeded"));
+    assert!(!retry_transport("Live transcription timed out"));
 }
 
 fn merge_transcript_chunk(current: &str, incoming: &str) -> String {

@@ -5,6 +5,10 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+#[cfg(target_os = "linux")]
+const RELEASE_BINARY: &str = "zerodrag-linux-x86_64";
+#[cfg(not(target_os = "linux"))]
+const RELEASE_BINARY: &str = "zerodrag.exe";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/GeekLuffy/ZeroDrag/releases/latest";
@@ -14,6 +18,7 @@ const ALLOWED_DOWNLOAD_HOSTS: &[&str] = &[
     "github.com",
     "objects.githubusercontent.com",
     "github-releases.githubusercontent.com",
+    "release-assets.githubusercontent.com",
 ];
 pub const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 100 * 1024 * 1024;
 const RELEASES_FALLBACK_URL: &str = "https://github.com/GeekLuffy/ZeroDrag/releases";
@@ -97,6 +102,7 @@ pub fn is_allowed_download_url(url: &str) -> bool {
 
 /// Parses a `SHA256SUMS.txt` line like `<64-hex>  zerodrag.exe` for the target filename.
 pub fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
+    let contents = contents.trim_start_matches('\u{feff}');
     if contents.trim().is_empty() {
         return None;
     }
@@ -128,6 +134,7 @@ pub fn parse_sha256sums(contents: &str, filename: &str) -> Option<String> {
 
 /// Removes a leftover `zerodrag.exe.old` created by a previous in-place update.
 pub fn cleanup_old_update_binary() {
+    #[cfg(not(target_os = "linux"))]
     if let Ok(exe) = std::env::current_exe() {
         let old = exe.with_extension("exe.old");
         let _ = std::fs::remove_file(old);
@@ -142,7 +149,8 @@ fn hex_upper(bytes: &[u8]) -> String {
 /// `SHA256SUMS.txt`, and swaps the running binary safely (`exe` -> `exe.old`, `exe.new` -> `exe`).
 pub async fn download_and_install_update() -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
         .user_agent(format!("ZeroDrag/{CURRENT_VERSION}"))
         .build()
         .map_err(|e| format!("update client error: {e}"))?;
@@ -172,13 +180,16 @@ pub async fn download_and_install_update() -> Result<String, String> {
     for asset in assets {
         let name = asset["name"].as_str().unwrap_or("");
         let url = asset["browser_download_url"].as_str().unwrap_or("");
-        if name.eq_ignore_ascii_case("zerodrag.exe") && is_allowed_download_url(url) {
+        if name.eq_ignore_ascii_case(RELEASE_BINARY) && is_allowed_download_url(url) {
             exe_url = Some(url.to_string());
         } else if name.eq_ignore_ascii_case("SHA256SUMS.txt") && is_allowed_download_url(url) {
             sums_url = Some(url.to_string());
         }
     }
 
+    #[cfg(target_os = "linux")]
+    let exe_url = exe_url.ok_or_else(|| format!("release missing {RELEASE_BINARY} asset"))?;
+    #[cfg(not(target_os = "linux"))]
     let exe_url = exe_url.ok_or_else(|| "release missing zerodrag.exe asset".to_string())?;
     let sums_url = sums_url.ok_or_else(|| "release missing SHA256SUMS.txt asset".to_string())?;
 
@@ -199,12 +210,20 @@ pub async fn download_and_install_update() -> Result<String, String> {
     if sums_text.trim().is_empty() {
         return Err("SHA256SUMS.txt is empty — update aborted".to_string());
     }
+    #[cfg(not(target_os = "linux"))]
     let expected_hash = parse_sha256sums(&sums_text, "zerodrag.exe")
         .ok_or_else(|| "SHA256SUMS.txt has no valid hash for zerodrag.exe".to_string())?;
+    #[cfg(target_os = "linux")]
+    let expected_hash = parse_sha256sums(&sums_text, RELEASE_BINARY)
+        .ok_or_else(|| format!("SHA256SUMS.txt has no valid hash for {RELEASE_BINARY}"))?;
 
     let current_exe =
         std::env::current_exe().map_err(|e| format!("cannot locate current executable: {e}"))?;
+    #[cfg(target_os = "linux")]
+    let new_path = current_exe.with_extension(format!("zerodrag-{}.new", std::process::id()));
+    #[cfg(not(target_os = "linux"))]
     let new_path = current_exe.with_extension("exe.new");
+    #[cfg(not(target_os = "linux"))]
     let old_path = current_exe.with_extension("exe.old");
 
     let exe_resp = client
@@ -226,6 +245,17 @@ pub async fn download_and_install_update() -> Result<String, String> {
     }
     let mut stream = exe_resp.bytes_stream();
 
+    #[cfg(target_os = "linux")]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&new_path)
+            .map_err(|e| format!("write failed: {e}"))?
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut file = std::fs::File::create(&new_path).map_err(|e| format!("write failed: {e}"))?;
     let mut hasher = Sha256::new();
     let mut total_bytes: u64 = 0;
@@ -268,21 +298,34 @@ pub async fn download_and_install_update() -> Result<String, String> {
         return Err("SHA-256 verification failed — update aborted".into());
     }
 
-    let _ = std::fs::remove_file(&old_path);
-    std::fs::rename(&current_exe, &old_path)
-        .map_err(|e| format!("cannot move current binary aside: {e}"))?;
-    if let Err(e) = std::fs::rename(&new_path, &current_exe) {
-        let rollback_err = std::fs::rename(&old_path, &current_exe).err();
-        let _ = std::fs::remove_file(&new_path);
-        return match rollback_err {
-            Some(rb) => Err(format!(
-                "cannot install new binary ({e}); rollback from {} failed ({rb})",
-                old_path.display()
-            )),
-            None => Err(format!("cannot install new binary: {e}")),
-        };
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let installed = std::fs::set_permissions(&new_path, std::fs::Permissions::from_mode(0o755))
+            .and_then(|_| std::fs::rename(&new_path, &current_exe));
+        if let Err(err) = installed {
+            let _ = std::fs::remove_file(&new_path);
+            return Err(format!("cannot install Linux update: {err}"));
+        }
+        let _ = crate::linux::UPDATED_EXE.set(current_exe);
     }
-
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = std::fs::remove_file(&old_path);
+        std::fs::rename(&current_exe, &old_path)
+            .map_err(|e| format!("cannot move current binary aside: {e}"))?;
+        if let Err(e) = std::fs::rename(&new_path, &current_exe) {
+            let rollback_err = std::fs::rename(&old_path, &current_exe).err();
+            let _ = std::fs::remove_file(&new_path);
+            return match rollback_err {
+                Some(rb) => Err(format!(
+                    "cannot install new binary ({e}); rollback from {} failed ({rb})",
+                    old_path.display()
+                )),
+                None => Err(format!("cannot install new binary: {e}")),
+            };
+        }
+    }
     Ok(format!("Updated to {tag}. Restart ZeroDrag to apply."))
 }
 
@@ -463,6 +506,9 @@ mod tests {
             "https://github-releases.githubusercontent.com/123/zerodrag.exe"
         ));
         assert!(is_allowed_download_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset-123/zerodrag.exe"
+        ));
+        assert!(is_allowed_download_url(
             "https://objects.githubusercontent.com:443/123/zerodrag.exe"
         ));
 
@@ -491,10 +537,24 @@ mod tests {
             ),
             None
         );
-        let with_comments = "\n# release checksums\n\nbac42b740783c7ee7141a91de205b1735816a4e7d02f0ca994ebef9a5409d2a9 *./zerodrag.exe\n";
+        let with_comments = "\u{feff}\n# release checksums\n\nbac42b740783c7ee7141a91de205b1735816a4e7d02f0ca994ebef9a5409d2a9 *./zerodrag.exe\n";
         assert_eq!(
             parse_sha256sums(with_comments, "zerodrag.exe"),
             Some("BAC42B740783C7EE7141A91DE205B1735816A4E7D02F0CA994EBEF9A5409D2A9".into())
         );
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_checksums_select_the_linux_asset() {
+    let digest = "a".repeat(64);
+    let sums = format!(
+        "{}  zerodrag.exe\n{digest}  zerodrag-linux-x86_64\n",
+        "b".repeat(64)
+    );
+    assert_eq!(
+        parse_sha256sums(&sums, RELEASE_BINARY),
+        Some(digest.to_uppercase())
+    );
 }
