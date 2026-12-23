@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use zerodrag_core::{ActionCommand, InputInjector, UiaProvider};
+#[cfg(windows)]
 use zerodrag_win::capture::{DxgiScreenCapture, redact_password_rects};
 use zerodrag_win::hooks::SafetyHookState;
 use zerodrag_win::input::WinInputInjector;
@@ -24,6 +25,7 @@ async fn win_uia_provider_snapshot_foreground_returns_cleanly() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn dxgi_capture_redacts_password_rect_in_synthetic_bgra_buffer() {
     let width: u32 = 64;
@@ -99,6 +101,7 @@ async fn safety_hook_abort_blocks_click_and_reset_restores_clean_state() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn dxgi_capture_redacts_multiple_adjacent_and_offscreen_password_rects() {
     let width: u32 = 80;
@@ -162,6 +165,7 @@ fn dxgi_capture_redacts_multiple_adjacent_and_offscreen_password_rects() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn uia_sanitize_redacts_multiple_password_elements_and_preserves_siblings() {
     use zerodrag_core::UiElement;
