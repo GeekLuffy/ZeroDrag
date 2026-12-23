@@ -136,10 +136,10 @@
           <span id="heroReleasePillText">Open Source · MIT · v1.4.0</span>
         </a>
 
-        <h1>Talk. It drives <span class="accent-text">Windows.</span></h1>
+        <h1>Talk. It drives <span class="accent-text">Windows &amp; Linux.</span></h1>
         <p class="lead lead-center">
-          Pure-Rust Windows&nbsp;11 voice-and-screen desktop agent.
-          Sub-50&nbsp;ms local fast-path, Right&nbsp;Ctrl push-to-talk, and DPAPI-encrypted BYOK. Zero Python or Docker.
+          Pure-Rust Windows&nbsp;11 &amp; Linux&nbsp;x86_64 voice-and-screen desktop agent.
+          Sub-50&nbsp;ms local fast-path, Right&nbsp;Ctrl push-to-talk, and vault-encrypted BYOK. Zero Docker.
         </p>
 
         <div class="hero-ctas hero-ctas-center">
@@ -159,10 +159,10 @@
         </div>
 
         <div class="hero-meta-strip" aria-label="Release highlights">
-          <span>Windows 11 · 64-bit</span>
-          <span data-exe-size="portable">~5.5 MB portable .exe</span>
-          <span>No Python or Docker</span>
-          <span>DPAPI BYOK + Ollama</span>
+          <span>Windows 11 + Linux x86_64</span>
+          <span data-exe-size="portable">~5.6 MB Win · ~7.1 MB Linux</span>
+          <span>2-Slot Fast/Smart Routing</span>
+          <span>Vault BYOK + Ollama</span>
         </div>
       </div>
 
@@ -840,7 +840,7 @@
         <div class="dl-head">
           <h2>Download ZeroDrag</h2>
           <p class="section-sub">
-            Free and open-source under the MIT License. Available now for Windows&nbsp;11 — macOS and Linux coming soon.
+            Free and open-source under the MIT License. Available now for Windows&nbsp;11 and Linux&nbsp;x86_64 — macOS coming soon.
           </p>
         </div>
 
@@ -879,18 +879,26 @@
             </div>
           </article>
 
-          <!-- Linux -->
-          <article class="dl-card dl-soon spotlight">
-            <div class="dl-icon" aria-hidden="true">
+          <!-- Linux (Active) -->
+          <article class="dl-card dl-card-primary spotlight">
+            <div class="dl-icon dl-icon-active" aria-hidden="true">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect x="3" y="4" width="18" height="16" rx="3"/>
                 <path d="M7 9l3 3-3 3M12 15h5"/>
               </svg>
             </div>
             <h3>Linux</h3>
-            <p class="dl-req">Wayland &amp; X11 · x86-64</p>
-            <span class="dl-btn dl-btn-disabled" aria-disabled="true">Coming soon</span>
-            <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/issues" target="_blank" rel="noreferrer">Follow roadmap</a>
+            <p class="dl-req">X11 &amp; Wayland (Sway/Hyprland) · x86_64</p>
+            <a class="dl-btn dl-btn-active" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag-linux-x86_64">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12m0 0l-5-5m5 5l5-5M5 21h14"/>
+              </svg>
+              Download Linux x64
+            </a>
+            <div class="dl-sublinks">
+              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noreferrer">SHA-256 Checksum</a>
+              <a class="dl-sublink" href="https://github.com/GeekLuffy/ZeroDrag#linux-x86_64" target="_blank" rel="noreferrer">Linux setup guide</a>
+            </div>
           </article>
         </div>
 
@@ -903,9 +911,13 @@
             <a id="releaseNotesLink" href="https://github.com/GeekLuffy/ZeroDrag/releases/latest" target="_blank" rel="noreferrer">Release notes (v1.4.0)</a>
             <span>·</span>
             <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noreferrer">Checksums</a>
+            <span>·</span>
+            <a href="https://www.virustotal.com/gui/file/f6db28eaa9c4a41db9b4c141de6e2bfc13a67f3e5ad50b960547351821588270" target="_blank" rel="noreferrer">VirusTotal (Win)</a>
+            <span>·</span>
+            <a href="https://www.virustotal.com/gui/file/e94406f14f09a22fa3164b89d5a6e2a1554a42ae20ad0598a081d2ec0f01f50a" target="_blank" rel="noreferrer">VirusTotal (Linux)</a>
           </p>
           <div class="verify-inline dl-verify">
-            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # 2f70daeb...089e552c5</code>
+            <code id="shaBox">Get-FileHash .\zerodrag.exe -Algorithm SHA256  # f6db28ea...1588270</code>
             <button class="copy-btn" type="button" data-copy-target="shaBox">Copy</button>
           </div>
         </div>
@@ -921,7 +933,7 @@
             <img src="./logo.svg" alt="" width="20" height="20" />
             <span>ZeroDrag</span>
           </a>
-          <p class="footer-desc">Free, open-source voice and screen control for Windows&nbsp;11. One small native app, zero tracking.</p>
+          <p class="footer-desc">Free, open-source voice and screen control for Windows&nbsp;11 &amp; Linux. One small native app, zero tracking.</p>
           <span class="mono-dim">MIT License &middot; Built with Rust</span>
         </div>
 
