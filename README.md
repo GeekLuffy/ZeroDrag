@@ -11,25 +11,25 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/GeekLuffy/ZeroDrag?style=flat-square&labelColor=242426&color=f5b041)](https://github.com/GeekLuffy/ZeroDrag/stargazers)
 
-<h1>ZeroDrag — Open-Source OpenAI Skydive Alternative for Windows</h1>
-<h3>Talk. It drives Windows.</h3>
-<p>A fast, open-source <strong>Windows 11 &amp; Linux x86_64 alternative to OpenAI Skydive</strong> — a voice-and-screen <strong>desktop computer-use agent</strong> compiled to a <strong>single ~5.5 MB pure-Rust Windows executable (~7.1 MB Linux)</strong>.<br />Local &lt;50 ms fast-path, BYOK &amp; offline Ollama support, pre-JPEG password redaction, and a built-in MCP server.</p>
+<h1>ZeroDrag — Open-Source OpenAI Skydive Alternative for Windows &amp; Linux</h1>
+<h3>Talk. It drives Windows &amp; Linux.</h3>
+<p>A fast, open-source <strong>Windows 11 &amp; Linux x86_64 alternative to OpenAI Skydive</strong> — a voice-and-screen <strong>desktop computer-use agent</strong> compiled to a <strong>single ~5.6 MB pure-Rust Windows executable (~7.1 MB Linux)</strong>.<br />Local &lt;50 ms fast-path, 2-slot Fast/Smart model routing, BYOK &amp; offline Ollama support, pre-JPEG password redaction, and a built-in MCP server.</p>
 
 <p>
-  <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download zerodrag.exe</strong></a> ·
+  <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download Windows (.exe)</strong></a> ·
+  <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag-linux-x86_64"><strong>Download Linux (x86_64)</strong></a> ·
   <a href="https://zerodrag.pro"><strong>Website</strong></a> ·
   <a href="#why-zerodrag">Why ZeroDrag</a> ·
-  <a href="#architecture">Architecture</a> ·
   <a href="#features">Features</a> ·
   <a href="#safety">Safety</a> ·
-  <a href="#providers">Providers</a> ·
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#linux-x86_64">Linux</a> ·
   <a href="#mcp-server-mode">MCP</a>
 </p>
 
 <br />
 
-<img src="assets/zerodrag-demo.gif" alt="ZeroDrag live demo — voice command, cursor automation, pre-JPEG password redaction, and 7.3 MB Rust binary" width="840" />
+<img src="assets/zerodrag-demo.gif" alt="ZeroDrag v1.4.0 UI walkthrough — Midnight Dark &amp; Porcelain Light themes, local fast-path execution, Usage &amp; Savings Ledger, and 2-slot Fast/Smart model routing" width="840" />
 
 </div>
 
@@ -43,7 +43,7 @@ Most desktop agents ship hundreds of megabytes of Python environments, browser c
 | :--- | :--- | :--- | :--- |
 | **Platform** | macOS first (Pro rollout) | Cross-platform wrapper | **Windows 11 & Linux x86_64 native** |
 | **Pricing & License** | $100–$500/mo Pro (closed) | Varies | **Free, MIT open source** |
-| **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **~5.5 MB Windows `.exe` / ~7.1 MB Linux** |
+| **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **~5.6 MB Windows `.exe` / ~7.1 MB Linux** |
 | **Common commands** | Cloud round-trip | Cloud LLM round-trip | **Local `<50 ms` fast-path** (0 API calls) |
 | **Models** | OpenAI only | Usually 1–2 providers | **BYOK + Local (Ollama / LM Studio / vLLM)** |
 | **API key storage** | Account-bound | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
@@ -79,8 +79,9 @@ ZeroDrag is a single native binary organized as a clean **6-crate Cargo workspac
 - **Background Mode, Private Capture & Excluded Apps** — Toggle **Background mode** in Settings to send clicks without hijacking your physical mouse pointer *(mutually exclusive with cursor glide)*, enable **Private capture** to mask everything outside the active window, and add **Excluded apps** to redact sensitive windows on every frame.
 - **Saved Routines, Per-App Notes & Aliases** — Manage **Excluded apps**, **Per-app notes**, and **Custom aliases** in **Privacy & Rules**, auto-record successful tasks into `routines.json`, create/preview routines on **`Ctrl+4`**, and launch top 3 pinned routines right from Command.
 - **Usage & Savings Ledger (`Ctrl+2`)** — Built-in token, cost, and local fast-path savings dashboard with per-model breakdown, frame-skip counts, and disk log tailing/search (`tail_logs` / `open_log_dir`).
-- **In-App Streaming Auto-Updater & Interactive Onboarding** — Bottom-right update toast with release notes, HTTPS/SHA-256 verified streaming updates (`100 MiB` cap), one-click **Restart Now** (`relaunch_app`), interactive 3-step setup guide with safe **Dry-Run** default, and `zerodrag.exe --doctor` readiness checks including a 20-token API ping.
-- **Customizable Workspace & Compact HUD** — Dark & light themes with true window transparency (`70%–100%`), CSS `zoom` UI scale (`90%–110%`), compact/comfortable density, 5 AA-contrast accent colors, system tray support, Dynamic Island status/approval pill, and an always-on-top **`Ctrl+H`** compact capsule HUD.
+- **Two-Slot Fast / Smart Routing & Live `/models` Picker** — Run a fast model for normal steps with automatic smart-model fallback after repeated failures, fetch live model IDs in **`Ctrl+3`** (including Ollama, LM Studio, and vLLM), cache static system prompts, and abort in-flight LLM calls within **25 ms**.
+- **In-App Streaming Auto-Updater & Interactive Onboarding** — Bottom-right update toast with release notes, HTTPS/SHA-256 verified streaming updates (`100 MiB` cap), one-click **Restart Now** (`relaunch_app`), centered frosted-glass Welcome modal + **5-step interactive Spotlight UI Tour** with safe **Dry-Run** default, and `zerodrag --doctor` readiness checks including a 20-token API ping.
+- **Midnight Dark & Porcelain Light Themes** — Layered dark surface ladder with ambient mesh gradients, refined Porcelain light mode, Settings sidebar search, true window transparency (`70%–100%`), CSS `zoom` UI scale (`90%–110%`), compact/comfortable density, 5 AA-contrast accents, system tray support, Dynamic Island approval pill, and an always-on-top **`Ctrl+H`** compact capsule HUD.
 
 ---
 
@@ -126,8 +127,8 @@ Bring your own API key (**BYOK**) or run completely offline. Keys are encrypted 
 
 ### Option 1: Download the Binary (Recommended)
 
-1. Download the latest [`zerodrag.exe`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe) (Windows 11 x64).
-2. *(Optional)* Verify integrity against [`SHA256SUMS.txt`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt):
+1. Download the latest [`zerodrag.exe`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe) (Windows 11 x64, `5.6 MB`) or [`zerodrag-linux-x86_64`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag-linux-x86_64) (Linux x64, `7.1 MB`).
+2. *(Optional)* Verify integrity against [`SHA256SUMS.txt`](https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/SHA256SUMS.txt) or inspect the VirusTotal scan reports ([Windows](https://www.virustotal.com/gui/file/f6db28eaa9c4a41db9b4c141de6e2bfc13a67f3e5ad50b960547351821588270) · [Linux](https://www.virustotal.com/gui/file/e94406f14f09a22fa3164b89d5a6e2a1554a42ae20ad0598a081d2ec0f01f50a)):
    ```powershell
    Get-FileHash .\zerodrag.exe -Algorithm SHA256
    ```
@@ -254,6 +255,18 @@ Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local f
 
 - `zerodrag_list_windows` · `zerodrag_snapshot_uia` · `zerodrag_fast_action` · `office_read_csv`
 - `gmail_list_threads` · `gmail_get_message` · `gmail_create_draft` · `sheets_read_range` · `sheets_update_range`
+
+Register ZeroDrag in one command (Windows & Linux):
+
+```sh
+zerodrag connect claude-code
+zerodrag connect codex
+zerodrag connect cursor
+zerodrag connect opencode
+zerodrag connect antigravity
+```
+
+Or add it manually to your MCP client config:
 
 ```json
 {

@@ -71,8 +71,8 @@
 
     <!-- Title & Subtitle -->
     <text x="218" y="106" class="title">ZeroDrag</text>
-    <text x="218" y="138" class="sub">Windows-native voice &amp; screen agent in Pure Rust.</text>
-    <text x="218" y="162" class="mono" fill="#666666">0-API Local Fast-Path · UIA Delta Snapshots · DPAPI Vault · MCP Server</text>
+    <text x="218" y="138" class="sub">Windows &amp; Linux voice &amp; screen agent in Pure Rust.</text>
+    <text x="218" y="162" class="mono" fill="#666666">0-API Local Fast-Path · 2-Slot Routing · Vault BYOK · MCP Server</text>
 
     <!-- Dynamic Island Live Preview Pill -->
     <rect x="54" y="198" width="772" height="38" rx="19" class="pill"/>
