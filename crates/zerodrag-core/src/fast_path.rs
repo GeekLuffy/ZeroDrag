@@ -1216,6 +1216,11 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
             };
             format!("window_snap \"{label}\"")
         }
+        #[cfg(target_os = "linux")]
+        ActionCommand::RunShell { script } => format!(
+            "run_sh \"{}\"",
+            script.replace('\\', "\\\\").replace('"', "\\\"")
+        ),
         ActionCommand::RunPowershellSafe { script } => format!("run_ps \"{script}\""),
         ActionCommand::Wait { ms } => format!("wait {ms}"),
         ActionCommand::AskUser { question } => format!("ask \"{question}\""),

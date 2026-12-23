@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "targets": ["deb"],
+    "shortDescription": "Voice and screen automation for Linux desktops"
+  }
+}

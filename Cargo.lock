@@ -6330,6 +6330,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "toml",
  "windows 0.62.2",
  "zerodrag-core",
  "zerodrag-llm",
@@ -6387,6 +6388,8 @@ version = "1.3.1"
 dependencies = [
  "async-trait",
  "bytes",
+ "libc",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

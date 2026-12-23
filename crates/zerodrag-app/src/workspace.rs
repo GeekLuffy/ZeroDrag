@@ -17,6 +17,20 @@ const MAX_ERROR_BODY_LEN: usize = 500;
 /// Reads the Google Workspace OAuth2 access token from Windows Credential Manager (DPAPI).
 pub fn read_google_oauth_token() -> Result<String, String> {
     let target = vault::target_name(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE);
+    #[cfg(target_os = "linux")]
+    {
+        let token =
+            vault::read_secret(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE).map_err(|err| {
+                format!("Google Workspace token unavailable in Secret Service ({target}): {err}")
+            })?;
+        if token.trim().is_empty() {
+            return Err(format!(
+                "Empty Google Workspace token in Secret Service ({target})"
+            ));
+        }
+        Ok(token.trim().to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
     match vault::read_secret(GOOGLE_VAULT_PROVIDER, GOOGLE_VAULT_PROFILE) {
         Ok(token) if token.trim().is_empty() => Err(format!(
             "Google Workspace OAuth2 access token is empty in Windows Credential Manager (target: {target}). Store a valid access token before calling Google Workspace tools."
@@ -128,6 +142,9 @@ fn parse_csv_records(input: &str) -> Vec<Vec<String>> {
 /// Safe local headless CSV reader returning `{ headers, rows, truncated }`.
 /// `max_rows` is clamped to at most 200 data rows.
 pub fn office_read_csv(path: &str, max_rows: usize) -> Result<Value, String> {
+    #[cfg(target_os = "linux")]
+    let home = std::env::home_dir().ok_or("Missing home directory")?;
+    #[cfg(not(target_os = "linux"))]
     let home = std::env::var_os("USERPROFILE")
         .map(std::path::PathBuf::from)
         .ok_or("Missing user profile")?;

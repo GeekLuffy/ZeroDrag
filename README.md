@@ -150,6 +150,91 @@ cargo build --release -p zerodrag-app
 
 ---
 
+## Linux x86_64
+
+Linux support is pending native CI and desktop validation. The Tauri desktop,
+CLI and MCP server share the same Linux backends. Run as your normal desktop
+user. The Windows-only GPUI experiment is outside the Linux build.
+
+### Build on Ubuntu
+
+Install a current stable Rust toolchain and the following packages.
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev \
+  libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxcb1-dev libxdo-dev libssl-dev \
+  python3-gi gir1.2-atspi-2.0 python3-pil python3-xlib libsecret-tools libgtk-3-bin \
+  xdg-utils xdotool xclip gstreamer1.0-tools gstreamer1.0-plugins-base \
+  gstreamer1.0-plugins-good gstreamer1.0-x
+cargo build --locked --release -p zerodrag-app
+./target/release/zerodrag --doctor
+./target/release/zerodrag
+```
+
+The first Linux build resolves a separate CPAL 0.15.3 worker manifest and embeds
+the worker into the executable. Its transitive dependency versions are separate
+from the root lockfile. Microphone input is downmixed and resampled to 16 kHz
+mono PCM16. If the worker cannot start, the app tries `pw-record`, `parec` and
+`arecord` from pipewire-bin, pulseaudio-utils and alsa-utils. Install `wpctl`
+or `pactl` for volume commands. Secret storage requires an unlocked Secret
+Service provider such as GNOME Keyring or compatible KWallet on session D-Bus.
+There is no plaintext key fallback.
+
+### Desktop requirements
+
+- X11 uses EWMH, Xlib and xdotool. GStreamer ximagesrc uses MIT-SHM when
+  available, with Pillow XCB as a fallback. Window selection requires an
+  unambiguous match.
+- Wayland capture targets Sway with swaymsg or Hyprland with hyprctl.
+  Install grim, wl-clipboard, wtype and ydotool 1.x. Pointer input requires
+  a running ydotoold with an accessible socket. Other compositors may only
+  support a subset of commands. Capture refuses unknown foreground identity
+  and unsupported nonzero virtual desktop origins.
+- Enable desktop accessibility and AT-SPI in the controlled application.
+  Missing accessibility data can yield an empty control list. Capture stops
+  when the foreground privacy scan fails. Password masking depends on the
+  application exposing accurate roles and bounds.
+- Double Esc stops execution and Right Ctrl is push-to-talk. X11 can use
+  XCB for these keys. On Wayland the physical keyboard must already be
+  readable through evdev. Check `--doctor` before driving. Use Stop in the
+  main window if global shortcuts are unavailable.
+- Physical F8 confirmation requires access to a nonvirtual keyboard through
+  evdev even on X11. The focused app also sees that key. Do not run ZeroDrag
+  as root or grant broad input access to bypass this restriction. The Linux
+  `run_sh` action uses /bin/sh -c and always requires Tier 3 review.
+  Background mode rejects inputs that would affect the foreground.
+
+### Files and integrations
+
+Configuration and routines live in `$XDG_CONFIG_HOME/zerodrag` (normally
+`~/.config/zerodrag`). Logs and usage live in `$XDG_DATA_HOME/zerodrag/logs`
+(normally `~/.local/share/zerodrag/logs`). Install the binary at a stable
+location before running `zerodrag connect <client>`.
+
+| Client | Default Linux configuration |
+| --- | --- |
+| claude-code | `~/.claude.json` (honors CLAUDE_CONFIG_DIR) |
+| codex | `~/.codex/config.toml` (honors CODEX_HOME) |
+| cursor | `~/.cursor/mcp.json` |
+| opencode | `$XDG_CONFIG_HOME/opencode/opencode.json` |
+| antigravity | `~/.gemini/antigravity/mcp_config.json` |
+
+Registration refuses conflicting entries and unsupported JSON with comments.
+The Linux release asset is `zerodrag-linux-x86_64`. Verify its entry in
+`SHA256SUMS.txt` and set the executable bit before first use. In-place updates
+require a writable install directory.
+
+### Linux validation
+
+Run `cargo test --locked -- --skip credential` and
+`ZERODRAG_TEST_XVFB=1 xvfb-run -a /usr/bin/python3 -I crates/zerodrag-win/src/linux/test_desktop.py`
+with xvfb and xauth installed. Only set that environment variable inside a
+disposable Xvfb session. The test sets EWMH properties on the virtual root.
+On real X11 and Wayland sessions, check focus, redaction using dummy data,
+input cancellation, microphone reconnect, physical confirmation, keyring
+persistence and an update/relaunch in a disposable install directory.
+
 ## Shortcuts
 
 | Shortcut | Action |

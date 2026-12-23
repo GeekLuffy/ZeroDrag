@@ -691,7 +691,7 @@ fn merge_server(root: &mut Value, target: &str, exe: &str) -> Result<bool, Strin
                 .unwrap()
                 .values()
                 .any(|v| v.get("type").is_some());
-        let servers = if legacy {
+        let servers = if legacy || (cfg!(target_os = "linux") && mcp.get("servers").is_none()) {
             mcp
         } else {
             section(mcp, "servers")?
@@ -713,6 +713,54 @@ fn merge_server(root: &mut Value, target: &str, exe: &str) -> Result<bool, Strin
     Ok(true)
 }
 
+#[cfg(target_os = "linux")]
+fn json_config(source: Option<&[u8]>, target: &str, exe: &str) -> Result<Option<Vec<u8>>, String> {
+    let mut root = match source {
+        None => json!({}),
+        Some(raw) => serde_json::from_slice(raw)
+            .map_err(|_| "Existing config is not plain JSON. Left it unchanged.")?,
+    };
+    if !merge_server(&mut root, target, exe)? {
+        return Ok(None);
+    }
+    serde_json::to_vec_pretty(&root)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn codex_config(raw: &[u8], exe: &str) -> Result<Option<Vec<u8>>, String> {
+    // Append a new table without reformatting the user's comments or unrelated settings.
+    let source = std::str::from_utf8(raw).map_err(|_| "Codex config must be UTF-8")?;
+    let parse = |text: &str| {
+        toml::from_str::<toml::Table>(text).map_err(|_| "Invalid Codex config. Left it unchanged.")
+    };
+    let root = parse(source)?;
+    let command = toml::Value::String(exe.into());
+    let args = toml::Value::Array(vec![toml::Value::String("--mcp".into())]);
+    if let Some(entry) = root.get("mcp_servers").and_then(|s| s.get("zerodrag")) {
+        if entry.get("command") == Some(&command) && entry.get("args") == Some(&args) {
+            return Ok(None);
+        }
+        return Err("A different ZeroDrag entry already exists. No changes made.".into());
+    }
+    let updated = format!("{source}\n[mcp_servers.zerodrag]\ncommand = {command}\nargs = {args}\n");
+    parse(&updated)?;
+    Ok(Some(updated.into_bytes()))
+}
+
+#[cfg(all(target_os = "linux", test))]
+#[test]
+fn codex_registration_preserves_comments_and_rejects_conflicts() {
+    let original = b"# existing\nmodel = 'test'\n";
+    let path = "/home/user/path with spaces/zerodrag";
+    let out = codex_config(original, path).unwrap().unwrap();
+    assert!(out.starts_with(original));
+    assert!(codex_config(&out, path).unwrap().is_none());
+    assert!(codex_config(&out, "another").is_err());
+    assert!(codex_config(b"broken =", path).is_err());
+}
+
 fn register_file(path: &std::path::Path, target: &str, exe: &str) -> Result<(), String> {
     use std::fs;
     use std::io::Write;
@@ -722,23 +770,44 @@ fn register_file(path: &std::path::Path, target: &str, exe: &str) -> Result<(), 
         Err(e) => Err(e.to_string()),
     };
     let source = read()?;
+    #[cfg(target_os = "linux")]
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        return Err("MCP config is a symbolic link. Left it unchanged.".into());
+    }
+    #[cfg(target_os = "linux")]
+    let bytes = if target == "codex" {
+        codex_config(source.as_deref().unwrap_or_default(), exe)?
+    } else {
+        json_config(source.as_deref(), target, exe)?
+    };
+    #[cfg(target_os = "linux")]
+    let Some(bytes) = bytes else { return Ok(()) };
+    #[cfg(not(target_os = "linux"))]
     let mut root: Value = match &source {
         None => json!({}),
         Some(bytes) => serde_json::from_slice(bytes)
             .map_err(|_| "Existing config is not plain JSON. Left it unchanged.")?,
     };
+    #[cfg(not(target_os = "linux"))]
     if !merge_server(&mut root, target, exe)? {
         return Ok(());
     }
     let parent = path.parent().ok_or("Missing config directory")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let tmp = parent.join(format!(".zerodrag-{}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new()
+    let mut options = fs::OpenOptions::new();
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
         .write(true)
         .create_new(true)
         .open(&tmp)
         .map_err(|e| e.to_string())?;
     let result = (|| {
+        #[cfg(not(target_os = "linux"))]
         let bytes = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
@@ -760,6 +829,7 @@ pub fn connect(target: &str) -> Result<(), String> {
     let exe = exe
         .to_str()
         .ok_or("Executable path must be valid Unicode")?;
+    #[cfg(not(target_os = "linux"))]
     let path = match target {
         "claude-code" | "codex" => {
             let mut cmd =
@@ -787,6 +857,14 @@ pub fn connect(target: &str) -> Result<(), String> {
             );
         }
     };
+    #[cfg(target_os = "linux")]
+    let mut path = {
+        crate::linux::client_path(
+            target,
+            &std::env::home_dir().ok_or("Missing home directory")?,
+        )?
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut path = std::env::home_dir()
         .ok_or("Missing home directory")?
         .join(path);
@@ -809,6 +887,9 @@ fn registration_preserves_other_servers_and_refuses_conflicts() {
         assert!(!merge_server(&mut cfg, target, "app path").unwrap());
         assert!(merge_server(&mut cfg, target, "another path").is_err());
         if target == "opencode" {
+            #[cfg(target_os = "linux")]
+            assert_eq!(cfg["mcp"]["zerodrag"]["command"][1], "--mcp");
+            #[cfg(not(target_os = "linux"))]
             assert_eq!(cfg["mcp"]["servers"]["zerodrag"]["command"][1], "--mcp");
         } else {
             assert_eq!(cfg["mcpServers"]["zerodrag"]["args"][0], "--mcp");

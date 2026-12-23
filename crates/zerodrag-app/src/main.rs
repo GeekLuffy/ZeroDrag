@@ -2,6 +2,8 @@
 
 mod config;
 mod doctor;
+#[cfg(target_os = "linux")]
+mod linux;
 mod live;
 mod mcp;
 mod models;
@@ -25,7 +27,7 @@ use zerodrag_core::{
 use zerodrag_llm::gemini::{DEFAULT_GEMINI_MODEL, GeminiClient};
 use zerodrag_llm::{ProviderKind, default_presets};
 use zerodrag_win::audio::WasapiCaptureHandle;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use zerodrag_win::hooks::HookHandle;
 use zerodrag_win::hooks::SafetyHookState;
 use zerodrag_win::input::WinInputInjector;
@@ -179,10 +181,30 @@ async fn get_bootstrap_state(
         .unwrap_or_else(|_| "Guide".to_string());
     let cfg = state.planner_config.read().await.clone();
 
+    #[cfg(target_os = "linux")]
+    let stored_keys = blocking(|| {
+        let mut providers = std::collections::HashSet::new();
+        for p in default_presets() {
+            let id = provider_vault_id(&p.kind);
+            match vault::read_secret(id, "default") {
+                Ok(key) if !key.trim().is_empty() => {
+                    providers.insert(id);
+                }
+                // Stop probing the same inaccessible service for every provider.
+                Err(vault::VaultError::Os(_)) => break,
+                _ => {}
+            }
+        }
+        Ok(providers)
+    })
+    .await?;
     let providers = default_presets()
         .into_iter()
         .map(|p| {
             let vid = provider_vault_id(&p.kind);
+            #[cfg(target_os = "linux")]
+            let has_key = stored_keys.contains(vid);
+            #[cfg(not(target_os = "linux"))]
             let has_key = vault::read_secret(vid, "default")
                 .map(|k| !k.trim().is_empty())
                 .unwrap_or(false);
@@ -538,6 +560,14 @@ async fn save_provider_key(
             GeminiClient::new(&trimmed, DEFAULT_GEMINI_MODEL).map_err(|e| e.to_string())?;
         client.verify_key().await.map_err(|e| e.to_string())?;
     }
+    #[cfg(target_os = "linux")]
+    {
+        let key = trimmed.clone();
+        let vid = provider_vault_id(&kind);
+        blocking(move || vault::write_secret(vid, "default", &key).map_err(|e| e.to_string()))
+            .await?;
+    }
+    #[cfg(not(target_os = "linux"))]
     vault::write_secret(provider_vault_id(&kind), "default", &trimmed)
         .map_err(|e| format!("DPAPI vault save failed: {e}"))?;
 
@@ -719,7 +749,19 @@ fn open_log_dir() -> Result<(), String> {
             .map_err(|e| format!("failed to open log dir: {e}"))?;
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map(|mut child| {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            })
+            .map_err(|e| format!("failed to open log dir: {e}"))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err("open_log_dir is only supported on Windows".to_string())
     }
@@ -752,6 +794,9 @@ async fn install_update() -> Result<String, String> {
 #[tauri::command]
 fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate executable: {e}"))?;
+    #[cfg(target_os = "linux")]
+    let launch_path = linux::UPDATED_EXE.get().cloned().unwrap_or(exe);
+    #[cfg(not(target_os = "linux"))]
     let launch_path = if exe
         .extension()
         .and_then(|e| e.to_str())
@@ -861,13 +906,22 @@ fn require_hooks(safety: &Arc<SafetyHookState>) -> HookHandle {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn require_hooks(safety: &Arc<SafetyHookState>) -> Option<HookHandle> {
+    HookHandle::spawn(Arc::clone(safety)).map_err(|err| {
+        let message = format!("Global Esc x2, Right Ctrl and F8 unavailable: {err}. Use the on-screen Stop button.");
+        eprintln!("{message}");
+        runtime::append_log("WARN", &message);
+    }).ok()
+}
+
 fn run_mcp() {
     let Ok(rt) = tokio::runtime::Runtime::new() else {
         eprintln!("Failed to initialize Tokio runtime");
         return;
     };
     let safety_state = SafetyHookState::new();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let _hooks = require_hooks(&safety_state);
     let user_cfg = config::load_user_config();
     let mode = if user_cfg.background_mode {
@@ -889,13 +943,16 @@ fn run_headless_demo(goal: String) {
         let api_key = match vault::read_secret("gemini", "default") {
             Ok(key) if !key.trim().is_empty() => key,
             _ => {
+                #[cfg(target_os = "linux")]
+                eprintln!("Gemini key unavailable. Check your Secret Service session.");
+                #[cfg(not(target_os = "linux"))]
                 eprintln!("No Gemini API key found in DPAPI vault.");
                 return;
             }
         };
 
         let safety_state = SafetyHookState::new();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let _hooks = require_hooks(&safety_state);
         let planner_config = Arc::new(RwLock::new(PlannerConfig {
             provider: ProviderKind::Gemini,
@@ -926,7 +983,7 @@ fn run_headless_demo(goal: String) {
 
 fn run_gui() {
     let safety_state = SafetyHookState::new();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let _hooks = require_hooks(&safety_state);
     // Start paused so ZeroDrag only listens when explicitly started.
     let voice_enabled = Arc::new(AtomicBool::new(false));

@@ -4,9 +4,14 @@ use thiserror::Error;
 pub enum VaultError {
     #[error("credential not found: {0}")]
     NotFound(String),
-    #[error("secret exceeds Windows Credential Manager limit (2560 bytes)")]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        error("secret exceeds Windows Credential Manager limit (2560 bytes)")
+    )]
+    #[cfg_attr(target_os = "linux", error("secret exceeds 2560 bytes"))]
     TooLarge,
-    #[error("windows credential error: {0}")]
+    #[cfg_attr(not(target_os = "linux"), error("windows credential error: {0}"))]
+    #[cfg_attr(target_os = "linux", error("Secret Service error: {0}"))]
     Os(String),
 }
 
@@ -59,7 +64,12 @@ pub fn write_secret(provider_id: &str, profile_id: &str, secret: &str) -> Result
         res.map_err(|e| VaultError::Os(e.to_string()))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::request("store", &target_name(provider_id, profile_id), Some(secret))
+            .map(|_| ())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (provider_id, profile_id);
         Err(VaultError::Os(
@@ -135,7 +145,11 @@ pub fn read_secret(provider_id: &str, profile_id: &str) -> Result<String, VaultE
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::request("lookup", &target_name(provider_id, profile_id), None)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (provider_id, profile_id);
         Err(VaultError::Os(
@@ -165,7 +179,11 @@ pub fn delete_secret(provider_id: &str, profile_id: &str) -> Result<(), VaultErr
         Ok(())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::request("clear", &target_name(provider_id, profile_id), None).map(|_| ())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (provider_id, profile_id);
         Err(VaultError::Os(
@@ -210,3 +228,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux/vault.rs"]
+mod linux_impl;

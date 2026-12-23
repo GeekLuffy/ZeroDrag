@@ -338,6 +338,12 @@ mod win_impl {
 #[cfg(windows)]
 pub use win_impl::HookHandle;
 
+#[cfg(target_os = "linux")]
+#[path = "linux/hooks.rs"]
+mod linux_impl;
+#[cfg(target_os = "linux")]
+pub use linux_impl::{HookHandle, global_hook_status};
+
 #[cfg(test)]
 mod tests {
     use super::*;

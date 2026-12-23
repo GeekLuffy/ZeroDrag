@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/linux]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -39,3 +40,24 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace
+
+  linux:
+    name: Linux x86_64 Rust CI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxcb1-dev libxdo-dev libssl-dev pkg-config python3-pil python3-gi gir1.2-atspi-2.0 python3-xlib xvfb xauth gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-base gstreamer1.0-x
+      - run: cargo fmt --manifest-path crates/zerodrag-win/linux-audio/Cargo.toml -- --check
+      - run: cargo check --locked --all-targets
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked -- --skip credential
+      - run: cargo build --locked -p zerodrag-app
+      - name: Check EWMH, X11 capture and redaction on a disposable display
+        run: ZERODRAG_TEST_XVFB=1 xvfb-run -a /usr/bin/python3 -I crates/zerodrag-win/src/linux/test_desktop.py

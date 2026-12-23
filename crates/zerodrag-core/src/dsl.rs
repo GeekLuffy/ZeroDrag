@@ -22,30 +22,84 @@ pub enum SnapDirection {
 /// Constrained 1-command-per-line action DSL emitted by the planner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionCommand {
-    Click { x: i32, y: i32 },
-    DoubleClick { x: i32, y: i32 },
-    RightClick { x: i32, y: i32 },
-    ClickElement { id: usize },
-    TypeElement { id: usize, text: String },
-    Move { x: i32, y: i32 },
-    Scroll { dx: i32, dy: i32 },
-    Type { text: String },
-    Press { combo: String },
-    InvokeElement { name: String },
-    FocusWindow { title: String },
-    CloseWindow { title: String },
-    OpenUrl { url: String },
-    LaunchApp { target: String },
+    Click {
+        x: i32,
+        y: i32,
+    },
+    DoubleClick {
+        x: i32,
+        y: i32,
+    },
+    RightClick {
+        x: i32,
+        y: i32,
+    },
+    ClickElement {
+        id: usize,
+    },
+    TypeElement {
+        id: usize,
+        text: String,
+    },
+    Move {
+        x: i32,
+        y: i32,
+    },
+    Scroll {
+        dx: i32,
+        dy: i32,
+    },
+    Type {
+        text: String,
+    },
+    Press {
+        combo: String,
+    },
+    InvokeElement {
+        name: String,
+    },
+    FocusWindow {
+        title: String,
+    },
+    CloseWindow {
+        title: String,
+    },
+    OpenUrl {
+        url: String,
+    },
+    LaunchApp {
+        target: String,
+    },
     ClipboardRead,
-    ClipboardWrite { text: String },
-    SetVolume { percent: u8 },
+    ClipboardWrite {
+        text: String,
+    },
+    SetVolume {
+        percent: u8,
+    },
     ToggleMute,
-    MediaKey { action: MediaAction },
-    WindowSnap { direction: SnapDirection },
-    RunPowershellSafe { script: String },
-    Wait { ms: u64 },
-    AskUser { question: String },
-    Done { summary: String },
+    MediaKey {
+        action: MediaAction,
+    },
+    WindowSnap {
+        direction: SnapDirection,
+    },
+    RunPowershellSafe {
+        script: String,
+    },
+    #[cfg(target_os = "linux")]
+    RunShell {
+        script: String,
+    },
+    Wait {
+        ms: u64,
+    },
+    AskUser {
+        question: String,
+    },
+    Done {
+        summary: String,
+    },
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -228,6 +282,20 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
                 }
             };
             Ok(ActionCommand::WindowSnap { direction })
+        }
+        #[cfg(target_os = "linux")]
+        "run_sh" => {
+            let script = unquote(rest);
+            if script.trim().is_empty()
+                || script.contains(char::is_control)
+                || script.starts_with('-')
+            {
+                return Err(DslError::InvalidArgs(
+                    "run_sh".into(),
+                    "expected a single shell command".into(),
+                ));
+            }
+            Ok(ActionCommand::RunShell { script })
         }
         "run_ps" => {
             let script = unquote(rest);

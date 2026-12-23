@@ -622,6 +622,8 @@ pub struct WasapiCapture {
     resampler: ResamplerState,
     #[cfg(windows)]
     inner: windows_impl::WasapiInner,
+    #[cfg(target_os = "linux")]
+    inner: linux_impl::Capture,
 }
 
 impl WasapiCapture {
@@ -640,7 +642,17 @@ impl WasapiCapture {
                 inner,
             })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            Ok(Self {
+                config,
+                src_sample_rate: linux_impl::RATE,
+                auto_gain: AutoGain::default(),
+                resampler: ResamplerState::default(),
+                inner: linux_impl::Capture::open()?,
+            })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = config;
             Err("WASAPI audio capture is only supported on Windows".to_string())
@@ -698,6 +710,11 @@ impl WasapiCapture {
 
                     match capture.poll_samples(false) {
                         Ok(samples) if !samples.is_empty() => {
+                            #[cfg(target_os = "linux")]
+                            if matches!(tx.try_send(samples), Err(tokio::sync::mpsc::error::TrySendError::Closed(_))) {
+                                break;
+                            }
+                            #[cfg(not(target_os = "linux"))]
                             if tx.blocking_send(samples).is_err() {
                                 break;
                             }
@@ -795,7 +812,7 @@ impl WasapiCapture {
 
     // The voice worker needs unmodified samples for noise estimation.
     fn poll_samples(&mut self, apply_gain: bool) -> Result<Vec<i16>, String> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             let mut mono_f32 = self.inner.read_available_mono_f32()?;
             if apply_gain {
@@ -805,7 +822,7 @@ impl WasapiCapture {
                 .resampler
                 .process(&mono_f32, self.src_sample_rate, self.config.sample_rate_hz))
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             Err("WASAPI audio capture is only supported on Windows".to_string())
         }
@@ -813,10 +830,14 @@ impl WasapiCapture {
 
     /// Stops the underlying WASAPI stream.
     pub fn stop(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.inner.stop();
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "linux/audio.rs"]
+mod linux_impl;
 
 /// Converts a packed signed 24-bit little-endian PCM sample to normalized `f32` in `[-1.0, 1.0]`.
 #[cfg(any(windows, test))]

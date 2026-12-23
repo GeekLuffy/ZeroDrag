@@ -107,6 +107,10 @@ impl SafetyGate {
         }
         let (tier, reason) = classify_risk(cmd);
 
+        #[cfg(target_os = "linux")]
+        if matches!(cmd, ActionCommand::RunShell { .. }) {
+            return SafetyDecision::RequireConfirm { tier, reason };
+        }
         if matches!(cmd, ActionCommand::RunPowershellSafe { .. }) {
             return SafetyDecision::RequireConfirm { tier, reason };
         }
@@ -300,6 +304,11 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         | ActionCommand::WindowSnap { .. } => {
             (RiskTier::Tier1Low, "System media or window control".into())
         }
+        #[cfg(target_os = "linux")]
+        ActionCommand::RunShell { .. } => (
+            RiskTier::Tier3Critical,
+            "Shell execution requires explicit approval".into(),
+        ),
         ActionCommand::RunPowershellSafe { .. } => (
             RiskTier::Tier3Critical,
             "PowerShell execution requires explicit approval".into(),

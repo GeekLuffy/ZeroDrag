@@ -56,6 +56,26 @@ Rules:
 - For Windows 11 settings and system tasks (display, sound, Bluetooth, Wi-Fi, night light, power, startup apps, Windows Update, security, device manager, services), prefer launch with real Windows URIs/tools (e.g. ms-settings:display, ms-settings:windowsupdate, ms-settings:bluetooth, windowsdefender:, devmgmt.msc, services.msc) instead of clicking blindly through Start menu.
 - If the goal is already satisfied, output: done \"...\"";
 
+#[cfg(target_os = "linux")]
+fn linux_system_prompt() -> String {
+    // Keep the shared command list and rules, replacing platform-specific instructions.
+    static PROMPT: OnceLock<String> = OnceLock::new();
+    PROMPT.get_or_init(|| SYSTEM_PROMPT.lines()
+        .filter(|line| !line.starts_with("- For Windows") && !line.starts_with("- For copying,"))
+        .map(|line| match line.trim_start() {
+            s if s.starts_with("launch ") => r#"  launch "Firefox" (installed desktop application name or ID, never a path or command line)"#,
+            s if s.starts_with("run_ps ") => r#"  run_sh "date" (one /bin/sh command only when explicitly requested, always requires physical confirmation)"#,
+            s if s.starts_with("- After launch") => "- Verify foreground after launch before typing. If unavailable ask the user to focus the app.",
+            _ => line,
+        })
+        .collect::<Vec<_>>().join("\n")
+        .replace("a Windows 11","a Linux")
+        .replace("run_ps","run_sh")
+        .replace("win+r, win+d, win+l", "super+d")
+        .replace("UIA", "AT-SPI")
+    ).clone()
+}
+
 const GUIDE_CALCULATOR: &str = "\
 - For Calculator math (e.g. 2 + 2): once Calculator is open/focused, immediately emit type \"2+2=\" (faster than clicking digit buttons one by one), then verify the result on screen and emit done \"...\".";
 
@@ -159,14 +179,30 @@ fn build_dynamic_hints(goal: &str, ui_summary: &str) -> String {
         || haystack.contains("coding agent")
     {
         hints.push('\n');
+        #[cfg(not(target_os = "linux"))]
         hints.push_str(GUIDE_CODING_IDES);
+        #[cfg(target_os = "linux")]
+        {
+            hints.push_str(
+                GUIDE_CODING_IDES
+                    .split("  - For terminal-only")
+                    .next()
+                    .unwrap_or_default(),
+            );
+            hints.push_str(
+                "  - For terminal-only requests on Linux, use run_sh only with explicit approval.",
+            );
+        }
     }
     hints
 }
 
 #[allow(dead_code)]
 pub fn build_system_prompt(goal: &str, ui_summary: &str) -> String {
+    #[cfg(not(target_os = "linux"))]
     let mut prompt = SYSTEM_PROMPT.to_string();
+    #[cfg(target_os = "linux")]
+    let mut prompt = linux_system_prompt();
     prompt.push_str(&build_dynamic_hints(goal, ui_summary));
     prompt
 }
@@ -630,7 +666,10 @@ impl PlannerBackend for MultiProviderPlanner {
         let cfg = self.config.read().await.clone().for_turn(self.recovery);
         // Keep SYSTEM_PROMPT 100% static so provider prompt/prefix caches stay warm
         // across foreground window switches; attach dynamic app hints to the user turn.
+        #[cfg(not(target_os = "linux"))]
         let system_prompt = SYSTEM_PROMPT.to_string();
+        #[cfg(target_os = "linux")]
+        let system_prompt = linux_system_prompt();
         let dynamic_hints = build_dynamic_hints(goal, ui_summary);
         let hints_block = if dynamic_hints.is_empty() {
             String::new()
@@ -1093,7 +1132,16 @@ mod tests {
         assert!(cursor_hints.contains("ctrl+l"));
 
         let claude_hints = build_dynamic_hints("open claude code in my project and fix tests", "");
+        #[cfg(not(target_os = "linux"))]
         assert!(claude_hints.contains("Windows Terminal"));
+        #[cfg(target_os = "linux")]
+        {
+            assert!(claude_hints.contains("run_sh"));
+            assert!(!claude_hints.contains("Windows Terminal"));
+            let prompt = linux_system_prompt();
+            assert!(prompt.contains("run_sh"));
+            assert!(!prompt.contains("run_ps"));
+        }
 
         let unrelated = build_dynamic_hints("mute audio", "");
         assert!(!unrelated.contains("Coding IDEs"));

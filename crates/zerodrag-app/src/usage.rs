@@ -50,12 +50,17 @@ pub struct UsageLedger {
 
 static USAGE_STORE: OnceLock<Mutex<UsageLedger>> = OnceLock::new();
 
+#[cfg(not(target_os = "linux"))]
 pub fn usage_file_path() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("ZeroDrag").join("logs").join("usage.json")
+}
+#[cfg(target_os = "linux")]
+pub fn usage_file_path() -> PathBuf {
+    crate::linux::log_dir().join("usage.json")
 }
 
 fn now_epoch_ms() -> u64 {

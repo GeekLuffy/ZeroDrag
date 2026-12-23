@@ -88,6 +88,7 @@ pub fn format_app_note_context(
 }
 
 /// Returns `%APPDATA%\ZeroDrag\config.json` when `APPDATA` is set and non-empty.
+#[cfg(not(target_os = "linux"))]
 pub fn default_config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     if appdata.is_empty() {
@@ -95,8 +96,13 @@ pub fn default_config_path() -> Option<PathBuf> {
     }
     Some(PathBuf::from(appdata).join("ZeroDrag").join("config.json"))
 }
+#[cfg(target_os = "linux")]
+pub fn default_config_path() -> Option<PathBuf> {
+    crate::linux::config_dir().map(|p| p.join("config.json"))
+}
 
 /// Returns `%APPDATA%\ZeroDrag\routines.json` when `APPDATA` is set and non-empty.
+#[cfg(not(target_os = "linux"))]
 pub fn default_routines_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     if appdata.is_empty() {
@@ -107,6 +113,10 @@ pub fn default_routines_path() -> Option<PathBuf> {
             .join("ZeroDrag")
             .join("routines.json"),
     )
+}
+#[cfg(target_os = "linux")]
+pub fn default_routines_path() -> Option<PathBuf> {
+    crate::linux::config_dir().map(|p| p.join("routines.json"))
 }
 
 pub fn load_routines_from(path: &Path) -> Vec<zerodrag_core::Routine> {
@@ -127,9 +137,29 @@ fn atomic_write_file(path: &Path, content: &str) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .unwrap_or("zerodrag")
     );
+    #[cfg(target_os = "linux")]
+    let tmp_name = format!(
+        "{tmp_name}.{}.{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
     let tmp_path = parent.join(tmp_name);
     {
         use std::io::Write;
+        #[cfg(target_os = "linux")]
+        let mut f = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp_path)
+                .map_err(|e| format!("create temp file failed: {e}"))?
+        };
+        #[cfg(not(target_os = "linux"))]
         let mut f = std::fs::File::create(&tmp_path)
             .map_err(|e| format!("create temp file failed: {e}"))?;
         f.write_all(content.as_bytes())
@@ -158,6 +188,9 @@ pub fn load_routines() -> Vec<zerodrag_core::Routine> {
 
 pub fn save_routine(routine: zerodrag_core::Routine) -> Result<(), String> {
     let Some(path) = default_routines_path() else {
+        #[cfg(target_os = "linux")]
+        return Err("Missing XDG configuration directory".into());
+        #[cfg(not(target_os = "linux"))]
         return Err("APPDATA unavailable".to_string());
     };
     let mut routines = load_routines_from(&path);
@@ -169,6 +202,9 @@ pub fn save_routine(routine: zerodrag_core::Routine) -> Result<(), String> {
 
 pub fn delete_routine(index: usize) -> Result<Vec<zerodrag_core::Routine>, String> {
     let Some(path) = default_routines_path() else {
+        #[cfg(target_os = "linux")]
+        return Err("Missing XDG configuration directory".into());
+        #[cfg(not(target_os = "linux"))]
         return Err("APPDATA unavailable".to_string());
     };
     let mut routines = load_routines_from(&path);
@@ -329,6 +365,9 @@ pub fn update_config(edit: impl FnOnce(&mut UserConfig)) -> Result<(), String> {
     let mut guard = cache().lock().map_err(|_| "Settings unavailable")?;
     let mut next = guard.clone();
     edit(&mut next);
+    #[cfg(target_os = "linux")]
+    let path = default_config_path().ok_or("Missing XDG configuration directory")?;
+    #[cfg(not(target_os = "linux"))]
     let path = default_config_path().ok_or("APPDATA is not set")?;
     save_config_to(&path, &next)?;
     *guard = normalize(next);
@@ -367,7 +406,20 @@ pub fn set_auto_startup(enabled: bool) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let path = crate::linux::autostart_path().ok_or("Missing XDG config directory")?;
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            atomic_write_file(&path, &crate::linux::autostart_entry(&exe)?)
+        } else {
+            match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = enabled;
         Ok(())

@@ -436,6 +436,9 @@ pub fn build_live_agent(
     let screen = DxgiScreenCapture::new(0)
         .with_private_capture(user_cfg.private_capture)
         .with_excluded_apps(user_cfg.excluded_apps.clone());
+    #[cfg(target_os = "linux")]
+    let uia = WinUiaProvider::for_capture()?;
+    #[cfg(not(target_os = "linux"))]
     let uia = WinUiaProvider::new().map_err(|e| format!("UIA init failed: {e}"))?;
     let injector = WinInputInjector::new(Arc::clone(&safety_state))
         .with_smooth_cursor(user_cfg.show_cursor_movement)
@@ -1260,11 +1263,16 @@ pub fn spawn_runtime_workers(
     (goal_tx, capture_handle)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn log_file_path() -> std::path::PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     base.join("ZeroDrag").join("logs").join("zerodrag.log")
+}
+#[cfg(target_os = "linux")]
+pub fn log_file_path() -> std::path::PathBuf {
+    crate::linux::log_dir().join("zerodrag.log")
 }
 
 static LOG_WRITER: std::sync::OnceLock<Mutex<Option<std::io::BufWriter<std::fs::File>>>> =
@@ -1404,7 +1412,24 @@ fn try_local_clock_reply(goal: &str) -> Option<String> {
             Some(format!("Done: It is {h12}:{:02} {ampm}.", st.minute))
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let format = if wants_date {
+            "+Done: Today is %Y-%m-%d."
+        } else {
+            "+Done: It is %I:%M %p."
+        };
+        let output = std::process::Command::new("/usr/bin/date")
+            .env("LC_ALL", "C")
+            .arg(format)
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = wants_date;
         None
