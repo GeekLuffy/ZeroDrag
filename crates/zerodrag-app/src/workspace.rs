@@ -158,10 +158,13 @@ fn read_csv_under(
     roots: &[std::path::PathBuf],
 ) -> Result<Value, String> {
     let trimmed = path.trim();
-    if trimmed.starts_with(['\\', '/'])
+    #[cfg(windows)]
+    let invalid_local_path = trimmed.starts_with(['\\', '/'])
         || trimmed.chars().skip(2).any(|c| c == ':')
-        || !Path::new(trimmed).is_absolute()
-    {
+        || !Path::new(trimmed).is_absolute();
+    #[cfg(not(windows))]
+    let invalid_local_path = !Path::new(trimmed).is_absolute();
+    if invalid_local_path {
         return Err("CSV requires a local absolute path".into());
     }
     if trimmed.is_empty() {
@@ -392,8 +395,12 @@ mod tests {
 
     #[test]
     fn office_read_csv_handles_missing_file() {
-        let err = office_read_csv("Z:\\nonexistent\\__zerodrag_missing__.csv", 10)
-            .expect_err("missing file should error");
+        let missing = if cfg!(windows) {
+            "Z:\\nonexistent\\__zerodrag_missing__.csv"
+        } else {
+            "/nonexistent/__zerodrag_missing__.csv"
+        };
+        let err = office_read_csv(missing, 10).expect_err("missing file should error");
         assert!(err.contains("Failed to read CSV file"));
     }
 }
