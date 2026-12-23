@@ -79,6 +79,11 @@ const GUIDE_EXCEL: &str = "\
 const GUIDE_DOCS_SLIDES: &str = "\
 - Editing Word / Google Docs & PowerPoint / Google Slides: click #ID inside the document canvas or slide text box to focus, type text (or use clipboard_write + press \"ctrl+v\" for multi-line blocks), and verify before saving or emitting done \"...\".";
 
+const GUIDE_CODING_IDES: &str = "\
+- Coding IDEs & AI coding agents (Cursor, VS Code, Windsurf, Codex, Claude Code):
+  - For GUI IDEs (Cursor, VS Code, Windsurf, Codex Desktop): launch/focus the IDE, open or click the requested project in the sidebar if needed, focus the AI chat input (press \"ctrl+l\" in Cursor, press \"ctrl+alt+i\" in VS Code, or click the chat input #ID). Refine the user's rough request into a clear, structured coding prompt, write it with clipboard_write \"<refined prompt>\", then press \"ctrl+v\" and press \"enter\". Verify it submitted before emitting done \"...\".
+  - For terminal-only coding agents (Claude Code, Codex CLI): launch \"wt\" (Windows Terminal), navigate to the requested project folder and start the CLI (e.g. type \"cd <folder>; claude{ENTER}\" or \"codex{ENTER}\"), wait briefly for the prompt, then send the refined coding prompt with clipboard_write \"<refined prompt>\", press \"ctrl+v\", and press \"enter\".";
+
 fn active_window_title(ui_summary: &str) -> &str {
     let Some(start) = ui_summary.find("<open_windows>") else {
         return "";
@@ -142,6 +147,19 @@ fn build_dynamic_hints(goal: &str, ui_summary: &str) -> String {
     {
         hints.push('\n');
         hints.push_str(GUIDE_DOCS_SLIDES);
+    }
+    if haystack.contains("cursor")
+        || haystack.contains("windsurf")
+        || haystack.contains("claude code")
+        || haystack.contains("codex")
+        || haystack.contains("vscode")
+        || haystack.contains("vs code")
+        || haystack.contains("vibecode")
+        || haystack.contains("vibe code")
+        || haystack.contains("coding agent")
+    {
+        hints.push('\n');
+        hints.push_str(GUIDE_CODING_IDES);
     }
     hints
 }
@@ -365,11 +383,13 @@ fn is_transient_transcription_error(msg: &str) -> bool {
         || lower.contains("timed out")
 }
 
-fn is_image_url_rejected_400(msg: &str) -> bool {
+fn is_image_url_rejected(msg: &str, is_local_provider: bool) -> bool {
     let lower = msg.to_ascii_lowercase();
+    let is_500 = lower.contains("500") || lower.contains("internal server error");
     let is_reject_status = lower.contains("400")
         || lower.contains("415")
         || lower.contains("422")
+        || is_500
         || lower.contains("bad request")
         || lower.contains("unprocessable")
         || lower.contains("unsupported media");
@@ -377,9 +397,11 @@ fn is_image_url_rejected_400(msg: &str) -> bool {
         || lower.contains("image")
         || lower.contains("vision")
         || lower.contains("multimodal")
+        || lower.contains("mmproj")
+        || lower.contains("clip")
         || lower.contains("expected string")
         || lower.contains("must be a string");
-    is_reject_status && mentions_image
+    (is_reject_status && mentions_image) || (is_local_provider && is_500)
 }
 
 pub fn friendly_api_error(raw: &str) -> String {
@@ -805,6 +827,13 @@ impl PlannerBackend for MultiProviderPlanner {
                 })?
             }
             other => {
+                let is_local_provider = matches!(
+                    other,
+                    ProviderKind::Ollama
+                        | ProviderKind::LmStudio
+                        | ProviderKind::Vllm
+                        | ProviderKind::OpenAiCompatible
+                );
                 let (client, vision) = cached_openai_client(
                     other,
                     cfg.api_key.as_deref(),
@@ -815,6 +844,7 @@ impl PlannerBackend for MultiProviderPlanner {
                 let mut out: Option<String> = None;
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
                     let fut = async {
+                        let mut fell_back_from_image = false;
                         if let Some(f) = frame
                             && !f.jpeg_bytes.is_empty()
                             && vision.available(std::time::Instant::now())
@@ -827,13 +857,20 @@ impl PlannerBackend for MultiProviderPlanner {
                                 )
                                 .await
                             {
-                                Err(err) if is_image_url_rejected_400(&err.to_string()) => {
+                                Err(err)
+                                    if is_image_url_rejected(
+                                        &err.to_string(),
+                                        is_local_provider,
+                                    ) =>
+                                {
+                                    fell_back_from_image = true;
                                     let reason = err.to_string().to_ascii_lowercase();
                                     if [
                                         "unsupported",
                                         "not supported",
                                         "does not support",
                                         "text-only",
+                                        "mmproj",
                                         "expected string",
                                         "must be a string",
                                     ]
@@ -850,9 +887,15 @@ impl PlannerBackend for MultiProviderPlanner {
                         let text_user_prompt = format!(
                             "No screenshot available. Use only visible UI data. Never guess coordinates or visual results.\n\nGoal: {goal}{hints_block}\nContext:\n{ui_summary}"
                         );
-                        client
+                        let res = client
                             .complete_line_with_image(&system_prompt, &text_user_prompt, &[])
-                            .await
+                            .await;
+                        // If a local server returned 500 with an image but succeeded text-only,
+                        // back off vision for 300s so we don't keep triggering 500s every turn.
+                        if fell_back_from_image && res.is_ok() {
+                            vision.rejected(std::time::Instant::now());
+                        }
+                        res
                     };
                     match tokio::time::timeout(PLANNER_TIMEOUT, fut).await {
                         Ok(Ok(text)) if !text.trim().is_empty() => {
@@ -1041,5 +1084,38 @@ mod tests {
             normalize_transcript("  *laughs*   mute   audio  ♪ "),
             "mute audio"
         );
+    }
+
+    #[test]
+    fn dynamic_hints_include_coding_ide_guide_only_when_relevant() {
+        let cursor_hints = build_dynamic_hints("open cursor and build a calculator", "");
+        assert!(cursor_hints.contains("clipboard_write"));
+        assert!(cursor_hints.contains("ctrl+l"));
+
+        let claude_hints = build_dynamic_hints("open claude code in my project and fix tests", "");
+        assert!(claude_hints.contains("Windows Terminal"));
+
+        let unrelated = build_dynamic_hints("mute audio", "");
+        assert!(!unrelated.contains("Coding IDEs"));
+    }
+
+    #[test]
+    fn image_rejection_catches_local_500_and_mmproj_errors() {
+        assert!(is_image_url_rejected(
+            "HTTP 500 Internal Server Error: missing mmproj for vision",
+            false
+        ));
+        assert!(is_image_url_rejected(
+            "HTTP 500 Internal Server Error",
+            true
+        ));
+        assert!(!is_image_url_rejected(
+            "HTTP 500 Internal Server Error",
+            false
+        ));
+        assert!(is_image_url_rejected(
+            "HTTP 422 Unprocessable Entity: image_url not supported",
+            false
+        ));
     }
 }

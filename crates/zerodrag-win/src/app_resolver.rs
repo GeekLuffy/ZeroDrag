@@ -128,6 +128,19 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
             format!(r"{}\Programs\Microsoft VS Code\Code.exe", localappdata()),
             "code".into(),
         ]),
+        "cursor" | "cursor.exe" => Some(vec![
+            format!(r"{}\Programs\cursor\Cursor.exe", localappdata()),
+            "cursor".into(),
+        ]),
+        "windsurf" | "windsurf.exe" => Some(vec![
+            format!(r"{}\Programs\Windsurf\Windsurf.exe", localappdata()),
+            "windsurf".into(),
+        ]),
+        "claude" | "claude desktop" | "claude.exe" => Some(vec![
+            format!(r"{}\AnthropicClaude\claude.exe", localappdata()),
+            "claude".into(),
+        ]),
+        "codex" | "codex.exe" => Some(vec!["codex".into()]),
         _ => None,
     }
 }
@@ -192,6 +205,12 @@ mod tests {
 
         let settings = known_app_candidates("settings").unwrap();
         assert!(settings.iter().any(|c| c == "ms-settings:"));
+
+        let cursor = known_app_candidates("cursor").unwrap();
+        assert!(cursor.iter().any(|c| c == "cursor"));
+        assert!(known_app_candidates("windsurf").is_some());
+        assert!(known_app_candidates("claude").is_some());
+        assert!(known_app_candidates("codex").is_some());
     }
 }
 
