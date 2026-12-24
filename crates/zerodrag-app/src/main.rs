@@ -1017,9 +1017,25 @@ fn run_gui() {
         .name("zerodrag-ptt-watch".into())
         .spawn(move || {
             let mut prev = false;
+            #[cfg(windows)]
+            let mut async_latched = false;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(25));
-                let held = ptt_safety.is_ptt_held();
+                let hook_held = ptt_safety.is_ptt_held();
+                #[cfg(windows)]
+                let held = {
+                    let async_held = zerodrag_win::hooks::is_rctrl_down();
+                    if async_held && !hook_held {
+                        ptt_safety.record_ptt_key(true);
+                        async_latched = true;
+                    } else if !async_held && async_latched {
+                        ptt_safety.record_ptt_key(false);
+                        async_latched = false;
+                    }
+                    hook_held || async_held
+                };
+                #[cfg(not(windows))]
+                let held = hook_held;
                 if held && !prev {
                     let _ = ptt_ui_tx.send(UiEvent::Status {
                         message: "PTT: listening (release Right Ctrl)...".to_string(),
