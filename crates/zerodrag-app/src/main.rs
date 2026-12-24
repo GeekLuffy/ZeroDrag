@@ -1086,14 +1086,16 @@ fn run_gui() {
                             match ui_rx.recv_timeout(delay) {
                                 Ok(ev) => ev,
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                    if island_visible
-                                        && let Some(island) =
-                                            bridge_handle.get_webview_window("island")
-                                    {
+                                    if island_visible {
                                         let _ =
                                             bridge_handle.emit("zerodrag://island-state", "hiding");
                                         std::thread::sleep(std::time::Duration::from_millis(160));
-                                        let _ = island.hide();
+                                        let h = bridge_handle.clone();
+                                        let _ = bridge_handle.run_on_main_thread(move || {
+                                            if let Some(island) = h.get_webview_window("island") {
+                                                let _ = island.hide();
+                                            }
+                                        });
                                         island_visible = false;
                                     }
                                     continue;
@@ -1141,7 +1143,7 @@ fn run_gui() {
 
                         // Show Dynamic Island for all live activity (even when the main window is
                         // open & focused), and smoothly auto-hide once idle so it never lingers.
-                        if let Some(island) = bridge_handle.get_webview_window("island") {
+                        if bridge_handle.get_webview_window("island").is_some() {
                             let is_confirm = matches!(ev, UiEvent::Confirm { .. });
                             let is_idle_status = matches!(&ev, UiEvent::Status { message } if {
                                 let m = message.trim().to_ascii_lowercase();
@@ -1164,7 +1166,29 @@ fn run_gui() {
                                 // Don't pop up the island for a passive idle state when already hidden.
                             } else {
                                 if !island_visible {
-                                    let _ = island.show();
+                                    let h = bridge_handle.clone();
+                                    let _ = bridge_handle.run_on_main_thread(move || {
+                                        if let Some(island) = h.get_webview_window("island") {
+                                            let mon =
+                                                island.current_monitor().ok().flatten().or_else(
+                                                    || island.primary_monitor().ok().flatten(),
+                                                );
+                                            if let Some(monitor) = mon {
+                                                let scale = monitor.scale_factor().max(1.0);
+                                                let logical_w =
+                                                    (monitor.size().width as f64) / scale;
+                                                let pos_x = (monitor.position().x as f64) / scale;
+                                                let pos_y = (monitor.position().y as f64) / scale;
+                                                let x =
+                                                    pos_x + ((logical_w - 420.0) / 2.0).max(0.0);
+                                                let _ = island.set_position(
+                                                    tauri::LogicalPosition::new(x, pos_y + 12.0),
+                                                );
+                                            }
+                                            let _ = island.set_always_on_top(true);
+                                            let _ = island.show();
+                                        }
+                                    });
                                     island_visible = true;
                                 }
                                 let _ = bridge_handle.emit("zerodrag://island-state", "show");

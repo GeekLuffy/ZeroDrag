@@ -549,6 +549,7 @@ pub fn spawn_runtime_workers(
                     let stt_goal_tx = voice_goal_tx.clone();
                     let stt_mode = Arc::clone(&active_mode);
                     let stt_planner_config = Arc::clone(&voice_planner_config);
+                    let stt_voice_enabled = Arc::clone(&voice_enabled);
                     tokio::spawn(async move {
                         loop {
                             let utterance = tokio::select! {
@@ -640,8 +641,13 @@ pub fn spawn_runtime_workers(
                                     if !is_custom_alias_match(&goal, &live_cfg.custom_aliases)
                                         && is_noise_transcript(&goal) =>
                                 {
+                                    let idle_msg = if stt_voice_enabled.load(Ordering::SeqCst) {
+                                        "Listening..."
+                                    } else {
+                                        "Ready"
+                                    };
                                     let _ = stt_ui_tx.send(UiEvent::Status {
-                                        message: "Listening...".to_string(),
+                                        message: idle_msg.to_string(),
                                     });
                                 }
                                 Ok(goal) => {
@@ -709,8 +715,13 @@ pub fn spawn_runtime_workers(
                             } else if let Some(trimmed) = trim_and_check_speech(&utterance) {
                                 pending_utterance = Some(trimmed.to_vec());
                             } else {
+                                let idle_msg = if voice_enabled.load(Ordering::SeqCst) {
+                                    "Listening..."
+                                } else {
+                                    "Ready"
+                                };
                                 let _ = voice_ui_tx.send(UiEvent::Status {
-                                    message: "Listening...".to_string(),
+                                    message: idle_msg.to_string(),
                                 });
                             }
                         } else if !voice_enabled.load(Ordering::SeqCst) {
