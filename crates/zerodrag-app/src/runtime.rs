@@ -1247,7 +1247,7 @@ pub fn spawn_runtime_workers(
                     {
                         append_log("WARN", &format!("Failed to save routine: {err}"));
                     }
-                    if quit_after && !worker_safety.is_aborted() {
+                    if succeeded && quit_after && !worker_safety.is_aborted() {
                         append_log("INFO", "Quit requested after goal completion");
                         let _ = ui_tx.send(UiEvent::Status {
                             message: "Shutting down ZeroDrag...".to_string(),
@@ -1278,9 +1278,22 @@ pub fn log_file_path() -> std::path::PathBuf {
 static LOG_WRITER: std::sync::OnceLock<Mutex<Option<std::io::BufWriter<std::fs::File>>>> =
     std::sync::OnceLock::new();
 
+pub fn redact_for_log(message: &str) -> String {
+    let trimmed = message.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["type ", "type_el ", "clipboard_write "] {
+        if lower.starts_with(prefix) {
+            let payload_len = trimmed.len().saturating_sub(prefix.len());
+            return format!("{prefix}[redacted {payload_len} chars]");
+        }
+    }
+    message.to_string()
+}
+
 pub fn append_log(tag: &str, message: &str) {
     use std::io::Write;
 
+    let safe_msg = redact_for_log(message);
     let writer_mutex = LOG_WRITER.get_or_init(|| Mutex::new(None));
     let Ok(mut guard) = writer_mutex.lock() else {
         return;
@@ -1289,12 +1302,17 @@ pub fn append_log(tag: &str, message: &str) {
         let log_file = log_file_path();
         if let Some(dir) = log_file.parent()
             && std::fs::create_dir_all(dir).is_ok()
-            && let Ok(file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_file)
         {
-            *guard = Some(std::io::BufWriter::new(file));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            if let Ok(file) = opts.open(log_file) {
+                *guard = Some(std::io::BufWriter::new(file));
+            }
         }
     }
     if let Some(writer) = guard.as_mut() {
@@ -1302,7 +1320,7 @@ pub fn append_log(tag: &str, message: &str) {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let _ = writeln!(writer, "[{ms}] [{tag}] {message}");
+        let _ = writeln!(writer, "[{ms}] [{tag}] {safe_msg}");
         let _ = writer.flush();
     }
 }
@@ -1321,11 +1339,14 @@ pub fn clear_disk_log() {
     if let Some(dir) = log_file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(log_file);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let _ = opts.open(log_file);
 }
 
 pub fn tail_disk_log(max_lines: usize) -> Vec<String> {

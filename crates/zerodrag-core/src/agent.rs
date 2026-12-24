@@ -714,11 +714,25 @@ where
                 self.repeat_streak = 0;
             }
 
-            let decision = self.gate.evaluate_with_permission(
+            let mut decision = self.gate.evaluate_with_permission(
                 self.mode,
                 crate::safety::active_permission_mode(),
                 &cmd,
             );
+            if decision == SafetyDecision::Allow
+                && let crate::ActionCommand::ClickElement { id } = &cmd
+                && let Some(el) = id.checked_sub(1).and_then(|i| self.cached_elements.get(i))
+                && matches!(
+                    el.control_type.to_ascii_lowercase().as_str(),
+                    "button" | "hyperlink" | "menuitem" | "splitbutton"
+                )
+                && crate::safety::is_irreversible_control(&el.name)
+            {
+                decision = SafetyDecision::RequireConfirm {
+                    tier: crate::RiskTier::Tier3Critical,
+                    reason: format!("Irreversible action control: {}", el.name),
+                };
+            }
 
             let _ = self
                 .events
