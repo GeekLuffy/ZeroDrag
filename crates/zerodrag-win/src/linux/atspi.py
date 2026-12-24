@@ -58,11 +58,11 @@ def accessibility(operation, query):
             width <= 0 or height <= 0
             or x >= right or y >= bottom or x + width <= l or y + height <= t
         )
-        # LumiDrag: some headless/Xvfb setups report (0,0) extents because the
+        # Some headless/Xvfb setups report (0,0) extents because the
         # toolkit cannot resolve the on-screen position. The scan is already
         # scoped to the foreground app's frame subtree, so tolerate unknown
         # position for non-password controls instead of dropping every
-        # element. Password fields keep the upstream fail-closed bounds rule.
+        # element. Password fields keep the existing fail-closed bounds rule.
         if out_of_bounds and not (unknown_position and not password):
             if password:
                 raise RuntimeError("Invalid password bounds")

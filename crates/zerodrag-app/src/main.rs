@@ -947,7 +947,9 @@ fn run_mcp() {
             }
         }
         other => {
-            eprintln!("Unknown MCP mode '{other}' (ZERODRAG_MCP_MODE / mcp_mode); using config-based mode");
+            eprintln!(
+                "Unknown MCP mode '{other}' (ZERODRAG_MCP_MODE / mcp_mode); using config-based mode"
+            );
             if user_cfg.background_mode {
                 AgentMode::Background
             } else {

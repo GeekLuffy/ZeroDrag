@@ -937,7 +937,7 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         });
     }
 
-    // LumiDrag: coordinate clicks for headless/MCP control — "click 825 608",
+    // Coordinate clicks for headless/MCP control — "click 825 608",
     // "click at 825 608", "mouse click 825 608". Must run before the visual-cue
     // guardrail because "click" is a visual cue; only exact integer-coordinate
     // forms match, everything else still defers to the vision planner.
@@ -1263,7 +1263,7 @@ fn strip_prefix_ci<'a>(original: &'a str, lower: &str, prefix: &str) -> Option<&
     }
 }
 
-/// LumiDrag: parse "click [at] <x> <y>" / "mouse click [at] <x> <y>" into
+/// Parse "click [at] <x> <y>" / "mouse click [at] <x> <y>" into
 /// screen coordinates. Returns None unless the phrase is exactly that form.
 fn parse_click_coords(lower: &str) -> Option<(i32, i32)> {
     let rest = lower
@@ -1578,14 +1578,20 @@ mod tests {
     fn returns_none_for_visual_or_ambiguous_cues() {
         assert_eq!(try_resolve_local(""), None);
         assert_eq!(try_resolve_local("click the submit button"), None);
-        // LumiDrag: exact coordinate forms resolve locally instead of deferring.
+        // Exact coordinate forms resolve locally instead of deferring.
         assert_eq!(
             try_resolve_local("click 825 608"),
-            Some(FastPathPlan::Single(ActionCommand::Click { x: 825, y: 608 }))
+            Some(FastPathPlan::Single(ActionCommand::Click {
+                x: 825,
+                y: 608
+            }))
         );
         assert_eq!(
             try_resolve_local("click at 100 200"),
-            Some(FastPathPlan::Single(ActionCommand::Click { x: 100, y: 200 }))
+            Some(FastPathPlan::Single(ActionCommand::Click {
+                x: 100,
+                y: 200
+            }))
         );
         assert_eq!(
             try_resolve_local("mouse click 30 40"),
