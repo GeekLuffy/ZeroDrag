@@ -57,6 +57,12 @@ fn tools_list_result() -> Value {
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
                 }
             },
             {
@@ -66,6 +72,12 @@ fn tools_list_result() -> Value {
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
                 }
             },
             {
@@ -81,6 +93,12 @@ fn tools_list_result() -> Value {
                     },
                     "required": ["command"],
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": false,
+                    "destructiveHint": true,
+                    "idempotentHint": false,
+                    "openWorldHint": false
                 }
             },
             {
@@ -100,6 +118,12 @@ fn tools_list_result() -> Value {
                     },
                     "required": ["path"],
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": false
                 }
             },
             {
@@ -114,6 +138,12 @@ fn tools_list_result() -> Value {
                         }
                     },
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": true
                 }
             },
             {
@@ -129,6 +159,12 @@ fn tools_list_result() -> Value {
                     },
                     "required": ["message_id"],
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": true
                 }
             },
             {
@@ -152,6 +188,12 @@ fn tools_list_result() -> Value {
                     },
                     "required": ["to", "subject", "body"],
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": false,
+                    "destructiveHint": false,
+                    "idempotentHint": false,
+                    "openWorldHint": true
                 }
             },
             {
@@ -171,6 +213,12 @@ fn tools_list_result() -> Value {
                     },
                     "required": ["spreadsheet_id", "range"],
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": true,
+                    "destructiveHint": false,
+                    "idempotentHint": true,
+                    "openWorldHint": true
                 }
             },
             {
@@ -198,6 +246,12 @@ fn tools_list_result() -> Value {
                     },
                     "required": ["spreadsheet_id", "range", "values"],
                     "additionalProperties": false
+                },
+                "annotations": {
+                    "readOnlyHint": false,
+                    "destructiveHint": true,
+                    "idempotentHint": true,
+                    "openWorldHint": true
                 }
             }
         ]
@@ -946,5 +1000,30 @@ async fn tools_refuse_abort_and_notifications_are_silent() {
             .await
             .unwrap();
         assert!(v.to_string().contains("Aborted"));
+    }
+}
+
+#[test]
+fn all_mcp_tools_declare_explicit_annotation_hints() {
+    let tools = tools_list_result();
+    let arr = tools["tools"].as_array().unwrap();
+    assert_eq!(arr.len(), 9);
+    for tool in arr {
+        let name = tool["name"].as_str().unwrap();
+        let ann = tool
+            .get("annotations")
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("tool {name} missing annotations"));
+        for hint in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(
+                ann.get(hint).and_then(Value::as_bool).is_some(),
+                "tool {name} missing boolean {hint}"
+            );
+        }
     }
 }
