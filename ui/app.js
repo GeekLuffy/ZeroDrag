@@ -867,8 +867,11 @@
       state.voiceEnabled = Boolean(enabled);
       const btn = document.getElementById("voiceToggleBtn");
       const label = document.getElementById("voiceLabel");
-      if (btn) btn.classList.toggle("active", state.voiceEnabled);
-      if (label) label.textContent = state.voiceEnabled ? "Listening" : "Start";
+      if (btn) {
+        btn.classList.toggle("active", state.voiceEnabled);
+        btn.setAttribute("aria-pressed", String(state.voiceEnabled));
+      }
+      if (label) label.textContent = state.voiceEnabled ? "Listening" : "Voice";
     }
 
     // Start / Stop ZeroDrag voice listening
@@ -882,6 +885,7 @@
         } catch (e) {
           appendLog("error", `Voice toggle failed: ${e}`);
           syncVoiceButton(!next);
+          document.getElementById("statusText").textContent = "Mic unavailable";
           return;
         }
       }
@@ -1740,6 +1744,7 @@
         }
         return;
       }
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
       const r = target.getBoundingClientRect();
       const padX = 7;
       const padY = 5;
@@ -1754,16 +1759,15 @@
       if (tourPrevBtn) tourPrevBtn.disabled = tourIdx === 0;
       if (tourNextBtn) tourNextBtn.textContent = tourIdx === TOUR_STEPS.length - 1 ? "Done" : "Next";
 
-      const popW = 330;
+      const popW = Math.min(330, window.innerWidth - 28);
+      const popH = tourPopover.offsetHeight || 156;
       const left = Math.min(Math.max(14, r.left + r.width / 2 - popW / 2), window.innerWidth - popW - 14);
       tourPopover.style.left = `${left}px`;
-      if (r.top + r.height / 2 < window.innerHeight * 0.52) {
-        tourPopover.style.top = `${Math.min(window.innerHeight - 170, r.bottom + 14)}px`;
-        tourPopover.style.bottom = "";
-      } else {
-        tourPopover.style.top = "";
-        tourPopover.style.bottom = `${Math.max(14, window.innerHeight - r.top + 14)}px`;
-      }
+      tourPopover.style.bottom = "";
+      const spaceBelow = window.innerHeight - r.bottom - 14;
+      const desiredTop = spaceBelow >= popH + 14 ? r.bottom + 14 : r.top - popH - 14;
+      const clampedTop = Math.min(Math.max(14, desiredTop), Math.max(14, window.innerHeight - popH - 14));
+      tourPopover.style.top = `${clampedTop}px`;
     }
 
     function startTour() {
@@ -1784,8 +1788,7 @@
     }
 
     document.getElementById("dismissOnboardingBtn")?.addEventListener("click", () => {
-      const shouldTour = localStorage.getItem("zd.tour.done") !== "1";
-      closeOnboarding(shouldTour);
+      closeOnboarding(false);
     });
     document.getElementById("startTourBtn")?.addEventListener("click", () => closeOnboarding(true));
     tourSkipBtn?.addEventListener("click", finishTour);
@@ -1812,7 +1815,11 @@
     window.addEventListener("keydown", (e) => {
       if (tourIdx >= 0) {
         if (e.key === "Escape") { e.preventDefault(); finishTour(); }
-        else if (e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); tourNextBtn?.click(); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); tourNextBtn?.click(); }
+        else if (e.key === "Enter" && document.activeElement !== tourSkipBtn && document.activeElement !== tourPrevBtn) {
+          e.preventDefault();
+          tourNextBtn?.click();
+        }
         else if (e.key === "ArrowLeft") { e.preventDefault(); tourPrevBtn?.click(); }
         return;
       }
@@ -1857,9 +1864,12 @@
         return;
       }
       try {
-        await invoke("submit_goal", { goal: demoGoal });
+        setAgentRunning(true);
         if (status) status.textContent = "Running demo...";
+        await invoke("submit_goal", { goal: demoGoal });
       } catch (err) {
+        setAgentRunning(false);
+        if (status) status.textContent = "Ready";
         appendLog("error", `Demo failed: ${err}`);
       }
     });
@@ -1915,7 +1925,18 @@
           try { await invoke("set_mode", { mode: "DryRun" }); } catch (_) {}
         }
         document.getElementById("diskLogPath").textContent = boot.log_path;
-        document.getElementById("activeModelPill").textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
+        const activeMeta = (state.providers || []).find((p) => p.kind === boot.active_provider);
+        const modelPill = document.getElementById("activeModelPill");
+        if (modelPill) {
+          const needsKey = Boolean(activeMeta && activeMeta.requires_key && !activeMeta.has_key);
+          modelPill.classList.toggle("needs-key", needsKey);
+          modelPill.textContent = needsKey
+            ? "Local only · Add AI key"
+            : `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
+          modelPill.title = needsKey
+            ? "Fast local commands work now. Click (Ctrl+3) to add an AI key or local model."
+            : "Choose a model (Ctrl+3)";
+        }
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.mode === state.mode));
         selectProviderCard(boot.active_provider);
         loadUserConfig();
