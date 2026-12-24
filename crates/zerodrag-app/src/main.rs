@@ -1079,15 +1079,22 @@ fn run_gui() {
                 .spawn(move || {
                     // One resettable timeout for the whole burst of activity.
                     // The bridge sleeps on the channel when there is no pending hide.
-                    let mut hide_after = None;
+                    let mut hide_after: Option<std::time::Duration> = None;
+                    let mut island_visible = false;
                     loop {
                         let ev = if let Some(delay) = hide_after.take() {
                             match ui_rx.recv_timeout(delay) {
                                 Ok(ev) => ev,
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                    if let Some(island) = bridge_handle.get_webview_window("island")
+                                    if island_visible
+                                        && let Some(island) =
+                                            bridge_handle.get_webview_window("island")
                                     {
+                                        let _ =
+                                            bridge_handle.emit("zerodrag://island-state", "hiding");
+                                        std::thread::sleep(std::time::Duration::from_millis(160));
                                         let _ = island.hide();
+                                        island_visible = false;
                                     }
                                     continue;
                                 }
@@ -1132,35 +1139,46 @@ fn run_gui() {
                             let _ = bridge_handle.emit("zerodrag://event", &ev);
                         }
 
-                        // Auto-show Dynamic Island whenever the main window is hidden, minimized,
-                        // or behind another app (e.g. Spotify), without overlapping its own titlebar when focused.
-                        let main_focused = bridge_handle
-                            .get_webview_window("main")
-                            .map(|w| {
-                                w.is_visible().unwrap_or(false)
-                                    && !w.is_minimized().unwrap_or(false)
-                                    && w.is_focused().unwrap_or(false)
-                            })
-                            .unwrap_or(false);
-                        if !main_focused
-                            && let Some(island) = bridge_handle.get_webview_window("island")
-                        {
-                            let _ = island.show();
-                            let is_active = matches!(ev, UiEvent::Confirm { .. })
+                        // Show Dynamic Island for all live activity (even when the main window is
+                        // open & focused), and smoothly auto-hide once idle so it never lingers.
+                        if let Some(island) = bridge_handle.get_webview_window("island") {
+                            let is_confirm = matches!(ev, UiEvent::Confirm { .. });
+                            let is_idle_status = matches!(&ev, UiEvent::Status { message } if {
+                                let m = message.trim().to_ascii_lowercase();
+                                m == "ready" || m == "paused" || m.starts_with("paused:")
+                            });
+                            let is_active = is_confirm
                                 || matches!(&ev, UiEvent::Status { message } if {
                                     let m = message.to_ascii_lowercase();
                                     m.starts_with("listening")
                                         || m.starts_with("ptt: listening")
                                         || m.starts_with("transcrib")
                                         || m.starts_with("planning")
+                                        || m.starts_with("hearing")
+                                        || m.starts_with("running")
                                 });
-                            if !is_active {
-                                hide_after = Some(std::time::Duration::from_millis(2400));
+                            let is_error =
+                                matches!(ev, UiEvent::Error { .. } | UiEvent::Aborted { .. });
+
+                            if !island_visible && is_idle_status {
+                                // Don't pop up the island for a passive idle state when already hidden.
+                            } else {
+                                if !island_visible {
+                                    let _ = island.show();
+                                    island_visible = true;
+                                }
+                                let _ = bridge_handle.emit("zerodrag://island-state", "show");
+                                hide_after = if is_confirm {
+                                    None
+                                } else if is_active {
+                                    // Safety ceiling so an interrupted active burst never sticks forever.
+                                    Some(std::time::Duration::from_secs(15))
+                                } else if is_error {
+                                    Some(std::time::Duration::from_millis(2400))
+                                } else {
+                                    Some(std::time::Duration::from_millis(1500))
+                                };
                             }
-                        } else if main_focused
-                            && let Some(island) = bridge_handle.get_webview_window("island")
-                        {
-                            let _ = island.hide();
                         }
                     }
                 })
@@ -1171,7 +1189,7 @@ fn run_gui() {
             {
                 let scale = monitor.scale_factor().max(1.0);
                 let logical_w = (monitor.size().width as f64) / scale;
-                let x = ((logical_w - 360.0) / 2.0).max(0.0);
+                let x = ((logical_w - 420.0) / 2.0).max(0.0);
                 let _ = island.set_position(tauri::LogicalPosition::new(x, 14.0));
             }
 
