@@ -695,9 +695,6 @@ pub fn spawn_runtime_workers(
                                     voice_safety
                                         .abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
                                 }
-                                let _ = voice_ui_tx.send(UiEvent::Status {
-                                    message: "PTT: listening (release Right Ctrl)...".to_string(),
-                                });
                             }
                             let remaining = MAX_UTTERANCE_SAMPLES.saturating_sub(ptt_buf.len());
                             if remaining > 0 {

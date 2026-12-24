@@ -11,6 +11,17 @@
   let confirmShownAt = 0;
   let pendingActionId = null;
 
+  function ensureVisible() {
+    if (!shell) return;
+    const wasHidden = shell.classList.contains("hiding");
+    shell.classList.remove("hiding");
+    if (wasHidden || !shell.classList.contains("enter")) {
+      shell.classList.remove("enter");
+      void shell.offsetWidth;
+      shell.classList.add("enter");
+    }
+  }
+
   function setVisualState(mode) {
     if (!shell) return;
     shell.classList.remove("state-active", "state-done", "state-error");
@@ -19,10 +30,10 @@
     else if (mode === "error") shell.classList.add("state-error");
   }
 
-  function setConfirmMode(active) {
+  function setConfirmMode(active, showStop = false) {
     allowBtn?.classList.toggle("hidden", !active);
     denyBtn?.classList.toggle("hidden", !active);
-    stopBtn?.classList.toggle("hidden", active);
+    stopBtn?.classList.toggle("hidden", active || !showStop);
     if (active) {
       confirmShownAt = Date.now();
     } else {
@@ -31,9 +42,11 @@
     }
   }
 
+  // Start clean with Stop hidden until an active task starts.
+  setConfirmMode(false, false);
+
   allowBtn?.addEventListener("click", async () => {
     if (!invoke) return;
-    // Ignore clicks in the first 500ms so an in-flight click cannot approve accidentally.
     if (Date.now() - confirmShownAt < APPROVE_SETTLE_MS) return;
     const actionId = pendingActionId;
     allowBtn.disabled = true;
@@ -53,7 +66,7 @@
   denyBtn?.addEventListener("click", async () => {
     if (!invoke) return;
     const actionId = pendingActionId;
-    setConfirmMode(false);
+    setConfirmMode(false, false);
     text.textContent = "Cancelled";
     dot.className = "dot";
     setVisualState("idle");
@@ -66,6 +79,7 @@
     if (!invoke) return;
     try {
       await invoke("abort_agent");
+      setConfirmMode(false, false);
       text.textContent = "Stopped";
       dot.className = "dot error";
       setVisualState("error");
@@ -79,34 +93,29 @@
         shell.classList.remove("enter");
         shell.classList.add("hiding");
       } else if (ev.payload === "show") {
-        const wasHidden = shell.classList.contains("hiding") || !shell.classList.contains("enter");
-        shell.classList.remove("hiding");
-        if (wasHidden) {
-          shell.classList.remove("enter");
-          void shell.offsetWidth;
-          shell.classList.add("enter");
-        }
+        ensureVisible();
       }
     }).catch(() => {});
 
     listen("zerodrag://event", (ev) => {
       const p = ev.payload;
       if (!p) return;
+      ensureVisible();
       if (p.kind === "status") {
-        setConfirmMode(false);
         const msg = p.message || "Ready";
         text.textContent = msg;
         const busy = /listening|transcrib|planning|hearing|running/i.test(msg);
-        const done = /^done\b/i.test(msg);
+        const done = /^done\b|ready$/i.test(msg);
+        setConfirmMode(false, busy);
         dot.className = busy ? "dot active" : "dot";
         setVisualState(busy ? "active" : done ? "done" : "idle");
       } else if (p.kind === "executed") {
-        setConfirmMode(false);
+        setConfirmMode(false, false);
         text.textContent = `Done: ${p.line}`;
         dot.className = "dot";
         setVisualState("done");
       } else if (p.kind === "error" || p.kind === "aborted") {
-        setConfirmMode(false);
+        setConfirmMode(false, false);
         text.textContent = p.message || "Error";
         dot.className = "dot error";
         setVisualState("error");
@@ -116,7 +125,7 @@
         text.title = `${p.tier || "Confirm"}: ${p.reason || ""}\n${p.line || ""}`.trim();
         dot.className = "dot active";
         setVisualState("active");
-        setConfirmMode(true);
+        setConfirmMode(true, false);
       }
     }).catch(() => {});
   }

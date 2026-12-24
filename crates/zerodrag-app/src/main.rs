@@ -1001,6 +1001,9 @@ fn run_gui() {
     }));
 
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
+    let ptt_ui_tx = ui_tx.clone();
+    let ptt_safety = Arc::clone(&safety_state);
+    let ptt_has_mic = true;
     let (goal_tx, audio_capture) = spawn_runtime_workers(
         Arc::clone(&safety_state),
         Arc::clone(&voice_enabled),
@@ -1008,9 +1011,37 @@ fn run_gui() {
         Arc::clone(&planner_config),
         ui_tx.clone(),
     );
+    let ptt_has_mic = ptt_has_mic && audio_capture.is_some();
+    let ptt_voice_enabled = Arc::clone(&voice_enabled);
+    std::thread::Builder::new()
+        .name("zerodrag-ptt-watch".into())
+        .spawn(move || {
+            let mut prev = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                let held = ptt_safety.is_ptt_held();
+                if held && !prev {
+                    let _ = ptt_ui_tx.send(UiEvent::Status {
+                        message: "PTT: listening (release Right Ctrl)...".to_string(),
+                    });
+                } else if !held && prev && !ptt_has_mic {
+                    let _ = ptt_ui_tx.send(UiEvent::Status {
+                        message: if ptt_voice_enabled.load(Ordering::SeqCst) {
+                            "Listening..."
+                        } else {
+                            "Ready"
+                        }
+                        .to_string(),
+                    });
+                }
+                prev = held;
+            }
+        })
+        .expect("failed to spawn zerodrag-ptt-watch");
 
     let tray_voice_enabled = Arc::clone(&voice_enabled);
     let tray_safety_state = Arc::clone(&safety_state);
+    let bridge_safety = Arc::clone(&safety_state);
     let pending_action = Arc::new(Mutex::new(None::<PendingAction>));
     let bridge_pending = Arc::clone(&pending_action);
     let tray_pending = Arc::clone(&pending_action);
@@ -1082,24 +1113,41 @@ fn run_gui() {
                     // One resettable timeout for the whole burst of activity.
                     // The bridge sleeps on the channel when there is no pending hide.
                     let mut hide_after: Option<std::time::Duration> = None;
-                    let mut island_visible = false;
+                    let island_gen = Arc::new(AtomicU64::new(0));
+                    let hide_safety = Arc::clone(&bridge_safety);
                     loop {
                         let ev = if let Some(delay) = hide_after.take() {
                             match ui_rx.recv_timeout(delay) {
                                 Ok(ev) => ev,
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                    if island_visible {
-                                        let _ =
-                                            bridge_handle.emit("zerodrag://island-state", "hiding");
+                                    if hide_safety.is_ptt_held() {
+                                        hide_after = Some(std::time::Duration::from_millis(500));
+                                        continue;
+                                    }
+                                    let seq = island_gen.load(Ordering::SeqCst);
+                                    let _ = bridge_handle.emit("zerodrag://island-state", "hiding");
+                                    let h = bridge_handle.clone();
+                                    let gen_ref = Arc::clone(&island_gen);
+                                    let safety_ref = Arc::clone(&hide_safety);
+                                    std::thread::spawn(move || {
                                         std::thread::sleep(std::time::Duration::from_millis(160));
-                                        let h = bridge_handle.clone();
-                                        let _ = bridge_handle.run_on_main_thread(move || {
-                                            if let Some(island) = h.get_webview_window("island") {
+                                        if gen_ref.load(Ordering::SeqCst) != seq
+                                            || safety_ref.is_ptt_held()
+                                        {
+                                            return;
+                                        }
+                                        let h2 = h.clone();
+                                        let _ = h.run_on_main_thread(move || {
+                                            if gen_ref.load(Ordering::SeqCst) != seq
+                                                || safety_ref.is_ptt_held()
+                                            {
+                                                return;
+                                            }
+                                            if let Some(island) = h2.get_webview_window("island") {
                                                 let _ = island.hide();
                                             }
                                         });
-                                        island_visible = false;
-                                    }
+                                    });
                                     continue;
                                 }
                                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1164,36 +1212,40 @@ fn run_gui() {
                             let is_error =
                                 matches!(ev, UiEvent::Error { .. } | UiEvent::Aborted { .. });
 
-                            if !island_visible && is_idle_status {
+                            let is_actually_visible = bridge_handle
+                                .get_webview_window("island")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
+                            if !is_actually_visible && is_idle_status {
                                 // Don't pop up the island for a passive idle state when already hidden.
                             } else {
-                                if !island_visible {
-                                    let h = bridge_handle.clone();
-                                    let _ = bridge_handle.run_on_main_thread(move || {
-                                        if let Some(island) = h.get_webview_window("island") {
-                                            let mon =
-                                                island.current_monitor().ok().flatten().or_else(
-                                                    || island.primary_monitor().ok().flatten(),
-                                                );
-                                            if let Some(monitor) = mon {
-                                                let scale = monitor.scale_factor().max(1.0);
-                                                let logical_w =
-                                                    (monitor.size().width as f64) / scale;
-                                                let pos_x = (monitor.position().x as f64) / scale;
-                                                let pos_y = (monitor.position().y as f64) / scale;
-                                                let x =
-                                                    pos_x + ((logical_w - 420.0) / 2.0).max(0.0);
-                                                let _ = island.set_position(
-                                                    tauri::LogicalPosition::new(x, pos_y + 12.0),
-                                                );
-                                            }
-                                            let _ = island.set_always_on_top(true);
-                                            let _ = island.show();
+                                island_gen.fetch_add(1, Ordering::SeqCst);
+                                let h = bridge_handle.clone();
+                                let _ = bridge_handle.run_on_main_thread(move || {
+                                    if let Some(island) = h.get_webview_window("island") {
+                                        let mon =
+                                            island.current_monitor().ok().flatten().or_else(|| {
+                                                island.primary_monitor().ok().flatten()
+                                            });
+                                        if let Some(monitor) = mon {
+                                            let scale = monitor.scale_factor().max(1.0);
+                                            let mon_pos = monitor.position();
+                                            let mon_size = monitor.size();
+                                            let island_w = island
+                                                .outer_size()
+                                                .map(|s| s.width as i32)
+                                                .unwrap_or((420.0 * scale) as i32);
+                                            let x = mon_pos.x
+                                                + ((mon_size.width as i32 - island_w) / 2).max(0);
+                                            let y = mon_pos.y + (12.0 * scale) as i32;
+                                            let _ = island
+                                                .set_position(tauri::PhysicalPosition::new(x, y));
                                         }
-                                    });
-                                    island_visible = true;
-                                }
-                                let _ = bridge_handle.emit("zerodrag://island-state", "show");
+                                        let _ = island.set_always_on_top(true);
+                                        let _ = island.show();
+                                        let _ = h.emit("zerodrag://island-state", "show");
+                                    }
+                                });
                                 hide_after = if is_confirm {
                                     None
                                 } else if is_active {
@@ -1202,7 +1254,7 @@ fn run_gui() {
                                 } else if is_error {
                                     Some(std::time::Duration::from_millis(2400))
                                 } else {
-                                    Some(std::time::Duration::from_millis(1500))
+                                    Some(std::time::Duration::from_millis(1600))
                                 };
                             }
                         }
