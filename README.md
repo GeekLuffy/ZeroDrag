@@ -10,6 +10,7 @@
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-34a87e?style=flat-square&labelColor=242426)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/GeekLuffy/ZeroDrag?style=flat-square&labelColor=242426&color=f5b041)](https://github.com/GeekLuffy/ZeroDrag/stargazers)
+[![M8ven Score](https://m8ven.ai/badge/mcp/geekluffy-zerodrag-kywwkn?v=a62c4a87c614051123043d7bc9931a5c)](https://m8ven.ai/mcp/geekluffy-zerodrag-kywwkn?s=readme)
 
 <h1>ZeroDrag — Open-Source OpenAI Skydive Alternative for Windows &amp; Linux</h1>
 <h3>Talk. It drives Windows &amp; Linux.</h3>
