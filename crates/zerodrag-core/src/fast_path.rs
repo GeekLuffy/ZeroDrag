@@ -937,6 +937,14 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         });
     }
 
+    // LumiDrag: coordinate clicks for headless/MCP control — "click 825 608",
+    // "click at 825 608", "mouse click 825 608". Must run before the visual-cue
+    // guardrail because "click" is a visual cue; only exact integer-coordinate
+    // forms match, everything else still defers to the vision planner.
+    if let Some((x, y)) = parse_click_coords(&lower) {
+        return Some(FastPathPlan::Single(ActionCommand::Click { x, y }));
+    }
+
     // Guardrail: defer to the vision/reasoning planner if visual or ambiguous cues appear.
     if VISUAL_OR_AMBIGUOUS_CUES
         .iter()
@@ -1255,6 +1263,27 @@ fn strip_prefix_ci<'a>(original: &'a str, lower: &str, prefix: &str) -> Option<&
     }
 }
 
+/// LumiDrag: parse "click [at] <x> <y>" / "mouse click [at] <x> <y>" into
+/// screen coordinates. Returns None unless the phrase is exactly that form.
+fn parse_click_coords(lower: &str) -> Option<(i32, i32)> {
+    let rest = lower
+        .strip_prefix("mouse click at ")
+        .or_else(|| lower.strip_prefix("mouse click "))
+        .or_else(|| lower.strip_prefix("click at "))
+        .or_else(|| lower.strip_prefix("click "))?
+        .trim();
+    let mut parts = rest.split_whitespace();
+    let x: i32 = parts.next()?.parse().ok()?;
+    let y: i32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if !(0..=100_000).contains(&x) || !(0..=100_000).contains(&y) {
+        return None;
+    }
+    Some((x, y))
+}
+
 fn contains_cue(lower: &str, cue: &str) -> bool {
     let mut start = 0;
     while let Some(rel_idx) = lower[start..].find(cue) {
@@ -1549,6 +1578,22 @@ mod tests {
     fn returns_none_for_visual_or_ambiguous_cues() {
         assert_eq!(try_resolve_local(""), None);
         assert_eq!(try_resolve_local("click the submit button"), None);
+        // LumiDrag: exact coordinate forms resolve locally instead of deferring.
+        assert_eq!(
+            try_resolve_local("click 825 608"),
+            Some(FastPathPlan::Single(ActionCommand::Click { x: 825, y: 608 }))
+        );
+        assert_eq!(
+            try_resolve_local("click at 100 200"),
+            Some(FastPathPlan::Single(ActionCommand::Click { x: 100, y: 200 }))
+        );
+        assert_eq!(
+            try_resolve_local("mouse click 30 40"),
+            Some(FastPathPlan::Single(ActionCommand::Click { x: 30, y: 40 }))
+        );
+        // Non-coordinate or malformed forms still defer to the vision planner.
+        assert_eq!(try_resolve_local("click 825 608 extra"), None);
+        assert_eq!(try_resolve_local("click the close button"), None);
         assert_eq!(try_resolve_local("what is on screen"), None);
         assert_eq!(try_resolve_local("open this file"), None);
         assert_eq!(try_resolve_local("focus that window"), None);

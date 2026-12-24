@@ -308,6 +308,15 @@ scoped to the foreground app's subtree — while password fields keep the
 upstream fail-closed bounds rule. Element `bounds` may read `[0,0,w,h]` on
 affected setups; prefer coordinate-based `zerodrag_fast_action` commands there.
 
+### LumiDrag delta: coordinate clicks via `zerodrag_fast_action`
+
+Upstream defers every phrase containing "click" to the vision planner, which
+is not reachable over MCP, so headless deployments could type and manage
+windows but never click. This fork adds exact coordinate forms —
+`click 825 608`, `click at 825 608`, `mouse click 825 608` — that resolve to
+a local `Click` step (still gated by `SafetyGate`, Tier1Low). Any other
+"click ..." phrasing keeps deferring to the planner as before.
+
 ---
 
 ## Community & Contributing
