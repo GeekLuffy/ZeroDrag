@@ -13,6 +13,7 @@ pub struct DxgiScreenCapture {
     private: bool,
     watch: Option<[i32; 4]>,
     previous: Option<[u8; 256]>,
+    last_jpeg_hash: Option<u64>,
     progress: Option<bool>,
 }
 
@@ -69,10 +70,17 @@ impl ScreenSource for DxgiScreenCapture {
         let width = u32::from_le_bytes(header[..4].try_into().unwrap());
         let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
         let sample: [u8; 256] = header[8..].try_into().unwrap();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in data.iter().step_by(17) {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        let prev_hash = self.last_jpeg_hash.replace(hash);
         self.progress = self
             .previous
             .replace(sample)
-            .map(|old| old.iter().zip(sample).any(|(a, b)| a.abs_diff(b) > 6));
+            .map(|old| old.iter().zip(sample).any(|(a, b)| a.abs_diff(b) > 6))
+            .or_else(|| prev_hash.map(|old| old != hash));
         Ok(Some(CapturedFrame {
             width,
             height,

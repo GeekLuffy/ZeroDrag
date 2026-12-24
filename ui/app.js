@@ -1831,6 +1831,59 @@
       closeOnboarding(false);
       switchPage("byok");
     });
+    const onbProviderSelect = document.getElementById("onbProviderSelect");
+    const onbKeyInput = document.getElementById("onbKeyInput");
+    const onbSaveKeyBtn = document.getElementById("onbSaveKeyBtn");
+    const onbKeyStatus = document.getElementById("onbKeyStatus");
+    const syncOnbProviderUi = () => {
+      const isLocal = onbProviderSelect?.value === "Ollama";
+      if (onbKeyInput) onbKeyInput.classList.toggle("hidden", isLocal);
+      if (onbSaveKeyBtn) onbSaveKeyBtn.textContent = isLocal ? "Use Ollama" : "Connect";
+    };
+    onbProviderSelect?.addEventListener("change", syncOnbProviderUi);
+    syncOnbProviderUi();
+    onbSaveKeyBtn?.addEventListener("click", async () => {
+      if (!invoke || !onbProviderSelect) return;
+      const provider = onbProviderSelect.value;
+      const isLocal = provider === "Ollama";
+      const apiKey = (onbKeyInput?.value || "").trim();
+      if (!isLocal && !apiKey) {
+        if (onbKeyStatus) onbKeyStatus.textContent = "Paste an API key first, or pick Ollama / click Get Started.";
+        return;
+      }
+      onbSaveKeyBtn.disabled = true;
+      if (onbKeyStatus) onbKeyStatus.textContent = isLocal ? "Switching to Ollama..." : "Saving encrypted key...";
+      try {
+        if (!isLocal) {
+          await invoke("save_provider_key", { provider, apiKey });
+          if (onbKeyInput) onbKeyInput.value = "";
+        }
+        await invoke("select_provider_model", { provider, model: "", smartFallbackModel: null, baseUrl: null });
+        const boot = await invoke("get_bootstrap_state");
+        state.activeProvider = boot.active_provider;
+        state.activeModel = boot.active_model;
+        state.providers = boot.providers || [];
+        syncOnboardingApiKeyState();
+        const modelPill = document.getElementById("activeModelPill");
+        if (modelPill) {
+          modelPill.classList.remove("needs-key");
+          modelPill.textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
+        }
+        if (onbKeyStatus) {
+          onbKeyStatus.classList.add("ok");
+          onbKeyStatus.textContent = isLocal
+            ? "Connected to local Ollama."
+            : `Connected ${provider} — key encrypted in system vault.`;
+        }
+      } catch (err) {
+        if (onbKeyStatus) {
+          onbKeyStatus.classList.remove("ok");
+          onbKeyStatus.textContent = `Could not connect: ${err}`;
+        }
+      } finally {
+        onbSaveKeyBtn.disabled = false;
+      }
+    });
     document.getElementById("showOnboardingBtn")?.addEventListener("click", () => {
       localStorage.removeItem("zd.onboarded");
       localStorage.removeItem("zd.tour.done");

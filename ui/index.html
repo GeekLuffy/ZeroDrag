@@ -894,6 +894,20 @@
           </span>
         </li>
       </ul>
+      <div class="welcome-setup">
+        <div class="welcome-setup-row">
+          <select id="onbProviderSelect" class="welcome-select" aria-label="Choose AI provider">
+            <option value="Gemini">Google Gemini (Recommended)</option>
+            <option value="OpenAi">OpenAI</option>
+            <option value="Anthropic">Anthropic</option>
+            <option value="OpenRouter">OpenRouter</option>
+            <option value="Ollama">Ollama (Local — No key)</option>
+          </select>
+          <input id="onbKeyInput" class="welcome-input" type="password" placeholder="Paste API key (optional)..." autocomplete="off" />
+          <button id="onbSaveKeyBtn" type="button" class="btn btn-xs btn-emerald">Connect</button>
+        </div>
+        <div id="onbKeyStatus" class="welcome-setup-status">Skip key to use free local fast-paths first.</div>
+      </div>
       <button id="dismissOnboardingBtn" type="button" class="btn btn-primary welcome-cta">Get Started</button>
       <div class="welcome-links">
         <button id="startTourBtn" type="button" class="welcome-link">Take a 30s tour</button>
