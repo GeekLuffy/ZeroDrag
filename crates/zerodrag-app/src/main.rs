@@ -924,10 +924,32 @@ fn run_mcp() {
     #[cfg(any(windows, target_os = "linux"))]
     let _hooks = require_hooks(&safety_state);
     let user_cfg = config::load_user_config();
-    let mode = if user_cfg.background_mode {
-        AgentMode::Background
-    } else {
-        AgentMode::default()
+    // ZERODRAG_MCP_MODE lets an MCP deployment select the execution mode
+    // explicitly. On Linux the input injector only accepts pointer/keyboard
+    // commands in Drive mode (background injection is Windows-only), so a
+    // headless MCP server needs "drive" to perform clicks/typing. Unset keeps
+    // the historical behavior exactly: background_mode config -> Background,
+    // otherwise the default (Guide, read-only). SafetyGate and permission
+    // tiers are unaffected by this selection.
+    let mode = match std::env::var("ZERODRAG_MCP_MODE").as_deref() {
+        Ok("drive") => AgentMode::Drive,
+        Ok("background") => AgentMode::Background,
+        Ok("guide") => AgentMode::Guide,
+        Ok(other) => {
+            eprintln!("Unknown ZERODRAG_MCP_MODE '{other}'; using config-based mode");
+            if user_cfg.background_mode {
+                AgentMode::Background
+            } else {
+                AgentMode::default()
+            }
+        }
+        Err(_) => {
+            if user_cfg.background_mode {
+                AgentMode::Background
+            } else {
+                AgentMode::default()
+            }
+        }
     };
     let ctx = mcp::McpContext { safety_state, mode };
     rt.block_on(mcp::run_mcp_stdio(ctx));

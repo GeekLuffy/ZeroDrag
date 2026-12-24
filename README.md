@@ -280,6 +280,22 @@ Or add it manually to your MCP client config:
 }
 ```
 
+### LumiDrag delta: `ZERODRAG_MCP_MODE`
+
+This fork adds one environment variable for headless MCP deployments:
+`ZERODRAG_MCP_MODE=drive|background|guide`.
+
+Upstream `run_mcp()` can only run in `Background` (when `background_mode` is
+set) or the default `Guide` (read-only). On Linux the input injector accepts
+pointer/keyboard/window commands **only in Drive mode** (background injection
+is Windows-only via SendInput), so without this override a Linux MCP server
+can launch apps and read the UI but cannot click, type, or move windows.
+Set `ZERODRAG_MCP_MODE=drive` to enable input injection over MCP.
+
+Unset, behavior is byte-for-byte identical to upstream. `SafetyGate`,
+permission tiers, and the risk gates are unaffected — Drive mode still routes
+everything through the same approval machinery.
+
 ---
 
 ## Community & Contributing
