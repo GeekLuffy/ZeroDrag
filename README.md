@@ -280,40 +280,40 @@ Or add it manually to your MCP client config:
 }
 ```
 
-### LumiDrag delta: `ZERODRAG_MCP_MODE` / `mcp_mode`
+### MCP mode selection: `ZERODRAG_MCP_MODE` / `mcp_mode`
 
-This fork adds an explicit MCP execution-mode override, via the
+An explicit MCP execution-mode override is available via the
 `ZERODRAG_MCP_MODE` environment variable or the `mcp_mode` key in
 `config.json` (env wins): `drive|background|guide`.
 
-Upstream `run_mcp()` can only run in `Background` (when `background_mode` is
+By default `run_mcp()` runs in `Background` (when `background_mode` is
 set) or the default `Guide` (read-only). On Linux the input injector accepts
 pointer/keyboard/window commands **only in Drive mode** (background injection
 is Windows-only via SendInput), so without this override a Linux MCP server
 can launch apps and read the UI but cannot click, type, or move windows.
 Set `ZERODRAG_MCP_MODE=drive` to enable input injection over MCP.
 
-Unset, behavior is byte-for-byte identical to upstream. `SafetyGate`,
+When unset, behavior is unchanged. `SafetyGate`,
 permission tiers, and the risk gates are unaffected — Drive mode still routes
 everything through the same approval machinery.
 
-### LumiDrag delta: AT-SPI position tolerance (Linux headless)
+### AT-SPI position tolerance (Linux headless)
 
 `zerodrag_snapshot_uia` on Linux scans the foreground application's AT-SPI
 subtree through an embedded Python bridge. Some headless/Xvfb setups report
 `(0,0)` component extents (the toolkit cannot resolve the on-screen position),
-which made upstream drop every control and return an empty snapshot. This fork
-tolerates unknown positions for non-password controls — the scan is already
+which makes the scan drop every control and return an empty snapshot. The
+scan tolerates unknown positions for non-password controls — it is already
 scoped to the foreground app's subtree — while password fields keep the
-upstream fail-closed bounds rule. Element `bounds` may read `[0,0,w,h]` on
+fail-closed bounds rule. Element `bounds` may read `[0,0,w,h]` on
 affected setups; prefer coordinate-based `zerodrag_fast_action` commands there.
 
-### LumiDrag delta: coordinate clicks via `zerodrag_fast_action`
+### Coordinate clicks via `zerodrag_fast_action`
 
-Upstream defers every phrase containing "click" to the vision planner, which
-is not reachable over MCP, so headless deployments could type and manage
-windows but never click. This fork adds exact coordinate forms —
-`click 825 608`, `click at 825 608`, `mouse click 825 608` — that resolve to
+Phrases containing "click" are deferred to the vision planner, which
+is not reachable over MCP, so headless deployments can type and manage
+windows but never click. Exact coordinate forms —
+`click 825 608`, `click at 825 608`, `mouse click 825 608` — resolve to
 a local `Click` step (still gated by `SafetyGate`, Tier1Low). Any other
 "click ..." phrasing keeps deferring to the planner as before.
 
