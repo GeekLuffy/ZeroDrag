@@ -451,7 +451,7 @@ pub fn build_live_agent(
         planner,
         injector,
         gate: SafetyGate,
-        abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
+        abort_flag: Arc::clone(&safety_state.aborted),
         events,
         step_history: Vec::new(),
         cached_elements: Vec::new(),

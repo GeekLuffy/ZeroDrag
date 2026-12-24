@@ -64,7 +64,7 @@ pub fn input_origin(injected: bool, extra: usize) -> InputOrigin {
 /// hook thread and the async agent loop.
 #[derive(Debug, Default)]
 pub struct SafetyHookState {
-    pub aborted: AtomicBool,
+    pub aborted: Arc<AtomicBool>,
     pub user_takeover: AtomicBool,
     pub agent_driving: AtomicBool,
     pub ptt_held: AtomicBool,

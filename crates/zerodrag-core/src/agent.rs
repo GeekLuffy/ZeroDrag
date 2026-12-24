@@ -316,7 +316,10 @@ where
 
     fn is_fatal_exec_error(err: &str) -> bool {
         let lower = err.to_ascii_lowercase();
-        lower.contains("cancel") || lower.contains("abort") || lower.contains("kill")
+        lower.contains("cancel")
+            || lower.contains("abort")
+            || lower.contains("kill")
+            || lower.contains("takeover")
     }
 
     pub fn set_excluded_rects(&mut self, rects: Vec<[i32; 4]>) {
@@ -484,6 +487,9 @@ where
             .unwrap_or(true);
         let pixels = self.screen.take_progress();
         let frame_changed = window_changed || pixels.unwrap_or(signature_changed);
+        if window_changed || (frame.is_some() && self.prev_frame_hash.is_some() && frame_changed) {
+            self.failed_attempts.clear();
+        }
         if pixels.is_some() {
             self.stalled_actions = if frame_changed {
                 0
@@ -644,6 +650,7 @@ where
             let n = self.step_history.len();
             let dead_end = n >= 2
                 && !is_exact_repeat
+                && !window_changed
                 && (frame.is_none() || !frame_changed)
                 && Self::raw_step_line(&self.step_history[n - 2]) == line;
             if dead_end {
@@ -830,20 +837,72 @@ where
         Ok(true)
     }
 
+    fn point_in_excluded(&self, x: i32, y: i32) -> bool {
+        self.excluded_rects
+            .iter()
+            .any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])
+    }
+
+    async fn verify_foreground_not_changed(&self) -> Result<(), String> {
+        let Some(expected_hwnd) = self.last_fg_hwnd else {
+            return Ok(());
+        };
+        let Ok(windows) = self.uia.list_windows().await else {
+            return Ok(());
+        };
+        let Some(fg) = windows.into_iter().find(|w| w.is_foreground) else {
+            return Ok(());
+        };
+        let excluded = self.screen.excluded_apps();
+        if excluded.iter().any(|app| {
+            let needle = app.trim().to_ascii_lowercase();
+            !needle.is_empty()
+                && (fg.process_name.to_ascii_lowercase().contains(&needle)
+                    || fg.title.to_ascii_lowercase().contains(&needle))
+        }) {
+            return Err("aborted: an excluded app moved to the foreground".to_string());
+        }
+        if fg.hwnd != expected_hwnd {
+            return Err("aborted: foreground window changed during planning".to_string());
+        }
+        Ok(())
+    }
+
     async fn execute_command(
         &self,
         cmd: &crate::ActionCommand,
         snapshot: &[crate::UiElement],
     ) -> Result<(), String> {
         match cmd {
+            crate::ActionCommand::Click { x, y }
+            | crate::ActionCommand::DoubleClick { x, y }
+            | crate::ActionCommand::RightClick { x, y } => {
+                if self.point_in_excluded(*x, *y) {
+                    return Err("aborted: target coordinate is inside an excluded window".into());
+                }
+                self.verify_foreground_not_changed().await?;
+                self.injector.execute(cmd).await
+            }
+            crate::ActionCommand::Type { .. } | crate::ActionCommand::Press { .. } => {
+                self.verify_foreground_not_changed().await?;
+                self.injector.execute(cmd).await
+            }
             crate::ActionCommand::ClickElement { id } => {
+                self.verify_foreground_not_changed().await?;
                 let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
+                if self.point_in_excluded(cx, cy) {
+                    return Err("aborted: target element is inside an excluded window".into());
+                }
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
                     .await
             }
             crate::ActionCommand::TypeElement { id, text } => {
+                self.verify_foreground_not_changed().await?;
                 let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
+                if self.point_in_excluded(cx, cy) {
+                    return Err("aborted: target element is inside an excluded window".into());
+                }
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
                     .await?;
@@ -880,7 +939,15 @@ where
             Ok(Some(bounds)) => {
                 let dx = (bounds[0] - initial.bounds[0]).abs();
                 let dy = (bounds[1] - initial.bounds[1]).abs();
-                if dx > 48 || dy > 48 {
+                let old_cx = (initial.bounds[0] + initial.bounds[2]) / 2;
+                let old_cy = (initial.bounds[1] + initial.bounds[3]) / 2;
+                let new_cx = (bounds[0] + bounds[2]) / 2;
+                let new_cy = (bounds[1] + bounds[3]) / 2;
+                if dx > 48
+                    || dy > 48
+                    || (new_cx - old_cx).abs() > 48
+                    || (new_cy - old_cy).abs() > 48
+                {
                     return Err(format!(
                         "aborted: element #{id} ({}) shifted by ({dx}, {dy})px before action",
                         initial.name
@@ -2088,5 +2155,26 @@ mod tests {
                 sig_a, sig_uia
             )
         );
+    }
+
+    #[test]
+    fn physical_takeover_is_treated_as_fatal_exec_error() {
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::is_fatal_exec_error(
+                "paused due to physical user takeover"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn coordinate_click_inside_excluded_rect_is_rejected() {
+        let (mut agent, _rx) =
+            test_agent(MockScreen, MockUia, MockPlanner("done"), mock_injector());
+        agent.set_excluded_rects(vec![[100, 100, 300, 300]]);
+        let err = agent
+            .execute_command(&crate::ActionCommand::Click { x: 150, y: 150 }, &[])
+            .await
+            .expect_err("click inside excluded rect must be blocked");
+        assert!(err.contains("excluded"));
     }
 }
