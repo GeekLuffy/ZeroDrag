@@ -837,10 +837,17 @@ fn register_file(path: &std::path::Path, target: &str, exe: &str) -> Result<(), 
     #[cfg(target_os = "linux")]
     let Some(bytes) = bytes else { return Ok(()) };
     #[cfg(not(target_os = "linux"))]
+    let has_bom = source
+        .as_deref()
+        .is_some_and(|b| b.starts_with(b"\xEF\xBB\xBF"));
+    #[cfg(not(target_os = "linux"))]
     let mut root: Value = match &source {
         None => json!({}),
-        Some(bytes) => serde_json::from_slice(bytes)
-            .map_err(|_| "Existing config is not plain JSON. Left it unchanged.")?,
+        Some(bytes) => {
+            let trimmed = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+            serde_json::from_slice(trimmed)
+                .map_err(|_| "Existing config is not plain JSON. Left it unchanged.")?
+        }
     };
     #[cfg(not(target_os = "linux"))]
     if !merge_server(&mut root, target, exe)? {
@@ -862,7 +869,17 @@ fn register_file(path: &std::path::Path, target: &str, exe: &str) -> Result<(), 
         .map_err(|e| e.to_string())?;
     let result = (|| {
         #[cfg(not(target_os = "linux"))]
-        let bytes = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
+        let bytes = {
+            let mut body = serde_json::to_vec_pretty(&root).map_err(|e| e.to_string())?;
+            if has_bom {
+                let mut with_bom = Vec::with_capacity(body.len() + 3);
+                with_bom.extend_from_slice(b"\xEF\xBB\xBF");
+                with_bom.append(&mut body);
+                with_bom
+            } else {
+                body
+            }
+        };
         file.write_all(&bytes)
             .and_then(|_| file.sync_all())
             .map_err(|e| e.to_string())?;
@@ -903,7 +920,7 @@ pub fn connect(target: &str) -> Result<(), String> {
             };
         }
         "cursor" => ".cursor/mcp.json",
-        "antigravity" => ".gemini/config/mcp_config.json",
+        "antigravity" => ".gemini/antigravity/mcp_config.json",
         "opencode" => ".config/opencode/opencode.json",
         _ => {
             return Err(

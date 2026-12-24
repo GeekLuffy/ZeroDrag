@@ -132,14 +132,10 @@ fn atomic_write_file(path: &Path, content: &str) -> Result<(), String> {
         .ok_or_else(|| "config path has no parent directory".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
     let tmp_name = format!(
-        ".{}.tmp",
+        ".{}.tmp.{}.{}",
         path.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("zerodrag")
-    );
-    #[cfg(target_os = "linux")]
-    let tmp_name = format!(
-        "{tmp_name}.{}.{}",
+            .unwrap_or("zerodrag"),
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -149,18 +145,15 @@ fn atomic_write_file(path: &Path, content: &str) -> Result<(), String> {
     let tmp_path = parent.join(tmp_name);
     {
         use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(target_os = "linux")]
-        let mut f = {
+        {
             use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp_path)
-                .map_err(|e| format!("create temp file failed: {e}"))?
-        };
-        #[cfg(not(target_os = "linux"))]
-        let mut f = std::fs::File::create(&tmp_path)
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(&tmp_path)
             .map_err(|e| format!("create temp file failed: {e}"))?;
         f.write_all(content.as_bytes())
             .map_err(|e| format!("write temp file failed: {e}"))?;
