@@ -165,6 +165,7 @@ struct AppState {
     active_mode: Arc<Mutex<String>>,
     planner_config: Arc<RwLock<PlannerConfig>>,
     goal_tx: mpsc::UnboundedSender<(String, String)>,
+    ui_tx: std::sync::mpsc::Sender<UiEvent>,
     pending_action: Arc<Mutex<Option<PendingAction>>>,
     next_action_id: AtomicU64,
     _audio_capture: Option<WasapiCaptureHandle>,
@@ -334,11 +335,14 @@ fn run_routine(index: usize, state: tauri::State<'_, AppState>) -> Result<(), St
 #[tauri::command]
 fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.voice_enabled.store(enabled, Ordering::SeqCst);
+    let _ = state.ui_tx.send(UiEvent::Status {
+        message: if enabled { "Listening..." } else { "Paused" }.to_string(),
+    });
     Ok(())
 }
 
 #[tauri::command]
-fn abort_agent(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn abort_agent(state: tauri::State<'_, AppState>) -> Result<(), String> {
     if let Ok(mut guard) = state.pending_action.lock() {
         *guard = None;
     }
@@ -346,12 +350,9 @@ fn abort_agent(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Resu
         .safety_state
         .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
     state.safety_state.set_driving(false);
-    let _ = app.emit(
-        "zerodrag://event",
-        &UiEvent::Status {
-            message: "Action cancelled.".to_string(),
-        },
-    );
+    let _ = state.ui_tx.send(UiEvent::Aborted {
+        message: "Stopped".to_string(),
+    });
     Ok(())
 }
 
@@ -1005,7 +1006,7 @@ fn run_gui() {
         Arc::clone(&voice_enabled),
         Arc::clone(&active_mode),
         Arc::clone(&planner_config),
-        ui_tx,
+        ui_tx.clone(),
     );
 
     let tray_voice_enabled = Arc::clone(&voice_enabled);
@@ -1020,6 +1021,7 @@ fn run_gui() {
         active_mode,
         planner_config,
         goal_tx,
+        ui_tx,
         pending_action,
         next_action_id: AtomicU64::new(0),
         _audio_capture: audio_capture,
