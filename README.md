@@ -297,6 +297,17 @@ Unset, behavior is byte-for-byte identical to upstream. `SafetyGate`,
 permission tiers, and the risk gates are unaffected — Drive mode still routes
 everything through the same approval machinery.
 
+### LumiDrag delta: AT-SPI position tolerance (Linux headless)
+
+`zerodrag_snapshot_uia` on Linux scans the foreground application's AT-SPI
+subtree through an embedded Python bridge. Some headless/Xvfb setups report
+`(0,0)` component extents (the toolkit cannot resolve the on-screen position),
+which made upstream drop every control and return an empty snapshot. This fork
+tolerates unknown positions for non-password controls — the scan is already
+scoped to the foreground app's subtree — while password fields keep the
+upstream fail-closed bounds rule. Element `bounds` may read `[0,0,w,h]` on
+affected setups; prefer coordinate-based `zerodrag_fast_action` commands there.
+
 ---
 
 ## Community & Contributing
