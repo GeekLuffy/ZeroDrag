@@ -566,6 +566,7 @@ mod tests {
             auto_startup: true,
             show_cursor_movement: false,
             background_mode: true,
+            mcp_mode: "drive".to_string(),
             private_capture: true,
             permission_mode: zerodrag_core::PermissionMode::Turbo,
             excluded_apps: vec!["1Password".to_string()],
