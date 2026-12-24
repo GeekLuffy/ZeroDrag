@@ -280,10 +280,11 @@ Or add it manually to your MCP client config:
 }
 ```
 
-### LumiDrag delta: `ZERODRAG_MCP_MODE`
+### LumiDrag delta: `ZERODRAG_MCP_MODE` / `mcp_mode`
 
-This fork adds one environment variable for headless MCP deployments:
-`ZERODRAG_MCP_MODE=drive|background|guide`.
+This fork adds an explicit MCP execution-mode override, via the
+`ZERODRAG_MCP_MODE` environment variable or the `mcp_mode` key in
+`config.json` (env wins): `drive|background|guide`.
 
 Upstream `run_mcp()` can only run in `Background` (when `background_mode` is
 set) or the default `Guide` (read-only). On Linux the input injector accepts

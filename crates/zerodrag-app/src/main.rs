@@ -924,26 +924,30 @@ fn run_mcp() {
     #[cfg(any(windows, target_os = "linux"))]
     let _hooks = require_hooks(&safety_state);
     let user_cfg = config::load_user_config();
-    // ZERODRAG_MCP_MODE lets an MCP deployment select the execution mode
-    // explicitly. On Linux the input injector only accepts pointer/keyboard
-    // commands in Drive mode (background injection is Windows-only), so a
-    // headless MCP server needs "drive" to perform clicks/typing. Unset keeps
-    // the historical behavior exactly: background_mode config -> Background,
-    // otherwise the default (Guide, read-only). SafetyGate and permission
-    // tiers are unaffected by this selection.
-    let mode = match std::env::var("ZERODRAG_MCP_MODE").as_deref() {
-        Ok("drive") => AgentMode::Drive,
-        Ok("background") => AgentMode::Background,
-        Ok("guide") => AgentMode::Guide,
-        Ok(other) => {
-            eprintln!("Unknown ZERODRAG_MCP_MODE '{other}'; using config-based mode");
+    // ZERODRAG_MCP_MODE (env) / mcp_mode (config.json) let an MCP deployment
+    // select the execution mode explicitly. On Linux the input injector only
+    // accepts pointer/keyboard commands in Drive mode (background injection is
+    // Windows-only), so a headless MCP server needs "drive" to perform
+    // clicks/typing. Both unset keeps the historical behavior exactly:
+    // background_mode config -> Background, otherwise the default (Guide,
+    // read-only). SafetyGate and permission tiers are unaffected.
+    let mode_name = match std::env::var("ZERODRAG_MCP_MODE") {
+        Ok(v) if !v.trim().is_empty() => v.trim().to_ascii_lowercase(),
+        _ => user_cfg.mcp_mode.trim().to_ascii_lowercase(),
+    };
+    let mode = match mode_name.as_str() {
+        "drive" => AgentMode::Drive,
+        "background" => AgentMode::Background,
+        "guide" => AgentMode::Guide,
+        "" => {
             if user_cfg.background_mode {
                 AgentMode::Background
             } else {
                 AgentMode::default()
             }
         }
-        Err(_) => {
+        other => {
+            eprintln!("Unknown MCP mode '{other}' (ZERODRAG_MCP_MODE / mcp_mode); using config-based mode");
             if user_cfg.background_mode {
                 AgentMode::Background
             } else {

@@ -26,6 +26,11 @@ pub struct UserConfig {
     pub auto_startup: bool,
     pub show_cursor_movement: bool,
     pub background_mode: bool,
+    /// Optional explicit MCP execution mode ("drive" | "background" | "guide").
+    /// Empty/unset = derive from background_mode (upstream behavior).
+    /// Env var ZERODRAG_MCP_MODE takes precedence over this field.
+    #[serde(default)]
+    pub mcp_mode: String,
     pub private_capture: bool,
     pub permission_mode: zerodrag_core::PermissionMode,
     pub excluded_apps: Vec<String>,
@@ -52,6 +57,7 @@ impl Default for UserConfig {
             auto_startup: false,
             show_cursor_movement: true,
             background_mode: false,
+            mcp_mode: String::new(),
             private_capture: false,
             permission_mode: zerodrag_core::PermissionMode::Auto,
             excluded_apps: Vec::new(),
