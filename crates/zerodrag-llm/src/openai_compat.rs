@@ -449,6 +449,19 @@ impl OpenAiCompatClient {
         self.stream_json_request(&streaming_payload).await
     }
 
+    pub async fn stream_line_with_image(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        jpeg_bytes: &[u8],
+    ) -> Result<
+        Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
+        ProviderError,
+    > {
+        let payload = self.build_multimodal_payload(system_prompt, user_prompt, jpeg_bytes);
+        self.stream_json_request(&payload).await
+    }
+
     /// Streams a chat completion with an optional JPEG screenshot encoded using
     /// OpenAI's multimodal `content` array format, falling back to plain text
     /// content when `jpeg_bytes` is empty.

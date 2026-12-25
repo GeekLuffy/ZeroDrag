@@ -368,6 +368,17 @@ impl AnthropicClient {
         body
     }
 
+    pub async fn stream_with_image(
+        &self,
+        system: Option<&str>,
+        prompt: &str,
+        jpeg_bytes: &[u8],
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
+    {
+        let payload = self.build_planner_payload(system, prompt, jpeg_bytes);
+        self.stream_json_messages(&payload).await
+    }
+
     pub async fn complete_with_image(
         &self,
         system: Option<&str>,

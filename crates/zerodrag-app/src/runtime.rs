@@ -1061,7 +1061,7 @@ pub fn spawn_runtime_workers(
                         message: format!("Planning ({mode_label}): {goal}..."),
                     });
 
-                    let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(32);
+                    let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(128);
                     let mut agent = match build_live_agent(
                         mode,
                         Arc::clone(&planner_config),
