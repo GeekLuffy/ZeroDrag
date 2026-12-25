@@ -116,6 +116,16 @@ impl WinUiaProvider {
 #[async_trait]
 impl UiaProvider for WinUiaProvider {
     async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+        #[cfg(windows)]
+        if SUPERVISED_UIA_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            let elements = tokio::task::spawn_blocking(|| {
+                supervised_snapshot_foreground(std::time::Duration::from_millis(1100))
+            })
+            .await
+            .map_err(|_| "Supervised UIA join failed".to_string())??;
+            return Ok(sanitize_ui_elements(elements));
+        }
+
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(UiaCommand::SnapshotForeground(reply_tx))
@@ -622,6 +632,239 @@ fn invoke_foreground_element_by_name(
         .map_err(|e| format!("Invoke() failed for \"{matched_name}\": {e}"))?;
 
     Ok(matched_name)
+}
+
+static SUPERVISED_UIA_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Enables the out-of-process supervised UIA worker (`zerodrag.exe --uia-worker`)
+/// attached to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so buggy
+/// third-party COM/UIA trees can be killed and restarted without deadlocking ZeroDrag.
+pub fn enable_supervised_uia_worker() {
+    SUPERVISED_UIA_ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Entry point for the out-of-process UIA worker (`zerodrag.exe --uia-worker`).
+/// Reads 1-line commands from stdin and writes 1-line JSON `Result<Vec<UiElement>, String>`
+/// responses to stdout. Exits cleanly on stdin EOF.
+pub fn run_uia_worker_stdio() -> ! {
+    #[cfg(windows)]
+    {
+        use std::io::{BufRead, Write};
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
+            UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+            UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+        };
+
+        unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                std::process::exit(2);
+            }
+            let Ok(automation) =
+                CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            else {
+                CoUninitialize();
+                std::process::exit(3);
+            };
+            let Ok(cache_req) = automation.CreateCacheRequest() else {
+                CoUninitialize();
+                std::process::exit(4);
+            };
+            let setup_ok = (|| -> windows::core::Result<()> {
+                cache_req.AddProperty(UIA_NamePropertyId)?;
+                cache_req.AddProperty(UIA_ControlTypePropertyId)?;
+                cache_req.AddProperty(UIA_BoundingRectanglePropertyId)?;
+                cache_req.AddProperty(UIA_IsEnabledPropertyId)?;
+                cache_req.AddProperty(UIA_IsOffscreenPropertyId)?;
+                cache_req.AddProperty(UIA_IsPasswordPropertyId)?;
+                cache_req.SetTreeScope(TreeScope_Subtree)?;
+                Ok(())
+            })()
+            .is_ok();
+            if !setup_ok {
+                CoUninitialize();
+                std::process::exit(5);
+            }
+
+            let stdin = std::io::stdin();
+            let mut stdout = std::io::stdout().lock();
+            for line in stdin.lock().lines() {
+                let Ok(cmd) = line else {
+                    break;
+                };
+                if cmd.trim() != "snapshot" {
+                    continue;
+                }
+                let res: Result<Vec<UiElement>, String> =
+                    capture_foreground_tree(&automation, &cache_req);
+                let json = serde_json::to_string(&res)
+                    .unwrap_or_else(|e| format!("{{\"Err\":\"serialize failed: {e}\"}}"));
+                if writeln!(stdout, "{json}").is_err() || stdout.flush().is_err() {
+                    break;
+                }
+            }
+            CoUninitialize();
+        }
+    }
+    std::process::exit(0);
+}
+
+#[cfg(windows)]
+struct SupervisedWorker {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    line_rx: mpsc::Receiver<Result<String, String>>,
+    _job_handle: isize,
+}
+
+#[cfg(windows)]
+impl Drop for SupervisedWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if self._job_handle != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(self._job_handle as *mut std::ffi::c_void),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_kill_on_close_job() -> Option<isize> {
+    use windows::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .is_err()
+        {
+            let _ = windows::Win32::Foundation::CloseHandle(job);
+            return None;
+        }
+        Some(job.0 as isize)
+    }
+}
+
+#[cfg(windows)]
+fn spawn_supervised_worker() -> Result<SupervisedWorker, String> {
+    use std::io::BufRead;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let job_handle = create_kill_on_close_job().unwrap_or(0);
+    let mut child = Command::new(exe)
+        .arg("--uia-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .spawn()
+        .map_err(|e| format!("failed to spawn UIA worker: {e}"))?;
+
+    if job_handle != 0 {
+        unsafe {
+            let _ = AssignProcessToJobObject(
+                HANDLE(job_handle as *mut std::ffi::c_void),
+                HANDLE(child.as_raw_handle()),
+            );
+        }
+    }
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "UIA worker stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "UIA worker stdout unavailable".to_string())?;
+    let (line_tx, line_rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("zerodrag-uia-reader".into())
+        .spawn(move || {
+            let reader = std::io::BufReader::new(stdout);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if line_tx.send(Ok(l)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = line_tx.send(Err(format!("UIA worker read error: {e}")));
+                        break;
+                    }
+                }
+            }
+        });
+
+    Ok(SupervisedWorker {
+        child,
+        stdin,
+        line_rx,
+        _job_handle: job_handle,
+    })
+}
+
+#[cfg(windows)]
+fn supervised_snapshot_foreground(timeout: std::time::Duration) -> Result<Vec<UiElement>, String> {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+
+    static WORKER: OnceLock<Mutex<Option<SupervisedWorker>>> = OnceLock::new();
+    let mut guard = WORKER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .map_err(|_| "Supervised UIA lock poisoned".to_string())?;
+
+    if guard.is_none() {
+        *guard = Some(spawn_supervised_worker()?);
+    }
+
+    let res = {
+        let worker = guard.as_mut().unwrap();
+        if writeln!(worker.stdin, "snapshot").is_err() || worker.stdin.flush().is_err() {
+            Err("UIA worker stdin closed".to_string())
+        } else {
+            match worker.line_rx.recv_timeout(timeout) {
+                Ok(Ok(json_line)) => {
+                    serde_json::from_str::<Result<Vec<UiElement>, String>>(&json_line)
+                        .map_err(|e| format!("UIA worker JSON parse failed: {e}"))
+                        .and_then(|inner| inner)
+                }
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err("Supervised UIA worker timed out; restarting child".to_string()),
+            }
+        }
+    };
+
+    if res.is_err() {
+        // Kill & drop stalled or crashed worker so the next turn gets a clean process.
+        *guard = None;
+    }
+    res
 }
 
 #[cfg(windows)]

@@ -44,6 +44,7 @@ enum RunMode {
     Mcp,
     Connect(String),
     Doctor,
+    UiaWorker,
 }
 
 fn parse_args<I>(args: I) -> RunMode
@@ -64,6 +65,9 @@ where
         }
         if arg == "--doctor" {
             return RunMode::Doctor;
+        }
+        if arg == "--uia-worker" {
+            return RunMode::UiaWorker;
         }
         if arg == "--headless-demo" {
             let goal = iter
@@ -870,9 +874,17 @@ fn win_set_hud(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String
 }
 
 fn main() {
-    zerodrag_win::init_dpi_awareness();
+    let mode = parse_args(std::env::args());
+    if mode == RunMode::UiaWorker {
+        zerodrag_win::init_dpi_awareness();
+        zerodrag_win::uia::run_uia_worker_stdio();
+    }
 
-    match parse_args(std::env::args()) {
+    zerodrag_win::init_dpi_awareness();
+    zerodrag_win::uia::enable_supervised_uia_worker();
+
+    match mode {
+        RunMode::UiaWorker => unreachable!(),
         RunMode::HeadlessDemo { goal } => run_headless_demo(goal),
         RunMode::Connect(target) => {
             if let Err(error) = mcp::connect(&target) {
