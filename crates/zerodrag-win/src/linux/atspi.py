@@ -53,7 +53,17 @@ def accessibility(operation, query):
         rect = component.get_extents(Atspi.CoordType.SCREEN)
         x, y, width, height = rect.x, rect.y, rect.width, rect.height
         l, t, right, bottom = win["bounds"]
-        if width <= 0 or height <= 0 or x >= right or y >= bottom or x + width <= l or y + height <= t:
+        unknown_position = x == 0 and y == 0 and width > 0 and height > 0
+        out_of_bounds = (
+            width <= 0 or height <= 0
+            or x >= right or y >= bottom or x + width <= l or y + height <= t
+        )
+        # Some headless/Xvfb setups report (0,0) extents because the
+        # toolkit cannot resolve the on-screen position. The scan is already
+        # scoped to the foreground app's frame subtree, so tolerate unknown
+        # position for non-password controls instead of dropping every
+        # element. Password fields keep the existing fail-closed bounds rule.
+        if out_of_bounds and not (unknown_position and not password):
             if password:
                 raise RuntimeError("Invalid password bounds")
             continue

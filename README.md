@@ -280,6 +280,43 @@ Or add it manually to your MCP client config:
 }
 ```
 
+### MCP mode selection: `ZERODRAG_MCP_MODE` / `mcp_mode`
+
+An explicit MCP execution-mode override is available via the
+`ZERODRAG_MCP_MODE` environment variable or the `mcp_mode` key in
+`config.json` (env wins): `drive|background|guide`.
+
+By default `run_mcp()` runs in `Background` (when `background_mode` is
+set) or the default `Guide` (read-only). On Linux the input injector accepts
+pointer/keyboard/window commands **only in Drive mode** (background injection
+is Windows-only via SendInput), so without this override a Linux MCP server
+can launch apps and read the UI but cannot click, type, or move windows.
+Set `ZERODRAG_MCP_MODE=drive` to enable input injection over MCP.
+
+When unset, behavior is unchanged. `SafetyGate`,
+permission tiers, and the risk gates are unaffected — Drive mode still routes
+everything through the same approval machinery.
+
+### AT-SPI position tolerance (Linux headless)
+
+`zerodrag_snapshot_uia` on Linux scans the foreground application's AT-SPI
+subtree through an embedded Python bridge. Some headless/Xvfb setups report
+`(0,0)` component extents (the toolkit cannot resolve the on-screen position),
+which makes the scan drop every control and return an empty snapshot. The
+scan tolerates unknown positions for non-password controls — it is already
+scoped to the foreground app's subtree — while password fields keep the
+fail-closed bounds rule. Element `bounds` may read `[0,0,w,h]` on
+affected setups; prefer coordinate-based `zerodrag_fast_action` commands there.
+
+### Coordinate clicks via `zerodrag_fast_action`
+
+Phrases containing "click" are deferred to the vision planner, which
+is not reachable over MCP, so headless deployments can type and manage
+windows but never click. Exact coordinate forms —
+`click 825 608`, `click at 825 608`, `mouse click 825 608` — resolve to
+a local `Click` step (still gated by `SafetyGate`, Tier1Low). Any other
+"click ..." phrasing keeps deferring to the planner as before.
+
 ---
 
 ## Community & Contributing
