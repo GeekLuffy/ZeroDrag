@@ -292,6 +292,39 @@ fn progress_is_scoped_to_the_clicked_area() {
 }
 
 /// Windows DXGI Desktop Duplication screen capture with password-box redaction
+/// Applies `WDA_EXCLUDEFROMCAPTURE` to `hwnd_raw` and reads back `GetWindowDisplayAffinity`
+/// to verify the display driver actually honors capture exclusion (virtual/RDP adapters
+/// can silently ignore affinity requests). Returns `true` only when read-back confirms
+/// `WDA_EXCLUDEFROMCAPTURE` is active.
+pub fn apply_and_verify_capture_exclusion(hwnd_raw: isize) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+        if hwnd_raw == 0 {
+            return false;
+        }
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        unsafe {
+            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                return false;
+            }
+            let mut actual = 0u32;
+            if GetWindowDisplayAffinity(hwnd, &mut actual).is_err() {
+                return false;
+            }
+            actual == WDA_EXCLUDEFROMCAPTURE.0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        false
+    }
+}
+
 /// and WIC JPEG encoding.
 pub struct DxgiScreenCapture {
     output_index: u32,

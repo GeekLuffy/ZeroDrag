@@ -1151,6 +1151,22 @@ fn run_gui() {
             runtime::set_mic_sink(move |level| {
                 let _ = meter.emit("zerodrag://mic-level", level);
             });
+            let island_capture_excluded = Arc::new(AtomicBool::new(true));
+            #[cfg(windows)]
+            if let Some(island) = app.get_webview_window("island")
+                && let Ok(hwnd) = island.hwnd()
+            {
+                let verified =
+                    zerodrag_win::capture::apply_and_verify_capture_exclusion(hwnd.0 as isize);
+                island_capture_excluded.store(verified, Ordering::SeqCst);
+                if !verified {
+                    crate::runtime::append_log(
+                        "WARN",
+                        "WDA_EXCLUDEFROMCAPTURE read-back failed on this adapter; island will auto-hide during capture",
+                    );
+                }
+            }
+            let bridge_island_excluded = Arc::clone(&island_capture_excluded);
             let bridge_handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("zerodrag-ui-bridge".into())
@@ -1257,11 +1273,24 @@ fn run_gui() {
                             let is_error =
                                 matches!(ev, UiEvent::Error { .. } | UiEvent::Aborted { .. });
 
+                            let is_planning_capture = matches!(&ev, UiEvent::Status { message } if {
+                                let m = message.to_ascii_lowercase();
+                                m.starts_with("planning") || m.starts_with("running") || m.starts_with("look:")
+                            });
                             let is_actually_visible = bridge_handle
                                 .get_webview_window("island")
                                 .and_then(|w| w.is_visible().ok())
                                 .unwrap_or(false);
-                            if !is_actually_visible && is_idle_status {
+                            if is_planning_capture && !bridge_island_excluded.load(Ordering::SeqCst) {
+                                // Virtual display adapter failed WDA_EXCLUDEFROMCAPTURE read-back:
+                                // auto-hide overlay during capture so it never leaks into screenshots.
+                                let h = bridge_handle.clone();
+                                let _ = bridge_handle.run_on_main_thread(move || {
+                                    if let Some(island) = h.get_webview_window("island") {
+                                        let _ = island.hide();
+                                    }
+                                });
+                            } else if !is_actually_visible && is_idle_status {
                                 // Don't pop up the island for a passive idle state when already hidden.
                             } else {
                                 island_gen.fetch_add(1, Ordering::SeqCst);
