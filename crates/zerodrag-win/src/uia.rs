@@ -485,7 +485,7 @@ fn invoke_foreground_element_by_name(
     }
 
     unsafe fn search_subtree(element: &IUIAutomationElement, depth: usize, state: &mut MatchState) {
-        if depth > MAX_UIA_DEPTH || state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+        if depth > MAX_UIA_DEPTH || state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS * 8 {
             return;
         }
         state.visited += 1;
@@ -518,7 +518,7 @@ fn invoke_foreground_element_by_name(
         if let Ok(children) = unsafe { element.GetCachedChildren() } {
             let len = unsafe { children.Length() }.unwrap_or(0);
             for i in 0..len {
-                if state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+                if state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS * 8 {
                     break;
                 }
                 if let Ok(child) = unsafe { children.GetElement(i) } {
@@ -561,7 +561,7 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Subtree,
         UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId,
-        UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
     };
 
     unsafe {
@@ -596,6 +596,7 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
             cache_req.AddProperty(UIA_ControlTypePropertyId)?;
             cache_req.AddProperty(UIA_BoundingRectanglePropertyId)?;
             cache_req.AddProperty(UIA_IsEnabledPropertyId)?;
+            cache_req.AddProperty(UIA_IsOffscreenPropertyId)?;
             cache_req.AddProperty(UIA_IsPasswordPropertyId)?;
             cache_req.SetTreeScope(TreeScope_Subtree)?;
             Ok(())
@@ -629,6 +630,9 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
                     expected_bounds,
                     reply,
                 } => {
+                    if reply.is_closed() {
+                        continue;
+                    }
                     let res = find_foreground_element_bounds(
                         &automation,
                         &name,
@@ -793,6 +797,9 @@ unsafe fn collect_cached_subtree(
         let is_enabled = unsafe { element.CachedIsEnabled() }
             .map(|b| b.as_bool())
             .unwrap_or(false);
+        let is_offscreen = unsafe { element.CachedIsOffscreen() }
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
 
         let has_area = bounds[2] > bounds[0] && bounds[3] > bounds[1];
         let is_interactive = matches!(
@@ -814,7 +821,12 @@ unsafe fn collect_cached_subtree(
         if is_password && !has_area {
             return Err("Password field has no reliable bounds".into());
         }
-        if is_password || (in_budget && has_area && (is_interactive || !name.trim().is_empty())) {
+        if is_password
+            || (in_budget
+                && has_area
+                && !is_offscreen
+                && (is_interactive || !name.trim().is_empty()))
+        {
             out.push(UiElement {
                 name,
                 control_type,
