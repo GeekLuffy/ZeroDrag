@@ -412,6 +412,19 @@ async fn execute_tool(name: &str, args: &Value, ctx: &McpContext) -> Result<Valu
             }
             let gate = SafetyGate;
             for step in &steps {
+                if let Err(reason) =
+                    crate::runtime::check_fast_step_excluded(&step.command, &cfg.excluded_apps)
+                {
+                    let cmd_text = format_action_command(&step.command);
+                    crate::runtime::append_log(
+                        "MCP",
+                        &format!("blocked fast_action '{cmd_text}': {reason}"),
+                    );
+                    return Ok(tool_text_result(
+                        format!("Excluded app blocked '{cmd_text}': {reason}"),
+                        true,
+                    ));
+                }
                 match gate.evaluate_with_permission(ctx.mode, cfg.permission_mode, &step.command) {
                     SafetyDecision::Allow => {}
                     SafetyDecision::Block { reason } => {

@@ -924,6 +924,14 @@ pub fn spawn_runtime_workers(
                                 completed = false;
                                 break;
                             }
+                            if let Err(reason) =
+                                check_fast_step_excluded(&step.command, &live_cfg.excluded_apps)
+                            {
+                                append_log("BLOCK", &format!("{line}: {reason}"));
+                                let _ = ui_tx.send(UiEvent::Status { message: reason });
+                                completed = false;
+                                break;
+                            }
                             match gate.evaluate_with_permission(
                                 effective_mode,
                                 live_cfg.permission_mode,
@@ -1465,6 +1473,71 @@ fn try_local_clock_reply(goal: &str) -> Option<String> {
     }
 }
 
+fn check_fast_step_excluded_against_windows(
+    cmd: &zerodrag_core::ActionCommand,
+    excluded_apps: &[String],
+    windows: &[zerodrag_core::WindowInfo],
+) -> Result<(), String> {
+    let matches_excluded = |text: &str| {
+        let lower = text.trim().to_ascii_lowercase();
+        !lower.is_empty()
+            && excluded_apps.iter().any(|app| {
+                let key = app.trim().to_ascii_lowercase();
+                !key.is_empty() && lower.contains(&key)
+            })
+    };
+    match cmd {
+        zerodrag_core::ActionCommand::FocusWindow { title }
+        | zerodrag_core::ActionCommand::CloseWindow { title } => {
+            if matches_excluded(title) {
+                return Err(format!(
+                    "Blocked: window '{title}' matches an excluded app."
+                ));
+            }
+        }
+        zerodrag_core::ActionCommand::Press { .. }
+        | zerodrag_core::ActionCommand::Type { .. }
+        | zerodrag_core::ActionCommand::Scroll { .. }
+        | zerodrag_core::ActionCommand::Click { .. }
+        | zerodrag_core::ActionCommand::DoubleClick { .. }
+        | zerodrag_core::ActionCommand::RightClick { .. }
+        | zerodrag_core::ActionCommand::InvokeElement { .. } => {
+            if let Some(fg) = windows.iter().find(|w| w.is_foreground)
+                && (matches_excluded(&fg.title) || matches_excluded(&fg.process_name))
+            {
+                return Err("Blocked: foreground app is in excluded apps list.".to_string());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn check_fast_step_excluded(
+    cmd: &zerodrag_core::ActionCommand,
+    excluded_apps: &[String],
+) -> Result<(), String> {
+    if excluded_apps.is_empty() {
+        return Ok(());
+    }
+    let needs_fg_check = matches!(
+        cmd,
+        zerodrag_core::ActionCommand::Press { .. }
+            | zerodrag_core::ActionCommand::Type { .. }
+            | zerodrag_core::ActionCommand::Scroll { .. }
+            | zerodrag_core::ActionCommand::Click { .. }
+            | zerodrag_core::ActionCommand::DoubleClick { .. }
+            | zerodrag_core::ActionCommand::RightClick { .. }
+            | zerodrag_core::ActionCommand::InvokeElement { .. }
+    );
+    let windows = if needs_fg_check {
+        zerodrag_win::uia::enumerate_visible_windows()
+    } else {
+        Vec::new()
+    };
+    check_fast_step_excluded_against_windows(cmd, excluded_apps, &windows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1611,5 +1684,47 @@ mod tests {
         assert!(is_custom_alias_match("mail.", &aliases));
         assert!(is_custom_alias_match("notes?", &aliases));
         assert!(!is_custom_alias_match("unknown.", &aliases));
+    }
+
+    #[test]
+    fn fast_step_excluded_blocks_excluded_foreground_and_window_targets() {
+        let excluded = vec!["1password".to_string(), "bitwarden".to_string()];
+        let fg_1p = vec![zerodrag_core::WindowInfo {
+            hwnd: 1,
+            title: "1Password".to_string(),
+            process_name: "1Password.exe".to_string(),
+            bounds: [0, 0, 800, 600],
+            is_foreground: true,
+        }];
+        assert!(
+            check_fast_step_excluded_against_windows(
+                &zerodrag_core::ActionCommand::Press {
+                    combo: "ctrl+c".into()
+                },
+                &excluded,
+                &fg_1p,
+            )
+            .is_err()
+        );
+        assert!(
+            check_fast_step_excluded_against_windows(
+                &zerodrag_core::ActionCommand::FocusWindow {
+                    title: "Bitwarden Vault".into()
+                },
+                &excluded,
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            check_fast_step_excluded_against_windows(
+                &zerodrag_core::ActionCommand::LaunchApp {
+                    target: "notepad".into()
+                },
+                &excluded,
+                &fg_1p,
+            )
+            .is_ok()
+        );
     }
 }

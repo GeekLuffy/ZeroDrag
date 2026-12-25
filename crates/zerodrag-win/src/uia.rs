@@ -197,18 +197,20 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
                     return BOOL(1);
                 }
                 let len = GetWindowTextLengthW(hwnd);
-                if len <= 0 {
-                    return BOOL(1);
-                }
-                let mut buf = vec![0u16; (len as usize) + 1];
-                let copied = GetWindowTextW(hwnd, &mut buf);
-                if copied <= 0 {
-                    return BOOL(1);
-                }
-                let title = String::from_utf16_lossy(&buf[..copied as usize])
-                    .trim()
-                    .to_string();
-                if title.is_empty() || title == "Program Manager" {
+                let title = if len > 0 {
+                    let mut buf = vec![0u16; (len as usize) + 1];
+                    let copied = GetWindowTextW(hwnd, &mut buf);
+                    if copied > 0 {
+                        String::from_utf16_lossy(&buf[..copied as usize])
+                            .trim()
+                            .to_string()
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                if title == "Program Manager" {
                     return BOOL(1);
                 }
 
@@ -241,6 +243,9 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
                         process_name = full.rsplit('\\').next().unwrap_or(&full).to_string();
                     }
                     let _ = windows::Win32::Foundation::CloseHandle(proc_handle);
+                }
+                if title.is_empty() && process_name.is_empty() {
+                    return BOOL(1);
                 }
 
                 let ctx = &mut *(lparam.0 as *mut EnumCtx);
@@ -488,8 +493,11 @@ fn invoke_foreground_element_by_name(
         let is_enabled = unsafe { element.CachedIsEnabled() }
             .map(|b| b.as_bool())
             .unwrap_or(false);
+        let is_password = unsafe { element.CachedIsPassword() }
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
 
-        if is_enabled {
+        if is_enabled && !is_password {
             let raw_name = unsafe { element.CachedName() }
                 .map(|b| b.to_string())
                 .unwrap_or_default();
@@ -498,7 +506,10 @@ fn invoke_foreground_element_by_name(
                 if lower == state.needle {
                     state.exact = Some((element.clone(), raw_name));
                     return;
-                } else if state.substring.is_none() && lower.contains(&state.needle) {
+                } else if state.substring.is_none()
+                    && lower.contains(&state.needle)
+                    && !zerodrag_core::safety::is_irreversible_control(&raw_name)
+                {
                     state.substring = Some((element.clone(), raw_name));
                 }
             }
