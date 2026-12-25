@@ -116,6 +116,7 @@ fn is_expect_command(cmd: &crate::ActionCommand) -> bool {
         crate::ActionCommand::ExpectWindow { .. }
             | crate::ActionCommand::ExpectText { .. }
             | crate::ActionCommand::ExpectGone { .. }
+            | crate::ActionCommand::ExpectChange { .. }
     )
 }
 
@@ -1545,11 +1546,12 @@ where
         }
     }
 
-    async fn verify_expect_command(&self, cmd: &crate::ActionCommand) -> Result<(), String> {
+    async fn verify_expect_command(&mut self, cmd: &crate::ActionCommand) -> Result<(), String> {
         let timeout_ms = match cmd {
             crate::ActionCommand::ExpectWindow { timeout_ms, .. }
             | crate::ActionCommand::ExpectText { timeout_ms, .. }
-            | crate::ActionCommand::ExpectGone { timeout_ms, .. } => *timeout_ms,
+            | crate::ActionCommand::ExpectGone { timeout_ms, .. }
+            | crate::ActionCommand::ExpectChange { timeout_ms } => *timeout_ms,
             _ => return Ok(()),
         };
         let deadline = Instant::now() + std::time::Duration::from_millis(timeout_ms);
@@ -1584,6 +1586,29 @@ where
                         })
                     })
                 }
+                crate::ActionCommand::ExpectChange { .. } => {
+                    let uia_changed = if let (Ok(wins), Ok(els)) = (
+                        self.uia.list_windows().await,
+                        self.uia.snapshot_foreground().await,
+                    ) {
+                        let fg_hwnd = wins
+                            .iter()
+                            .find(|w| w.is_foreground)
+                            .map(|w| w.hwnd)
+                            .filter(|&h| h != 0);
+                        let sig = Self::pack_frame_signature(fg_hwnd, &els, 0);
+                        self.last_frame_hash
+                            .is_some_and(|prev| (prev >> 32) != (sig >> 32))
+                    } else {
+                        false
+                    };
+                    if uia_changed {
+                        true
+                    } else {
+                        let _ = self.screen.next_frame().await;
+                        self.screen.take_progress() == Some(true)
+                    }
+                }
                 _ => true,
             };
             if matched {
@@ -1599,6 +1624,9 @@ where
                     }
                     crate::ActionCommand::ExpectGone { text, .. } => {
                         format!("text \"{text}\" still visible after {timeout_ms}ms")
+                    }
+                    crate::ActionCommand::ExpectChange { .. } => {
+                        format!("no visible ROI or UI change within {timeout_ms}ms")
                     }
                     _ => "assertion failed".into(),
                 });
@@ -3127,7 +3155,8 @@ mod tests {
                 }])
             }
         }
-        let (agent, _rx) = test_agent(MockScreen, SecretUia, MockPlanner("done"), mock_injector());
+        let (mut agent, _rx) =
+            test_agent(MockScreen, SecretUia, MockPlanner("done"), mock_injector());
         assert!(
             agent
                 .verify_expect_command(&crate::ActionCommand::ExpectText {

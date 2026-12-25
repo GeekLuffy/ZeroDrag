@@ -40,6 +40,7 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
   expect_window \"Title\"    (verify locally that a matching window appeared, without an extra LLM turn)
   expect_text \"Text\"       (verify locally that visible UI text appeared, without an extra LLM turn)
   expect_gone \"Text\"       (verify locally that loading/dialog text disappeared, without an extra LLM turn)
+  expect_change            (verify locally via ROI pixel diff or UIA diff that the last action caused a change)
   wait ms
   ask \"question\"
   done \"summary\"

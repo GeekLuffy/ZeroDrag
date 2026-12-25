@@ -109,6 +109,9 @@ pub enum ActionCommand {
         text: String,
         timeout_ms: u64,
     },
+    ExpectChange {
+        timeout_ms: u64,
+    },
     AskUser {
         question: String,
     },
@@ -343,6 +346,18 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         "expect_gone" => {
             let (text, timeout_ms) = parse_expect_args("expect_gone", rest)?;
             Ok(ActionCommand::ExpectGone { text, timeout_ms })
+        }
+        "expect_change" => {
+            let trimmed = rest.trim();
+            let timeout_ms = if trimmed.is_empty() {
+                1200
+            } else {
+                trimmed
+                    .parse::<u64>()
+                    .map_err(|_| DslError::InvalidArgs("expect_change".into(), rest.to_string()))?
+                    .clamp(100, 5000)
+            };
+            Ok(ActionCommand::ExpectChange { timeout_ms })
         }
         "ask" => Ok(ActionCommand::AskUser {
             question: unquote(rest),
@@ -692,6 +707,14 @@ mod tests {
                 text: "Loading".into(),
                 timeout_ms: 100
             }
+        );
+        assert_eq!(
+            parse_action_line("expect_change").unwrap(),
+            ActionCommand::ExpectChange { timeout_ms: 1200 }
+        );
+        assert_eq!(
+            parse_action_line("expect_change 2500").unwrap(),
+            ActionCommand::ExpectChange { timeout_ms: 2500 }
         );
         assert_eq!(
             parse_action_line("wait 999999").unwrap(),

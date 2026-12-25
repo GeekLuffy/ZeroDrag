@@ -96,6 +96,7 @@ impl SafetyGate {
                 | ActionCommand::ExpectWindow { .. }
                 | ActionCommand::ExpectText { .. }
                 | ActionCommand::ExpectGone { .. }
+                | ActionCommand::ExpectChange { .. }
         ) {
             return SafetyDecision::Allow;
         }
@@ -479,6 +480,7 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         | ActionCommand::ExpectWindow { .. }
         | ActionCommand::ExpectText { .. }
         | ActionCommand::ExpectGone { .. }
+        | ActionCommand::ExpectChange { .. }
         | ActionCommand::AskUser { .. }
         | ActionCommand::Done { .. } => {
             (RiskTier::Tier0ReadOnly, "Non-mutating control step".into())
