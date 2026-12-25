@@ -186,11 +186,20 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
             format!(r"{}\Programs\Windsurf\Windsurf.exe", localappdata()),
             "windsurf".into(),
         ]),
+        "antigravity" | "antigravity.exe" => Some(vec![
+            format!(r"{}\Programs\Antigravity\Antigravity.exe", localappdata()),
+            format!(r"{}\Programs\antigravity\Antigravity.exe", localappdata()),
+            "antigravity".into(),
+        ]),
         "claude" | "claude desktop" | "claude.exe" => Some(vec![
             format!(r"{}\AnthropicClaude\claude.exe", localappdata()),
             "claude".into(),
         ]),
-        "codex" | "codex.exe" => Some(vec!["codex".into()]),
+        "codex" | "codex desktop" | "codex.exe" => Some(vec![
+            format!(r"{}\Programs\Codex\Codex.exe", localappdata()),
+            format!(r"{}\Programs\OpenAI Codex\Codex.exe", localappdata()),
+            "codex".into(),
+        ]),
         _ => None,
     }
 }
@@ -259,6 +268,7 @@ mod tests {
         let cursor = known_app_candidates("cursor").unwrap();
         assert!(cursor.iter().any(|c| c == "cursor"));
         assert!(known_app_candidates("windsurf").is_some());
+        assert!(known_app_candidates("antigravity").is_some());
         assert!(known_app_candidates("claude").is_some());
         assert!(known_app_candidates("codex").is_some());
     }

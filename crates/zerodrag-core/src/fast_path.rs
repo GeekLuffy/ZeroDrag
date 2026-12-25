@@ -443,6 +443,26 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: "https://mail.google.com".into(),
             }));
         }
+        "open sent mail" | "open sent emails" | "open sent email" | "gmail sent" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#sent".into(),
+            }));
+        }
+        "open drafts" | "open gmail drafts" | "gmail drafts" | "open email drafts" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#drafts".into(),
+            }));
+        }
+        "open starred emails" | "open starred mail" | "gmail starred" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#starred".into(),
+            }));
+        }
+        "open unread emails" | "open unread mail" | "unread emails" | "unread mail" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/is%3Aunread".into(),
+            }));
+        }
         "open google meet" | "open meet" => {
             return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
                 url: "https://meet.google.com".into(),
@@ -1032,6 +1052,41 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url_encode_query(query)
             ),
         }));
+    }
+
+    // Gmail compose with recipient (and optional subject): "email/compose email to user@domain.com [about <subject>]"
+    if let Some(rest) = strip_prefix_ci(trimmed, &lower, "write email to ")
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "compose email to "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "new email to "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "send email to "))
+    {
+        let rest_lower = rest.to_ascii_lowercase();
+        let (addr, subj) = if let Some(idx) = rest_lower.find(" about ") {
+            (rest[..idx].trim(), Some(rest[idx + 7..].trim()))
+        } else {
+            (rest.trim(), None)
+        };
+        if !addr.is_empty()
+            && !addr.contains(' ')
+            && addr.contains('@')
+            && addr.split('@').count() == 2
+            && addr.split('@').nth(1).is_some_and(|d| d.contains('.'))
+            && !rest_lower.contains(" saying ")
+            && !rest_lower.contains(" that ")
+        {
+            let url = match subj {
+                Some(s) if !s.is_empty() => format!(
+                    "https://mail.google.com/mail/?view=cm&fs=1&to={}&su={}",
+                    url_encode_query(addr),
+                    url_encode_query(s)
+                ),
+                _ => format!(
+                    "https://mail.google.com/mail/?view=cm&fs=1&to={}",
+                    url_encode_query(addr)
+                ),
+            };
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl { url }));
+        }
     }
 
     // Gmail compose with subject: "write/compose/new email about <topic>"
@@ -2446,5 +2501,38 @@ mod tests {
                 "unexpected folder resolution for {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn gmail_views_and_recipient_compose_resolve_locally_while_replies_use_planner() {
+        assert_eq!(
+            try_resolve_local("open sent mail"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#sent".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open drafts"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#drafts".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open unread emails"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/is%3Aunread".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("compose email to alice@example.com about Q4 roadmap"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/?view=cm&fs=1&to=alice%40example.com&su=Q4+roadmap".into(),
+            }))
+        );
+        assert_eq!(try_resolve_local("reply to alice saying sounds good"), None);
+        assert_eq!(
+            try_resolve_local("prompt antigravity to add feature of live monitoring"),
+            None
+        );
     }
 }
