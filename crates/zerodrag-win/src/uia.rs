@@ -276,6 +276,78 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
     }
 }
 
+/// Fast single-window lookup for the active foreground window (avoids enumerating all desktop windows).
+pub fn foreground_window_info() -> Option<WindowInfo> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId,
+        };
+        use windows::core::PWSTR;
+
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_invalid() {
+                return None;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            let title = if len > 0 {
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = GetWindowTextW(hwnd, &mut buf);
+                if copied > 0 {
+                    String::from_utf16_lossy(&buf[..copied as usize])
+                        .trim()
+                        .to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rect);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut process_name = String::new();
+            if pid != 0
+                && let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            {
+                let mut pbuf = [0u16; 260];
+                let mut plen = pbuf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    proc_handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(pbuf.as_mut_ptr()),
+                    &mut plen,
+                )
+                .is_ok()
+                {
+                    let full = String::from_utf16_lossy(&pbuf[..plen as usize]);
+                    process_name = full.rsplit('\\').next().unwrap_or(&full).to_string();
+                }
+                let _ = windows::Win32::Foundation::CloseHandle(proc_handle);
+            }
+            Some(WindowInfo {
+                hwnd: hwnd.0 as isize,
+                title,
+                process_name,
+                bounds: [rect.left, rect.top, rect.right, rect.bottom],
+                is_foreground: true,
+            })
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub(crate) fn spotify_process(name: &str) -> bool {
     name.eq_ignore_ascii_case("spotify.exe") || name.eq_ignore_ascii_case("spotify")
 }

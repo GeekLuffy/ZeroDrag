@@ -1715,8 +1715,10 @@ pub(crate) fn check_fast_step_excluded(
             | zerodrag_core::ActionCommand::RightClick { .. }
             | zerodrag_core::ActionCommand::InvokeElement { .. }
     );
-    let windows = if needs_fg_check {
-        zerodrag_win::uia::enumerate_visible_windows()
+    let windows: Vec<_> = if needs_fg_check {
+        zerodrag_win::uia::foreground_window_info()
+            .into_iter()
+            .collect()
     } else {
         Vec::new()
     };

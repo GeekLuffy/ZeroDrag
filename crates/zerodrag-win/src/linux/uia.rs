@@ -49,6 +49,12 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
         .unwrap_or_default()
 }
 
+pub fn foreground_window_info() -> Option<WindowInfo> {
+    enumerate_visible_windows()
+        .into_iter()
+        .find(|w| w.is_foreground)
+}
+
 pub fn spotify_process(name: &str) -> bool {
     name.eq_ignore_ascii_case("spotify") || name.eq_ignore_ascii_case("spotify.exe")
 }

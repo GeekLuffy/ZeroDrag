@@ -318,6 +318,7 @@ struct DxgiState {
     move_buf: Vec<windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_MOVE_RECT>,
     dirty_buf: Vec<windows::Win32::Foundation::RECT>,
     dirty_rects_raw: Vec<[i32; 4]>,
+    bgra_buf: Vec<u8>,
 }
 
 #[cfg(windows)]
@@ -468,6 +469,7 @@ impl DxgiScreenCapture {
                 move_buf: Vec::new(),
                 dirty_buf: Vec::new(),
                 dirty_rects_raw: Vec::new(),
+                bgra_buf: Vec::new(),
             });
             self.force_next_frame = true;
             Ok(())
@@ -638,7 +640,9 @@ impl DxgiScreenCapture {
             .map_err(|e| format!("Map staging texture failed: {e}"))?;
 
             let row_bytes = (width as usize) * 4;
-            let mut bgra = vec![0u8; row_bytes * (height as usize)];
+            let total_bytes = row_bytes * (height as usize);
+            state.bgra_buf.resize(total_bytes, 0);
+            let bgra = &mut state.bgra_buf;
             unsafe {
                 let src_base = mapped.pData as *const u8;
                 let pitch = mapped.RowPitch as usize;
@@ -653,7 +657,7 @@ impl DxgiScreenCapture {
             if self.private_capture {
                 let keep =
                     foreground_window_rect().ok_or("Private capture requires foreground bounds")?;
-                mask_outside_rect(&mut bgra, width, height, output_rect(keep, state.origin));
+                mask_outside_rect(bgra, width, height, output_rect(keep, state.origin));
             }
             {
                 let passwords = self
@@ -664,17 +668,12 @@ impl DxgiScreenCapture {
                     if rect[0] >= rect[2] || rect[1] >= rect[3] {
                         return Err("Invalid redaction bounds".into());
                     }
-                    redact_password_rects(
-                        &mut bgra,
-                        width,
-                        height,
-                        &[output_rect(rect, state.origin)],
-                    );
+                    redact_password_rects(bgra, width, height, &[output_rect(rect, state.origin)]);
                 }
             }
 
-            self.watch.update(&bgra, width, height);
-            let jpeg_bytes = encode_bgra_jpeg_wic(&bgra, width, height)?;
+            self.watch.update(bgra, width, height);
+            let jpeg_bytes = encode_bgra_jpeg_wic(bgra, width, height)?;
             self.force_next_frame = false;
 
             Ok(Some(CapturedFrame {
