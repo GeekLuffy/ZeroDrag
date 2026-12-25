@@ -74,6 +74,12 @@ pub trait PlannerBackend: Send + Sync {
     fn has_smart_fallback(&self) -> bool {
         false
     }
+    /// When `true`, `AgentLoop` may skip screen capture on turns where the
+    /// foreground UIA tree already has rich interactive controls and the goal
+    /// is non-visual; the planner can emit `look` anytime to request a frame.
+    fn supports_text_first(&self) -> bool {
+        false
+    }
 
     async fn plan_next_line(
         &self,
@@ -83,16 +89,67 @@ pub trait PlannerBackend: Send + Sync {
     ) -> Result<String, String>;
 }
 
+fn is_expect_command(cmd: &crate::ActionCommand) -> bool {
+    matches!(
+        cmd,
+        crate::ActionCommand::ExpectWindow { .. }
+            | crate::ActionCommand::ExpectText { .. }
+            | crate::ActionCommand::ExpectGone { .. }
+    )
+}
+
 // Preflight the entire response before accepting any tail actions. A command
 // requiring fresh focus, a higher risk tier or malformed output ends batching.
 fn parse_plan(output: &str, remaining: usize) -> Result<Vec<(&str, crate::ActionCommand)>, String> {
     use crate::ActionCommand::*;
-    let mut lines = output.trim().lines().map(str::trim);
+    let mut lines = output
+        .trim()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
     let first = lines.next().unwrap_or_default();
     let mut actions = vec![(first, parse_action_line(first).map_err(|e| e.to_string())?)];
     if remaining <= 1 || lines.clone().next().is_none() {
         return Ok(actions);
     }
+    // Allow any single action to be followed by 1-2 local `expect_*` assertions
+    // and an optional trailing `done` (verified locally without an extra LLM turn).
+    let tail_lines: Vec<&str> = lines.clone().collect();
+    if tail_lines.len() <= 3
+        && tail_lines
+            .first()
+            .and_then(|l| parse_action_line(l).ok())
+            .is_some_and(|c| is_expect_command(&c))
+    {
+        let mut valid_tail = Vec::new();
+        let mut saw_done = false;
+        let mut ok = true;
+        for l in &tail_lines {
+            let Ok(cmd) = parse_action_line(l) else {
+                ok = false;
+                break;
+            };
+            if saw_done {
+                ok = false;
+                break;
+            }
+            if is_expect_command(&cmd) {
+                valid_tail.push((*l, cmd));
+            } else if matches!(cmd, Done { .. }) {
+                saw_done = true;
+                valid_tail.push((*l, cmd));
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && !valid_tail.is_empty() {
+            actions.extend(valid_tail);
+            actions.truncate(remaining.max(2));
+            return Ok(actions);
+        }
+    }
+
     let eligible = |cmd: &crate::ActionCommand| {
         let independent = match cmd {
             LaunchApp { target } => !target.contains(['/', '\\', ':']),
@@ -149,6 +206,7 @@ where
     pub excluded_rects: Vec<[i32; 4]>,
     pub last_fg_hwnd: Option<isize>,
     pub last_step_timing: Option<StepTiming>,
+    pub vision_requested: bool,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -210,6 +268,35 @@ where
             return entry;
         }
         rest.split_once("] ").map(|(_, line)| line).unwrap_or(entry)
+    }
+
+    fn goal_requires_vision(goal: &str) -> bool {
+        let lower = goal.to_ascii_lowercase();
+        [
+            "describe",
+            "what's on",
+            "what is on",
+            "screenshot",
+            "image",
+            "picture",
+            "photo",
+            "video",
+            "chart",
+            "graph",
+            "canvas",
+            "draw",
+            "color",
+            "colour",
+            "map",
+            "icon",
+            "look at",
+            "see what",
+            "read this",
+            "summarize",
+            "summarise",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
     }
 
     fn is_mutating_command(cmd: &crate::ActionCommand) -> bool {
@@ -435,9 +522,25 @@ where
         self.screen.set_excluded_rects(masks.clone());
         self.screen.set_password_rects(passwords);
         let mut uia_ms = start.elapsed().as_millis() as u64;
+        let uia_rich = ranked_controls(&fresh).count() >= 4;
+        let need_frame = !self.planner.supports_text_first()
+            || self.vision_requested
+            || Self::goal_requires_vision(goal)
+            || !uia_rich
+            || self.stalled_actions > 0
+            || self.consecutive_errors > 0
+            || self.repeat_streak > 0
+            || self.last_mutating_no_change;
         let start = Instant::now();
-        let frame = self.screen.next_frame().await?;
+        let frame = if need_frame {
+            self.screen.next_frame().await?
+        } else {
+            None
+        };
         let capture_ms = start.elapsed().as_millis() as u64;
+        if frame.is_some() {
+            self.vision_requested = false;
+        }
 
         if let Some(ref f) = frame
             && f.secure_desktop_active
@@ -468,7 +571,9 @@ where
             self.last_fg_hwnd = cur_hwnd;
         }
 
-        if let Some(before) = before {
+        if let Some(before) = before
+            && frame.is_some()
+        {
             let check = Instant::now();
             let after = self.uia.list_windows().await?;
             uia_ms += check.elapsed().as_millis() as u64;
@@ -491,6 +596,8 @@ where
                 elements,
                 f.jpeg_bytes.len(),
             ));
+        } else if !need_frame {
+            self.last_frame_hash = Some(Self::pack_frame_signature(cur_hwnd, elements, 0));
         }
         let signature_changed = self
             .prev_frame_hash
@@ -808,6 +915,58 @@ where
                             .await;
                         return Ok(false);
                     }
+                    if let crate::ActionCommand::Look { reason } = &cmd {
+                        if frame.is_some() {
+                            self.push_feedback(
+                                "Screenshot already attached; emit an action or done.",
+                            );
+                        } else {
+                            self.vision_requested = true;
+                            let status = if reason.is_empty() {
+                                "Look: capturing screenshot".to_string()
+                            } else {
+                                format!("Look: {reason}")
+                            };
+                            let _ = self.events.send(AgentEvent::Status(status)).await;
+                        }
+                        return Ok(true);
+                    }
+                    if is_expect_command(&cmd) {
+                        let exec_start = Instant::now();
+                        let check_res = self.verify_expect_command(&cmd).await;
+                        total_exec += exec_start.elapsed();
+                        let exec_ms = total_exec.as_millis() as u64;
+                        self.last_step_timing = Some(StepTiming {
+                            capture_ms,
+                            uia_ms,
+                            llm_ms,
+                            exec_ms,
+                        });
+                        match check_res {
+                            Ok(()) => {
+                                self.consecutive_errors = 0;
+                                self.last_mutating_no_change = false;
+                                let step_num = self.step_history.len() + 1;
+                                self.step_history
+                                    .push(format!("{step_num}. [{fg_proc}] {line}"));
+                                let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
+                                continue;
+                            }
+                            Err(reason) => {
+                                if Self::is_fatal_exec_error(&reason)
+                                    || self.abort_flag.load(Ordering::SeqCst)
+                                {
+                                    return Err(reason);
+                                }
+                                self.push_feedback(format!("Assertion failed: {reason}"));
+                                let _ = self
+                                    .events
+                                    .send(AgentEvent::Status(format!("Check failed: {reason}")))
+                                    .await;
+                                return Ok(true);
+                            }
+                        }
+                    }
                     if self.stop_if_aborted().await {
                         return Ok(false);
                     }
@@ -900,6 +1059,68 @@ where
             let key = app.trim().to_ascii_lowercase();
             !key.is_empty() && lower.contains(&key)
         })
+    }
+
+    async fn verify_expect_command(&self, cmd: &crate::ActionCommand) -> Result<(), String> {
+        let timeout_ms = match cmd {
+            crate::ActionCommand::ExpectWindow { timeout_ms, .. }
+            | crate::ActionCommand::ExpectText { timeout_ms, .. }
+            | crate::ActionCommand::ExpectGone { timeout_ms, .. } => *timeout_ms,
+            _ => return Ok(()),
+        };
+        let deadline = Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        loop {
+            if self.abort_flag.load(Ordering::SeqCst) {
+                return Err("aborted during assertion check".into());
+            }
+            let matched = match cmd {
+                crate::ActionCommand::ExpectWindow { title, .. } => {
+                    let needle = title.to_ascii_lowercase();
+                    self.uia.list_windows().await.is_ok_and(|wins| {
+                        wins.iter().any(|w| {
+                            !self.excludes(w)
+                                && (w.title.to_ascii_lowercase().contains(&needle)
+                                    || w.process_name.to_ascii_lowercase().contains(&needle))
+                        })
+                    })
+                }
+                crate::ActionCommand::ExpectText { text, .. } => {
+                    let needle = text.to_ascii_lowercase();
+                    self.uia.snapshot_foreground().await.is_ok_and(|els| {
+                        els.iter().any(|e| {
+                            !e.is_password && e.name.to_ascii_lowercase().contains(&needle)
+                        })
+                    })
+                }
+                crate::ActionCommand::ExpectGone { text, .. } => {
+                    let needle = text.to_ascii_lowercase();
+                    self.uia.snapshot_foreground().await.is_ok_and(|els| {
+                        !els.iter().any(|e| {
+                            !e.is_password && e.name.to_ascii_lowercase().contains(&needle)
+                        })
+                    })
+                }
+                _ => true,
+            };
+            if matched {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(match cmd {
+                    crate::ActionCommand::ExpectWindow { title, .. } => {
+                        format!("window \"{title}\" did not appear within {timeout_ms}ms")
+                    }
+                    crate::ActionCommand::ExpectText { text, .. } => {
+                        format!("text \"{text}\" not visible within {timeout_ms}ms")
+                    }
+                    crate::ActionCommand::ExpectGone { text, .. } => {
+                        format!("text \"{text}\" still visible after {timeout_ms}ms")
+                    }
+                    _ => "assertion failed".into(),
+                });
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
     }
 
     async fn verify_foreground_not_changed(&self) -> Result<(), String> {
@@ -1180,6 +1401,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         (agent, rx)
@@ -1593,6 +1815,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("save file").await.unwrap());
@@ -1680,6 +1903,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("open docs").await.unwrap());
@@ -1748,6 +1972,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
         let err_none = agent_none
             .resolve_verified_center(1, &snapshot)
@@ -1782,6 +2007,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
         let err_disc = agent_err
             .resolve_verified_center(1, &snapshot)
@@ -1849,6 +2075,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("oscillate").await.unwrap());
@@ -1928,6 +2155,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("click target").await.unwrap());
@@ -1999,6 +2227,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("scroll down").await.unwrap());
@@ -2050,6 +2279,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("click button").await.unwrap());
@@ -2145,6 +2375,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("submit form").await.unwrap());
@@ -2303,5 +2534,133 @@ mod tests {
             }
         }
         assert!(saw_confirm, "expected Tier3Critical RequireConfirm event");
+    }
+
+    #[tokio::test]
+    async fn text_first_skips_capture_and_look_triggers_frame_next_step() {
+        struct CountingScreen(Arc<std::sync::atomic::AtomicUsize>);
+        #[async_trait::async_trait]
+        impl ScreenSource for CountingScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(CapturedFrame {
+                    width: 1280,
+                    height: 720,
+                    jpeg_bytes: bytes::Bytes::from_static(b"fake-jpeg"),
+                    secure_desktop_active: false,
+                }))
+            }
+        }
+        struct RichUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for RichUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok((0..5)
+                    .map(|i| UiElement {
+                        name: format!("Item {i}"),
+                        control_type: "Button".into(),
+                        bounds: [10, 150 + i * 30, 120, 175 + i * 30],
+                        is_enabled: true,
+                        is_password: false,
+                    })
+                    .collect())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 7,
+                    title: "App".into(),
+                    process_name: "app.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+        }
+        struct LookThenDonePlanner(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl PlannerBackend for LookThenDonePlanner {
+            fn supports_text_first(&self) -> bool {
+                true
+            }
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    assert!(frame.is_none(), "first text-first step should skip capture");
+                    Ok("look \"need visual check\"".into())
+                } else {
+                    assert!(frame.is_some(), "step after look must attach screenshot");
+                    Ok("done \"checked\"".into())
+                }
+            }
+        }
+        let captures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut agent, _rx) = test_agent(
+            CountingScreen(Arc::clone(&captures)),
+            RichUia,
+            LookThenDonePlanner(std::sync::atomic::AtomicUsize::new(0)),
+            mock_injector(),
+        );
+        assert!(agent.run_step("check status").await.unwrap());
+        assert_eq!(captures.load(Ordering::SeqCst), 0);
+        assert!(!agent.run_step("check status").await.unwrap());
+        assert_eq!(captures.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn expect_text_verifies_locally_and_never_matches_password_fields() {
+        struct SecretUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for SecretUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(vec![
+                    UiElement {
+                        name: "super-secret-pin".into(),
+                        control_type: "Edit".into(),
+                        bounds: [10, 150, 120, 180],
+                        is_enabled: true,
+                        is_password: true,
+                    },
+                    UiElement {
+                        name: "Saved".into(),
+                        control_type: "Text".into(),
+                        bounds: [10, 200, 120, 225],
+                        is_enabled: true,
+                        is_password: false,
+                    },
+                ])
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 1,
+                    title: "Editor".into(),
+                    process_name: "editor.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+        }
+        let (agent, _rx) = test_agent(MockScreen, SecretUia, MockPlanner("done"), mock_injector());
+        assert!(
+            agent
+                .verify_expect_command(&crate::ActionCommand::ExpectText {
+                    text: "Saved".into(),
+                    timeout_ms: 150,
+                })
+                .await
+                .is_ok()
+        );
+        assert!(
+            agent
+                .verify_expect_command(&crate::ActionCommand::ExpectText {
+                    text: "super-secret-pin".into(),
+                    timeout_ms: 120,
+                })
+                .await
+                .is_err()
+        );
     }
 }

@@ -467,6 +467,7 @@ pub fn build_live_agent(
         excluded_rects: Vec::new(),
         last_fg_hwnd: None,
         last_step_timing: None,
+        vision_requested: false,
     })
 }
 
@@ -1160,7 +1161,13 @@ pub fn spawn_runtime_workers(
                                     }
                                 }
                                 AgentEvent::ExecutedAction { line } => {
-                                    if let Ok(cmd) = zerodrag_core::parse_action_line(&line) {
+                                    let lower_line = line.to_ascii_lowercase();
+                                    let is_meta_step = lower_line == "look"
+                                        || lower_line.starts_with("look ")
+                                        || lower_line.starts_with("expect_");
+                                    if !is_meta_step
+                                        && let Ok(cmd) = zerodrag_core::parse_action_line(&line)
+                                    {
                                         let hit = match &cmd {
                                             zerodrag_core::ActionCommand::ClickElement { id }
                                             | zerodrag_core::ActionCommand::TypeElement {
@@ -1182,7 +1189,10 @@ pub fn spawn_runtime_workers(
                                         }
                                     }
                                     let lower_line = line.to_ascii_lowercase();
-                                    let stateless = lower_line.starts_with("media ")
+                                    let stateless = lower_line == "look"
+                                        || lower_line.starts_with("look ")
+                                        || lower_line.starts_with("expect_")
+                                        || lower_line.starts_with("media ")
                                         || lower_line.starts_with("set_volume ")
                                         || lower_line == "mute"
                                         || lower_line.contains("volume_up")
@@ -1234,6 +1244,9 @@ pub fn spawn_runtime_workers(
                                             .unwrap_or(entry)
                                             .to_ascii_lowercase();
                                         raw.starts_with("wait ")
+                                            || raw == "look"
+                                            || raw.starts_with("look ")
+                                            || raw.starts_with("expect_")
                                             || raw.starts_with("media ")
                                             || raw.starts_with("set_volume ")
                                             || raw == "mute"

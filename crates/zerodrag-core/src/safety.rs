@@ -89,7 +89,13 @@ impl SafetyGate {
     ) -> SafetyDecision {
         if matches!(
             cmd,
-            ActionCommand::AskUser { .. } | ActionCommand::Done { .. } | ActionCommand::Wait { .. }
+            ActionCommand::AskUser { .. }
+                | ActionCommand::Done { .. }
+                | ActionCommand::Wait { .. }
+                | ActionCommand::Look { .. }
+                | ActionCommand::ExpectWindow { .. }
+                | ActionCommand::ExpectText { .. }
+                | ActionCommand::ExpectGone { .. }
         ) {
             return SafetyDecision::Allow;
         }
@@ -468,7 +474,13 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         | ActionCommand::ClickElement { .. }
         | ActionCommand::DoubleClick { .. }
         | ActionCommand::RightClick { .. } => (RiskTier::Tier1Low, "UI interaction".into()),
-        ActionCommand::Wait { .. } | ActionCommand::AskUser { .. } | ActionCommand::Done { .. } => {
+        ActionCommand::Wait { .. }
+        | ActionCommand::Look { .. }
+        | ActionCommand::ExpectWindow { .. }
+        | ActionCommand::ExpectText { .. }
+        | ActionCommand::ExpectGone { .. }
+        | ActionCommand::AskUser { .. }
+        | ActionCommand::Done { .. } => {
             (RiskTier::Tier0ReadOnly, "Non-mutating control step".into())
         }
     }
