@@ -13,8 +13,18 @@ env:
 
 jobs:
   linux:
-    name: Build Linux x86_64
-    runs-on: ubuntu-latest
+    name: Build Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            runner: ubuntu-latest
+          - arch: aarch64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -24,19 +34,65 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxcb1-dev libxdo-dev libssl-dev pkg-config python3-pil python3-gi gir1.2-atspi-2.0 python3-xlib
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxcb1-dev libxdo-dev libssl-dev pkg-config python3-pil python3-gi gir1.2-atspi-2.0 python3-xlib dpkg-dev
       - run: cargo test --locked -- --skip credential
       - run: cargo build --locked --release -p zerodrag-app
-      - run: cp target/release/zerodrag zerodrag-linux-x86_64
+      - name: Package raw binary and .deb
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          BIN_NAME="zerodrag-linux-${{ matrix.arch }}"
+          DEB_NAME="zerodrag_${VERSION}_${{ matrix.deb_arch }}.deb"
+          mkdir -p dist-linux
+          cp target/release/zerodrag "dist-linux/${BIN_NAME}"
+          chmod 0755 "dist-linux/${BIN_NAME}"
+
+          PKG_DIR="pkg-deb"
+          rm -rf "${PKG_DIR}"
+          install -Dm0755 target/release/zerodrag "${PKG_DIR}/usr/bin/zerodrag"
+          install -Dm0644 crates/zerodrag-app/icons/icon.png "${PKG_DIR}/usr/share/icons/hicolor/256x256/apps/zerodrag.png"
+          install -d "${PKG_DIR}/usr/share/applications" "${PKG_DIR}/DEBIAN"
+
+          cat > "${PKG_DIR}/usr/share/applications/zerodrag.desktop" <<'EOF'
+          [Desktop Entry]
+          Name=ZeroDrag
+          Comment=Native Rust voice-and-screen desktop agent
+          Exec=/usr/bin/zerodrag
+          Icon=zerodrag
+          Terminal=false
+          Type=Application
+          Categories=Utility;Accessibility;
+          StartupNotify=true
+          EOF
+
+          INSTALLED_KB=$(du -ks "${PKG_DIR}/usr" | awk '{print $1}')
+          cat > "${PKG_DIR}/DEBIAN/control" <<EOF
+          Package: zerodrag
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: ${{ matrix.deb_arch }}
+          Installed-Size: ${INSTALLED_KB}
+          Maintainer: GeekLuffy <https://github.com/GeekLuffy/ZeroDrag>
+          Homepage: https://zerodrag.pro
+          Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1 | libappindicator3-1, libasound2t64 | libasound2, xdotool, libsecret-1-0
+          Recommends: grim, ydotool, wtype, python3-pil, python3-gi, gir1.2-atspi-2.0
+          Description: Open-source pure-Rust voice-and-screen desktop agent
+           ZeroDrag drives your desktop with local <50 ms fast-path commands,
+           pre-JPEG password redaction, BYOK/Ollama vision planning, and a
+           built-in MCP server.
+          EOF
+
+          dpkg-deb --root-owner-group --build "${PKG_DIR}" "dist-linux/${DEB_NAME}"
+          dpkg-deb --info "dist-linux/${DEB_NAME}"
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-x86_64
-          path: zerodrag-linux-x86_64
+          name: linux-${{ matrix.arch }}
+          path: dist-linux/*
           if-no-files-found: error
 
   release:
     needs: linux
-    name: Build Windows and publish both platforms
+    name: Build Windows and publish all platforms
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -76,7 +132,10 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: linux-x86_64
+          pattern: linux-*
+          path: dist-linux
+          merge-multiple: true
+
       - name: Generate SHA256SUMS.txt
         shell: pwsh
         run: |
@@ -84,10 +143,19 @@ jobs:
           if (-not (Test-Path $exePath)) {
             throw "Expected release binary not found at $exePath"
           }
-          $hash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  zerodrag.exe" | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
-          $linuxHash = (Get-FileHash -Path "zerodrag-linux-x86_64" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$linuxHash  zerodrag-linux-x86_64" | Add-Content -Path "SHA256SUMS.txt" -Encoding ascii
+          $lines = @()
+          $exeHash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lines += "$exeHash  zerodrag.exe"
+
+          $linuxFiles = Get-ChildItem -Path "dist-linux" -File | Sort-Object Name
+          if ($linuxFiles.Count -lt 4) {
+            throw "Expected 4 Linux release artifacts (x86_64/aarch64 binaries + .deb packages), found $($linuxFiles.Count)"
+          }
+          foreach ($f in $linuxFiles) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $lines += "$h  $($f.Name)"
+          }
+          $lines | Set-Content -Path "SHA256SUMS.txt" -Encoding ascii
           Get-Content "SHA256SUMS.txt"
 
       - name: Upload release assets
@@ -95,5 +163,5 @@ jobs:
         with:
           files: |
             target/release/zerodrag.exe
-            zerodrag-linux-x86_64
+            dist-linux/*
             SHA256SUMS.txt
