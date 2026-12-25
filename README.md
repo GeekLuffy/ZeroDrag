@@ -4,7 +4,7 @@
 
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.4.0)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.4.1)
 [![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
 [![Platform](https://img.shields.io/badge/Platform-Windows_11_%7C_Linux_x86__64-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://github.com/GeekLuffy/ZeroDrag/releases/latest)
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)

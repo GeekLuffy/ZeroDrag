@@ -2,6 +2,25 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.4.1] - 2026-12-25
+
+### Security & Safety Hardening
+- **Shared Abort & Post-Plan TOCTOU Guards**: Wired `SafetyHookState::aborted` directly into `AgentLoop::abort_flag`, halted immediately on physical takeover, guarded post-plan foreground/excluded-rect changes, and enforced live excluded-window masks on coordinate clicks, element clicks, `FocusWindow`/`CloseWindow`, `InvokeElement`, local fast-paths, and MCP `zerodrag_fast_action`.
+- **Stricter Escalation & Irreversible Action Protection**: Escalated irreversible controls (`Send`, `Pay`, `Buy`, `Checkout`, `Purchase`, `Delete`, `Transfer`) on both `ClickElement` and raw coordinate clicks, plus `win+r`, `win+x`, `ctrl+shift+esc`, `win+v`, multiline/`{enter}` typing, shell/LOLBin typed payloads (`cmd /c`, `pwsh`, `powershell`, `certutil`, `bitsadmin`, `bash -c`, `sh -c`), destructive `ClipboardWrite`, and Linux `.desktop`/terminal launchers.
+- **Privacy & Disk Hygiene**: Enumerated titleless visible windows by `process_name` so excluded popups stay masked, skipped password fields and substring-matched irreversible controls in `invoke_foreground_element_by_name`, scrubbed secrets in disk logs (`redact_for_log`) with `0o600` permissions on Linux, and required `succeeded &&` before honoring trailing `quit_after`.
+
+### Speed, Latency & Expanded Local Fast-Paths
+- **Faster Execution**: Batched Unicode `SendInput` (32 UTF-16 units/call), tuned WIC JPEG `ImageQuality = 0.68`, tightened smooth cursor (`6×8ms`) and `LaunchApp` foreground polling (`40ms`), and lowered default VAD `endpoint_silence_ms` (`850ms` → `550ms`).
+- **Broadened Local 0-API Fast-Paths**: Added browser zoom (`zoom in/out`, `reset zoom`), browser navigation (`new incognito`, `new window`, `browser history`, `browser downloads`, `bookmark this page`, `show bookmarks`, `tab 1`–`tab 8`), window/utility shortcuts (`close window`, `previous app`, `new/close virtual desktop`, `print page`, `save as`, `rename`, `emoji picker`), user folders (`open downloads/documents/desktop/pictures/videos/music` via `SHGetKnownFolderPath` for OneDrive/Known Folder Move support), Gmail views/compose (`open sent mail`, `open drafts`, `open starred emails`, `open unread emails`, `compose email to <addr>`), and an instant `<1 ms` local math & percentage evaluator (`what is 15% of 240?`, `24 * 18`).
+
+### Coding Agents, Gmail, Dynamic Island & Onboarding
+- **Coding Agents & Gmail Workflows**: Added `antigravity` and `codex` app resolver paths + `Tier1Low` whitelisting for GUI coding IDEs (`antigravity`, `cursor`, `windsurf`, `claude`, `codex`), upgraded `GUIDE_CODING_IDES` for slight prompt refinement and reliable `clipboard_write` + paste submission (including `"prompt this..."`), and upgraded `GUIDE_GMAIL` for thread search, scrolling to `Reply`/`Reply all`/`Forward`, `Message Body` paste, and always stopping before clicking `Send`.
+- **Dynamic Island, PTT & Onboarding Fixes**: Fixed Dynamic Island to appear while the main window is open, stay hidden on startup, animate smoothly with spring transitions, and trigger reliably via instant `zerodrag-ptt-watch` + `GetAsyncKeyState(VK_RCONTROL)` fallback; added inline Provider/API key setup in the Welcome modal, fixed `760×480` onboarding clipping and Spotlight tour clamping, fixed Windows `zerodrag connect antigravity` config path and UTF-8 BOM preservation, and added Linux `capture.rs` stall progress fallback.
+
+### Packaging & SEO
+- **Expanded Linux Release Artifacts**: Added native Linux `aarch64` builds alongside `x86_64`, `.deb` packages (`amd64` and `arm64`) with desktop entry + icon + runtime dependencies, ARM64 Linux auto-updater support (`zerodrag-linux-aarch64`), and combined `SHA256SUMS.txt`.
+- **Website & Repo SEO**: Added `site/robots.txt`, `site/sitemap.xml`, `site/llms.txt`, canonical/OG/Twitter metadata, `SoftwareApplication` + `FAQPage` JSON-LD, and updated `README.md` and `site/index.html` for Windows 11 + Linux (X11/Wayland).
+
 ## [1.4.0] - 2026-12-23
 
 ### Linux x86_64 Support
