@@ -423,6 +423,10 @@ where
             el.name = "[REDACTED]".into();
         }
         let before = strict.then(|| self.protected_layout(&windows));
+        let fg_snapshot = windows
+            .iter()
+            .find(|w| w.is_foreground)
+            .map(|w| (w.hwnd, w.process_name.clone(), w.title.trim().to_string()));
         windows.retain(|w| {
             !w.title.is_empty()
                 && !self.excludes(w)
@@ -452,10 +456,10 @@ where
             return Ok(true);
         }
 
-        let fg_win = windows.iter().find(|w| w.is_foreground);
-        let cur_hwnd = fg_win.map(|w| w.hwnd).filter(|&h| h != 0);
-        let fg_proc = fg_win
-            .map(|w| w.process_name.as_str())
+        let cur_hwnd = fg_snapshot.as_ref().map(|(h, _, _)| *h).filter(|&h| h != 0);
+        let fg_proc = fg_snapshot
+            .as_ref()
+            .map(|(_, p, _)| p.as_str())
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("desktop");
 
@@ -472,7 +476,12 @@ where
                 return Err("Protected window layout changed during capture".into());
             }
         }
-        let note = context(fg_win.map(|w| w.title.trim()).unwrap_or_default());
+        let note = context(
+            fg_snapshot
+                .as_ref()
+                .map(|(_, _, t)| t.as_str())
+                .unwrap_or_default(),
+        );
         let contextual = note.map(|note| format!("{goal}\n\n{note}"));
         let goal = contextual.as_deref().unwrap_or(goal);
         let elements = &fresh;
@@ -927,7 +936,8 @@ where
         match cmd {
             crate::ActionCommand::Click { x, y }
             | crate::ActionCommand::DoubleClick { x, y }
-            | crate::ActionCommand::RightClick { x, y } => {
+            | crate::ActionCommand::RightClick { x, y }
+            | crate::ActionCommand::Move { x, y } => {
                 if Self::point_in_rects(*x, *y, excluded_rects) {
                     return Err("aborted: target coordinate is inside an excluded window".into());
                 }
@@ -936,6 +946,8 @@ where
             }
             crate::ActionCommand::Type { .. }
             | crate::ActionCommand::Press { .. }
+            | crate::ActionCommand::Scroll { .. }
+            | crate::ActionCommand::WindowSnap { .. }
             | crate::ActionCommand::InvokeElement { .. } => {
                 self.verify_foreground_not_changed().await?;
                 self.injector.execute(cmd).await

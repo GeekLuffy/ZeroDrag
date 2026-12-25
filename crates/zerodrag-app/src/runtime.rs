@@ -1240,10 +1240,19 @@ pub fn spawn_runtime_workers(
                                             || raw.starts_with("clipboard_")
                                     });
                                 if step_delay_ms > 0 && !skip_delay {
-                                    tokio::time::sleep(std::time::Duration::from_millis(
-                                        step_delay_ms,
-                                    ))
-                                    .await;
+                                    let deadline = std::time::Instant::now()
+                                        + std::time::Duration::from_millis(step_delay_ms);
+                                    while std::time::Instant::now() < deadline {
+                                        if worker_safety.abort_gen() != start_gen
+                                            || worker_safety.is_aborted()
+                                        {
+                                            break;
+                                        }
+                                        let rem = deadline
+                                            .saturating_duration_since(std::time::Instant::now())
+                                            .min(std::time::Duration::from_millis(20));
+                                        tokio::time::sleep(rem).await;
+                                    }
                                 }
                             }
                             Ok(false) => break,

@@ -81,15 +81,23 @@ fn store() -> &'static Mutex<UsageLedger> {
 }
 
 fn persist(ledger: &UsageLedger) {
+    let Ok(json) = serde_json::to_string_pretty(ledger) else {
+        return;
+    };
     let path = usage_file_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(ledger) {
+    let write_fn = move || {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
         let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, json).is_ok() {
             let _ = std::fs::rename(&tmp, &path);
         }
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(write_fn);
+    } else {
+        write_fn();
     }
 }
 

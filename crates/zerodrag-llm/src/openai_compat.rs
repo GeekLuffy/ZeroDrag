@@ -444,7 +444,9 @@ impl OpenAiCompatClient {
         Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
         ProviderError,
     > {
-        self.stream_json_request(payload).await
+        let mut streaming_payload = payload.clone();
+        streaming_payload.stream = true;
+        self.stream_json_request(&streaming_payload).await
     }
 
     /// Streams a chat completion with an optional JPEG screenshot encoded using

@@ -310,7 +310,8 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         "wait" => {
             let ms = rest
                 .parse::<u64>()
-                .map_err(|_| DslError::InvalidArgs("wait".into(), rest.to_string()))?;
+                .map_err(|_| DslError::InvalidArgs("wait".into(), rest.to_string()))?
+                .min(30_000);
             Ok(ActionCommand::Wait { ms })
         }
         "ask" => Ok(ActionCommand::AskUser {

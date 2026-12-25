@@ -805,6 +805,7 @@ unsafe fn collect_cached_subtree(
                 | "MenuItem"
                 | "TabItem"
                 | "ListItem"
+                | "TreeItem"
                 | "Hyperlink"
                 | "Document"
                 | "Slider"
