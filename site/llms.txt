@@ -1,0 +1,19 @@
+# ZeroDrag
+
+> Open-source pure-Rust desktop voice-and-screen computer-use agent for Windows 11 and Linux x86_64 (X11 & Wayland). Free MIT-licensed alternative to OpenAI Skydive and Anthropic Computer Use.
+
+- Website: https://zerodrag.pro/
+- GitHub Repository: https://github.com/GeekLuffy/ZeroDrag
+- Latest Releases: https://github.com/GeekLuffy/ZeroDrag/releases/latest
+- Windows Download (~5.6 MB portable .exe): https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe
+- Linux Download (~7.1 MB x86_64 binary): https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag-linux-x86_64
+- Architecture: https://github.com/GeekLuffy/ZeroDrag/blob/main/ARCHITECTURE.md
+- Security Model: https://github.com/GeekLuffy/ZeroDrag/blob/main/SECURITY.md
+- Changelog: https://github.com/GeekLuffy/ZeroDrag/blob/main/CHANGELOG.md
+
+## Key Capabilities
+- **Local <50 ms Fast-Path (0 API calls):** Launches apps, opens URLs and user folders, controls volume/media, snaps windows, runs browser/navigation shortcuts, and evaluates arithmetic locally without calling any cloud model.
+- **Native Rust Performance:** Single portable binary with DXGI/WGC + UI Automation on Windows 11 and X11 MIT-SHM / Wayland grim + AT-SPI2 on Linux x86_64. No Python, Electron, or Docker required.
+- **Privacy & Safety First:** Pre-JPEG `#000000` password-field and excluded-app redaction, OS keyring storage (Windows DPAPI / Linux libsecret), 4-tier Risk Gate, `Esc × 2` kill switch, and instant physical mouse/keyboard takeover pause.
+- **BYOK & Offline Local Models:** Gemini, OpenAI, Anthropic, DeepSeek, OpenRouter, Ollama, LM Studio, and vLLM with 2-slot Fast/Smart model routing.
+- **Built-in MCP Server (`--mcp`):** One-command registration (`zerodrag connect claude|codex|cursor|opencode|antigravity`) exposing 9 desktop automation stdio tools.

@@ -104,7 +104,7 @@
       .replaceAll("'", "&#39;");
   }
 
-  // Persist & restore appearance preferences (Davish legibility + Dualnet density)
+  // Persist & restore appearance preferences (legibility + density)
   function applyPref(attr, key, val) {
     document.documentElement.setAttribute(attr, val);
     localStorage.setItem(key, val);
@@ -142,7 +142,7 @@
     document.getElementById("motionToggleBtn").textContent = motion === "reduced" ? "Reduced" : "Full";
   }
 
-  // Davish-style resting-center raised-cosine dock magnification
+  // Resting-center raised-cosine dock magnification
   function initDockMagnification() {
     const dock = document.getElementById("osDock");
     const items = Array.from(dock.querySelectorAll(".dock-item"));
