@@ -17,6 +17,9 @@ where
     if allowed_system_target(&lower) {
         return shell_open(&lower);
     }
+    if let Some(folder_path) = resolve_user_folder(&lower) {
+        return shell_open(&folder_path);
+    }
     if lower.len() > 120
         || !lower.starts_with(|c: char| c.is_ascii_alphanumeric())
         || (!lower
@@ -73,8 +76,54 @@ fn allowed_system_target(name: &str) -> bool {
         )
 }
 
+fn resolve_user_folder(lower: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+            FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        };
+
+        let folder_id = match lower {
+            "downloads" => &FOLDERID_Downloads,
+            "documents" => &FOLDERID_Documents,
+            "desktop" => &FOLDERID_Desktop,
+            "pictures" => &FOLDERID_Pictures,
+            "videos" => &FOLDERID_Videos,
+            "music" => &FOLDERID_Music,
+            _ => return None,
+        };
+        if let Ok(pwstr) = unsafe { SHGetKnownFolderPath(folder_id, KF_FLAG_DEFAULT, None) } {
+            let resolved = unsafe { pwstr.to_string().ok() };
+            unsafe { CoTaskMemFree(Some(pwstr.0 as *const _)) };
+            if let Some(path) = resolved.filter(|p| !p.is_empty() && Path::new(p).exists()) {
+                return Some(path);
+            }
+        }
+    }
+
+    let subdir = match lower {
+        "downloads" => "Downloads",
+        "documents" => "Documents",
+        "desktop" => "Desktop",
+        "pictures" => "Pictures",
+        "videos" => "Videos",
+        "music" => "Music",
+        _ => return None,
+    };
+    for env_key in ["OneDrive", "USERPROFILE"] {
+        if let Ok(base) = std::env::var(env_key) {
+            let candidate = PathBuf::from(base).join(subdir);
+            if candidate.exists() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
 fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
-    let userprofile = || std::env::var("USERPROFILE").unwrap_or_default();
     let appdata = || std::env::var("APPDATA").unwrap_or_default();
     let localappdata = || std::env::var("LOCALAPPDATA").unwrap_or_default();
     let programfiles =
@@ -83,12 +132,6 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
         || std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
 
     match lower {
-        "downloads" => Some(vec![format!(r"{}\Downloads", userprofile())]),
-        "documents" => Some(vec![format!(r"{}\Documents", userprofile())]),
-        "desktop" => Some(vec![format!(r"{}\Desktop", userprofile())]),
-        "pictures" => Some(vec![format!(r"{}\Pictures", userprofile())]),
-        "videos" => Some(vec![format!(r"{}\Videos", userprofile())]),
-        "music" => Some(vec![format!(r"{}\Music", userprofile())]),
         "calculator" | "calc" | "calc.exe" => Some(vec!["calc.exe".into()]),
         "notepad" | "notepad.exe" => Some(vec!["notepad.exe".into()]),
         "paint" | "mspaint" | "mspaint.exe" => Some(vec!["mspaint.exe".into()]),
@@ -218,6 +261,27 @@ mod tests {
         assert!(known_app_candidates("windsurf").is_some());
         assert!(known_app_candidates("claude").is_some());
         assert!(known_app_candidates("codex").is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_user_folders_via_known_folder_api() {
+        for folder in [
+            "downloads",
+            "documents",
+            "desktop",
+            "pictures",
+            "videos",
+            "music",
+        ] {
+            let resolved = resolve_user_folder(folder)
+                .unwrap_or_else(|| panic!("expected known folder path for {folder}"));
+            assert!(
+                Path::new(&resolved).is_dir(),
+                "resolved {folder} path does not exist: {resolved}"
+            );
+        }
+        assert!(resolve_user_folder("not_a_folder").is_none());
     }
 }
 
