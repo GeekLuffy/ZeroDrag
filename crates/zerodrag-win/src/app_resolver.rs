@@ -74,6 +74,7 @@ fn allowed_system_target(name: &str) -> bool {
 }
 
 fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
+    let userprofile = || std::env::var("USERPROFILE").unwrap_or_default();
     let appdata = || std::env::var("APPDATA").unwrap_or_default();
     let localappdata = || std::env::var("LOCALAPPDATA").unwrap_or_default();
     let programfiles =
@@ -82,6 +83,12 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
         || std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".into());
 
     match lower {
+        "downloads" => Some(vec![format!(r"{}\Downloads", userprofile())]),
+        "documents" => Some(vec![format!(r"{}\Documents", userprofile())]),
+        "desktop" => Some(vec![format!(r"{}\Desktop", userprofile())]),
+        "pictures" => Some(vec![format!(r"{}\Pictures", userprofile())]),
+        "videos" => Some(vec![format!(r"{}\Videos", userprofile())]),
+        "music" => Some(vec![format!(r"{}\Music", userprofile())]),
         "calculator" | "calc" | "calc.exe" => Some(vec!["calc.exe".into()]),
         "notepad" | "notepad.exe" => Some(vec!["notepad.exe".into()]),
         "paint" | "mspaint" | "mspaint.exe" => Some(vec!["mspaint.exe".into()]),

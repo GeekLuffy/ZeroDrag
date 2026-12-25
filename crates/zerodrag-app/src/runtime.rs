@@ -854,7 +854,8 @@ pub fn spawn_runtime_workers(
                     }
                     let goal = goal_slice.to_string();
                     if fast_path_enabled
-                        && let Some(reply) = try_local_clock_reply(&goal)
+                        && let Some(reply) =
+                            try_local_clock_reply(&goal).or_else(|| try_local_math_reply(&goal))
                     {
                         append_log("EXEC", &format!("{reply} (local)"));
                         let _ = ui_tx.send(UiEvent::Executed {
@@ -1473,6 +1474,168 @@ fn try_local_clock_reply(goal: &str) -> Option<String> {
     }
 }
 
+fn format_math_value(val: f64) -> String {
+    if (val - val.round()).abs() < 1e-9 && val.abs() < 1e15 {
+        format!("{}", val.round() as i64)
+    } else {
+        let s = format!("{val:.6}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+fn eval_arith_expr(input: &str) -> Option<f64> {
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+        has_op: bool,
+    }
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+        }
+        fn peek(&mut self) -> Option<u8> {
+            self.skip_ws();
+            self.bytes.get(self.pos).copied()
+        }
+        fn parse_expr(&mut self) -> Option<f64> {
+            let mut left = self.parse_term()?;
+            while let Some(op @ (b'+' | b'-')) = self.peek() {
+                self.pos += 1;
+                self.has_op = true;
+                let right = self.parse_term()?;
+                left = if op == b'+' {
+                    left + right
+                } else {
+                    left - right
+                };
+            }
+            Some(left)
+        }
+        fn parse_term(&mut self) -> Option<f64> {
+            let mut left = self.parse_unary()?;
+            while let Some(op @ (b'*' | b'/' | b'x')) = self.peek() {
+                self.pos += 1;
+                self.has_op = true;
+                let right = self.parse_unary()?;
+                if op == b'/' {
+                    if right.abs() < 1e-12 {
+                        return None;
+                    }
+                    left /= right;
+                } else {
+                    left *= right;
+                }
+            }
+            Some(left)
+        }
+        fn parse_unary(&mut self) -> Option<f64> {
+            match self.peek()? {
+                b'-' => {
+                    self.pos += 1;
+                    Some(-self.parse_unary()?)
+                }
+                b'+' => {
+                    self.pos += 1;
+                    self.parse_unary()
+                }
+                _ => self.parse_primary(),
+            }
+        }
+        fn parse_primary(&mut self) -> Option<f64> {
+            if self.peek()? == b'(' {
+                self.pos += 1;
+                let val = self.parse_expr()?;
+                if self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                return Some(val);
+            }
+            self.skip_ws();
+            let start = self.pos;
+            let mut saw_dot = false;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b.is_ascii_digit() {
+                    self.pos += 1;
+                } else if b == b'.' && !saw_dot {
+                    saw_dot = true;
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if self.pos == start {
+                return None;
+            }
+            std::str::from_utf8(&self.bytes[start..self.pos])
+                .ok()?
+                .parse::<f64>()
+                .ok()
+        }
+    }
+
+    let mut parser = Parser {
+        bytes: input.as_bytes(),
+        pos: 0,
+        has_op: false,
+    };
+    let val = parser.parse_expr()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() || !parser.has_op || !val.is_finite() {
+        return None;
+    }
+    Some(val)
+}
+
+fn try_local_math_reply(goal: &str) -> Option<String> {
+    let mut s = goal
+        .trim()
+        .trim_end_matches(['?', '.', '!'])
+        .trim()
+        .to_ascii_lowercase();
+    for prefix in [
+        "what is ",
+        "what's ",
+        "whats ",
+        "calculate ",
+        "compute ",
+        "how much is ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+            break;
+        }
+    }
+    if s.is_empty() || s.len() > 80 {
+        return None;
+    }
+    if let Some((pct_part, base_part)) = s
+        .split_once("% of ")
+        .or_else(|| s.split_once(" percent of "))
+    {
+        let pct: f64 = pct_part.trim().parse().ok()?;
+        let base: f64 = base_part.trim().parse().ok()?;
+        let val = (pct / 100.0) * base;
+        if val.is_finite() {
+            return Some(format!("Done: {}", format_math_value(val)));
+        }
+        return None;
+    }
+    let normalized = s
+        .replace('×', "*")
+        .replace('÷', "/")
+        .replace(" times ", " * ")
+        .replace(" multiplied by ", " * ")
+        .replace(" divided by ", " / ")
+        .replace(" plus ", " + ")
+        .replace(" minus ", " - ");
+    let val = eval_arith_expr(&normalized)?;
+    Some(format!("Done: {}", format_math_value(val)))
+}
+
 fn check_fast_step_excluded_against_windows(
     cmd: &zerodrag_core::ActionCommand,
     excluded_apps: &[String],
@@ -1726,5 +1889,25 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn local_math_reply_evaluates_arithmetic_and_percentages() {
+        assert_eq!(try_local_math_reply("24 * 18"), Some("Done: 432".into()));
+        assert_eq!(
+            try_local_math_reply("what is 15% of 240?"),
+            Some("Done: 36".into())
+        );
+        assert_eq!(
+            try_local_math_reply("calculate (10 + 5) * 2 / 3"),
+            Some("Done: 10".into())
+        );
+        assert_eq!(
+            try_local_math_reply("what's 7.5 + 2.25"),
+            Some("Done: 9.75".into())
+        );
+        assert_eq!(try_local_math_reply("10 / 0"), None);
+        assert_eq!(try_local_math_reply("42"), None);
+        assert_eq!(try_local_math_reply("open calculator"), None);
     }
 }

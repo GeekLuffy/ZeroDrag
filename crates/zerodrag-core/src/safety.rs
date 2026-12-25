@@ -389,6 +389,12 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
                 "word",
                 "powerpnt",
                 "powerpoint",
+                "downloads",
+                "documents",
+                "desktop",
+                "pictures",
+                "videos",
+                "music",
             ];
             if lower.starts_with("ms-settings:") && !lower.contains("..") && !lower.contains(' ') {
                 return (
