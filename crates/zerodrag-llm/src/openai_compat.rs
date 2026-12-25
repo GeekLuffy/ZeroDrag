@@ -565,7 +565,10 @@ impl<S> SseEventStream<S> {
                     }
                 }
             }
-            Err(e) => self.pending.push_back(Err(e)),
+            Err(e) => {
+                self.pending.push_back(Err(e));
+                self.finished = true;
+            }
         }
     }
 

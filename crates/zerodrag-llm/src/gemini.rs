@@ -375,6 +375,18 @@ impl GeminiClient {
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
+        let lower = self.base_url.to_ascii_lowercase();
+        if (lower.starts_with("http://127.0.0.1")
+            || lower.starts_with("http://localhost")
+            || lower.starts_with("http://[::1]"))
+            && let Ok(http) = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(60))
+                .no_proxy()
+                .build()
+        {
+            self.http = http;
+        }
         self
     }
 
@@ -402,6 +414,46 @@ impl GeminiClient {
             .json(payload)
             .build()
             .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &self.api_key)))
+    }
+
+    pub async fn stream_generate_with_usage(
+        &self,
+        payload: &GenerateContentRequest,
+    ) -> Result<
+        (
+            Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>,
+            std::sync::Arc<std::sync::Mutex<Option<GeminiUsage>>>,
+        ),
+        ProviderError,
+    > {
+        let usage = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let request = self.build_stream_request(payload)?;
+        let api_key = self.api_key.clone();
+
+        let response = self
+            .http
+            .execute(request)
+            .await
+            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|_| String::from("<unreadable error body>"));
+            return Err(ProviderError::Transport(format!(
+                "Gemini HTTP {status}: {}",
+                sanitize_error(&body, &api_key)
+            )));
+        }
+
+        let stream = Box::pin(SseLineStream::new(
+            response.bytes_stream(),
+            api_key,
+            std::sync::Arc::clone(&usage),
+        ));
+        Ok((stream, usage))
     }
 
     pub async fn stream_generate(
@@ -630,7 +682,11 @@ impl<S> SseLineStream<S> {
                         *g = Some(u);
                     }
                 }
-                Err(e) => self.pending.push_back(Err(e)),
+                Err(e) => {
+                    self.pending.push_back(Err(e));
+                    self.finished = true;
+                    return false;
+                }
             }
             !self.finished
         });
@@ -688,7 +744,9 @@ where
                                         self.pending.push_back(Ok(t));
                                     }
                                 }
-                                Err(e) => self.pending.push_back(Err(e)),
+                                Err(e) => {
+                                    self.pending.push_back(Err(e));
+                                }
                             }
                         }
                     }

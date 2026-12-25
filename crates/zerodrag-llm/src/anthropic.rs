@@ -229,6 +229,18 @@ impl AnthropicClient {
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
+        let lower = self.base_url.to_ascii_lowercase();
+        if (lower.starts_with("http://127.0.0.1")
+            || lower.starts_with("http://localhost")
+            || lower.starts_with("http://[::1]"))
+            && let Ok(http) = reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(60))
+                .no_proxy()
+                .build()
+        {
+            self.http = http;
+        }
         self
     }
 
@@ -497,6 +509,8 @@ impl<S> SseLineStream<S> {
                 Ok(_) => {}
                 Err(e) => {
                     self.pending.push_back(Err(e));
+                    self.finished = true;
+                    return false;
                 }
             }
             !self.finished

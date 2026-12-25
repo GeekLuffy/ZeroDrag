@@ -793,11 +793,12 @@ impl PlannerBackend for MultiProviderPlanner {
                 };
 
                 let mut final_text = String::new();
+                let mut stream_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
                 let mut last_err: Option<String> = None;
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
                     let streamed = tokio::time::timeout(PLANNER_TIMEOUT, async {
-                        let mut stream = client
-                            .stream_generate(&req)
+                        let (mut stream, usage_handle) = client
+                            .stream_generate_with_usage(&req)
                             .await
                             .map_err(|e| e.to_string())?;
                         let mut text = String::new();
@@ -807,14 +808,16 @@ impl PlannerBackend for MultiProviderPlanner {
                                 break;
                             }
                         }
-                        Ok::<String, String>(text)
+                        let u = usage_handle.lock().ok().and_then(|g| *g);
+                        Ok::<(String, Option<zerodrag_llm::gemini::GeminiUsage>), String>((text, u))
                     })
                     .await
                     .unwrap_or_else(|_| Err("Gemini planner timed out".to_string()));
 
                     match streamed {
-                        Ok(text) if !text.trim().is_empty() => {
+                        Ok((text, u)) if !text.trim().is_empty() => {
                             final_text = text;
+                            stream_usage = u;
                             last_err = None;
                             break;
                         }
@@ -835,7 +838,7 @@ impl PlannerBackend for MultiProviderPlanner {
                 }
 
                 if !final_text.trim().is_empty() {
-                    reported_usage = client.take_last_usage();
+                    reported_usage = stream_usage;
                     final_text
                 } else {
                     let stream_err =
