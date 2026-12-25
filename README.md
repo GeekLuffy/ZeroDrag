@@ -252,7 +252,7 @@ persistence and an update/relaunch in a disposable install directory.
 
 ## MCP Server Mode
 
-Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local fast-path actions, CSV reading, and Google Workspace draft/Sheets tools to MCP clients over stdio (shares the live **`Esc × 2`** kill switch and active config mode):
+Expose ZeroDrag's window enumeration, sanitized UI Automation snapshots, local fast-path actions, CSV reading, and Google Workspace draft/Sheets tools to MCP clients over stdio (shares the live **`Esc × 2`** kill switch and active config mode). See the full **[MCP Client Setup Guide (Claude Desktop, Cursor, VS Code)](docs/mcp.md)** for ready-to-paste configs, tool schemas, and example prompts.
 
 - `zerodrag_list_windows` · `zerodrag_snapshot_uia` · `zerodrag_fast_action` · `office_read_csv`
 - `gmail_list_threads` · `gmail_get_message` · `gmail_create_draft` · `sheets_read_range` · `sheets_update_range`
