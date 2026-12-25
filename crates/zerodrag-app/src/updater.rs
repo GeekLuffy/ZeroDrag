@@ -552,7 +552,7 @@ mod tests {
 fn linux_checksums_select_the_linux_asset() {
     let digest = "a".repeat(64);
     let sums = format!(
-        "{}  zerodrag.exe\n{digest}  zerodrag-linux-x86_64\n",
+        "{}  zerodrag.exe\n{digest}  zerodrag-linux-x86_64\n{digest}  zerodrag-linux-aarch64\n",
         "b".repeat(64)
     );
     assert_eq!(

@@ -18,6 +18,7 @@ All notable changes to ZeroDrag are documented in this file.
 - **Dynamic Island, PTT & Onboarding Fixes**: Fixed Dynamic Island to appear while the main window is open, stay hidden on startup, animate smoothly with spring transitions, and trigger reliably via instant `zerodrag-ptt-watch` + `GetAsyncKeyState(VK_RCONTROL)` fallback; added inline Provider/API key setup in the Welcome modal, fixed `760×480` onboarding clipping and Spotlight tour clamping, fixed Windows `zerodrag connect antigravity` config path and UTF-8 BOM preservation, and added Linux `capture.rs` stall progress fallback.
 
 ### Packaging & SEO
+- **Linux Headless MCP Improvements (#24, @jaykannan)**: Added `ZERODRAG_MCP_MODE` env var and `mcp_mode` config option (`drive`/`background`/`guide`), `(0, 0)` AT-SPI extent tolerance for non-password controls in headless/Xvfb sessions (preserving fail-closed password bounds), and coordinate-click fast-path phrases (`click X Y`, `click at X Y`, `mouse click X Y`).
 - **Expanded Linux Release Artifacts**: Added native Linux `aarch64` builds alongside `x86_64`, `.deb` packages (`amd64` and `arm64`) with desktop entry + icon + runtime dependencies, ARM64 Linux auto-updater support (`zerodrag-linux-aarch64`), and combined `SHA256SUMS.txt`.
 - **Website & Repo SEO**: Added `site/robots.txt`, `site/sitemap.xml`, `site/llms.txt`, canonical/OG/Twitter metadata, `SoftwareApplication` + `FAQPage` JSON-LD, and updated `README.md` and `site/index.html` for Windows 11 + Linux (X11/Wayland).
 

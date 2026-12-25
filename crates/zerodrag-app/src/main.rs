@@ -273,6 +273,7 @@ async fn save_user_config(mut config: crate::config::UserConfig) -> Result<(), S
             config.fast_model = saved.fast_model.clone();
             config.smart_fallback_model = saved.smart_fallback_model.clone();
             config.base_url = saved.base_url.clone();
+            config.mcp_mode = saved.mcp_mode.clone();
             *saved = config.clone();
         })?;
         zerodrag_core::set_active_permission_mode(config.permission_mode);
