@@ -266,10 +266,39 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         "open windows search" => Some("win+s"),
         "next virtual desktop" => Some("win+ctrl+right"),
         "previous virtual desktop" => Some("win+ctrl+left"),
+        "new virtual desktop" | "create virtual desktop" => Some("win+ctrl+d"),
+        "close virtual desktop" => Some("win+ctrl+f4"),
         "open a new tab" | "open new tab" => Some("ctrl+t"),
         "switch to next tab" | "go to next tab" => Some("ctrl+tab"),
         "switch to previous tab" | "go to previous tab" => Some("ctrl+shift+tab"),
         "go to last tab" | "switch to last tab" => Some("ctrl+9"),
+        "tab 1" | "first tab" | "go to tab 1" | "switch to tab 1" => Some("ctrl+1"),
+        "tab 2" | "second tab" | "go to tab 2" | "switch to tab 2" => Some("ctrl+2"),
+        "tab 3" | "third tab" | "go to tab 3" | "switch to tab 3" => Some("ctrl+3"),
+        "tab 4" | "fourth tab" | "go to tab 4" | "switch to tab 4" => Some("ctrl+4"),
+        "tab 5" | "fifth tab" | "go to tab 5" | "switch to tab 5" => Some("ctrl+5"),
+        "tab 6" | "sixth tab" | "go to tab 6" | "switch to tab 6" => Some("ctrl+6"),
+        "tab 7" | "seventh tab" | "go to tab 7" | "switch to tab 7" => Some("ctrl+7"),
+        "tab 8" | "eighth tab" | "go to tab 8" | "switch to tab 8" => Some("ctrl+8"),
+        "zoom in" | "make text bigger" | "increase zoom" => Some("ctrl+equal"),
+        "zoom out" | "make text smaller" | "decrease zoom" => Some("ctrl+minus"),
+        "reset zoom" | "actual size" => Some("ctrl+0"),
+        "new incognito"
+        | "new incognito window"
+        | "open incognito"
+        | "new private window"
+        | "open private window" => Some("ctrl+shift+n"),
+        "new window" | "open new window" => Some("ctrl+n"),
+        "open history" | "browser history" | "show history" => Some("ctrl+h"),
+        "browser downloads" | "show downloads" => Some("ctrl+j"),
+        "bookmark this page" | "bookmark page" | "add bookmark" => Some("ctrl+d"),
+        "show bookmarks" | "toggle bookmarks" | "bookmarks bar" => Some("ctrl+shift+b"),
+        "close window" | "close this window" | "close active window" => Some("alt+f4"),
+        "previous app" | "prev app" => Some("alt+shift+tab"),
+        "print" | "print page" | "print this page" => Some("ctrl+p"),
+        "save as" => Some("ctrl+shift+s"),
+        "rename" | "rename file" | "rename item" => Some("f2"),
+        "emoji picker" | "open emoji picker" | "open emojis" => Some("win+period"),
         "select all and copy" | "copy all text" => {
             return resolve_compound_clauses(&["select all", "copy"]);
         }
@@ -414,6 +443,26 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url: "https://mail.google.com".into(),
             }));
         }
+        "open sent mail" | "open sent emails" | "open sent email" | "gmail sent" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#sent".into(),
+            }));
+        }
+        "open drafts" | "open gmail drafts" | "gmail drafts" | "open email drafts" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#drafts".into(),
+            }));
+        }
+        "open starred emails" | "open starred mail" | "gmail starred" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#starred".into(),
+            }));
+        }
+        "open unread emails" | "open unread mail" | "unread emails" | "unread mail" => {
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/is%3Aunread".into(),
+            }));
+        }
         "open google meet" | "open meet" => {
             return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
                 url: "https://meet.google.com".into(),
@@ -452,6 +501,36 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         "open powerpoint" => {
             return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
                 target: "powerpnt.exe".into(),
+            }));
+        }
+        "open downloads" | "downloads folder" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "downloads".into(),
+            }));
+        }
+        "open documents" | "documents folder" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "documents".into(),
+            }));
+        }
+        "open desktop" | "desktop folder" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "desktop".into(),
+            }));
+        }
+        "open pictures" | "pictures folder" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "pictures".into(),
+            }));
+        }
+        "open videos" | "videos folder" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "videos".into(),
+            }));
+        }
+        "open music" | "music folder" => {
+            return Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                target: "music".into(),
             }));
         }
         "compose email" | "write email" | "new email" => {
@@ -973,6 +1052,41 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
                 url_encode_query(query)
             ),
         }));
+    }
+
+    // Gmail compose with recipient (and optional subject): "email/compose email to user@domain.com [about <subject>]"
+    if let Some(rest) = strip_prefix_ci(trimmed, &lower, "write email to ")
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "compose email to "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "new email to "))
+        .or_else(|| strip_prefix_ci(trimmed, &lower, "send email to "))
+    {
+        let rest_lower = rest.to_ascii_lowercase();
+        let (addr, subj) = if let Some(idx) = rest_lower.find(" about ") {
+            (rest[..idx].trim(), Some(rest[idx + 7..].trim()))
+        } else {
+            (rest.trim(), None)
+        };
+        if !addr.is_empty()
+            && !addr.contains(' ')
+            && addr.contains('@')
+            && addr.split('@').count() == 2
+            && addr.split('@').nth(1).is_some_and(|d| d.contains('.'))
+            && !rest_lower.contains(" saying ")
+            && !rest_lower.contains(" that ")
+        {
+            let url = match subj {
+                Some(s) if !s.is_empty() => format!(
+                    "https://mail.google.com/mail/?view=cm&fs=1&to={}&su={}",
+                    url_encode_query(addr),
+                    url_encode_query(s)
+                ),
+                _ => format!(
+                    "https://mail.google.com/mail/?view=cm&fs=1&to={}",
+                    url_encode_query(addr)
+                ),
+            };
+            return Some(FastPathPlan::Single(ActionCommand::OpenUrl { url }));
+        }
     }
 
     // Gmail compose with subject: "write/compose/new email about <topic>"
@@ -2337,5 +2451,88 @@ mod tests {
                 "unexpected resolution for {input:?}"
             );
         }
+    }
+
+    #[test]
+    fn broadened_browser_window_and_folder_fast_paths_resolve_locally() {
+        let press_cases = [
+            ("zoom in", "ctrl+equal"),
+            ("zoom out", "ctrl+minus"),
+            ("reset zoom", "ctrl+0"),
+            ("new incognito window", "ctrl+shift+n"),
+            ("new window", "ctrl+n"),
+            ("browser history", "ctrl+h"),
+            ("browser downloads", "ctrl+j"),
+            ("bookmark this page", "ctrl+d"),
+            ("show bookmarks", "ctrl+shift+b"),
+            ("tab 3", "ctrl+3"),
+            ("first tab", "ctrl+1"),
+            ("close window", "alt+f4"),
+            ("previous app", "alt+shift+tab"),
+            ("new virtual desktop", "win+ctrl+d"),
+            ("close virtual desktop", "win+ctrl+f4"),
+            ("print page", "ctrl+p"),
+            ("save as", "ctrl+shift+s"),
+            ("rename", "f2"),
+            ("emoji picker", "win+period"),
+        ];
+        for (input, combo) in press_cases {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::Press {
+                    combo: combo.into(),
+                })),
+                "unexpected press resolution for {input:?}"
+            );
+        }
+        for (input, target) in [
+            ("open downloads", "downloads"),
+            ("open documents", "documents"),
+            ("open desktop", "desktop"),
+            ("open pictures", "pictures"),
+            ("open videos", "videos"),
+            ("open music", "music"),
+        ] {
+            assert_eq!(
+                try_resolve_local(input),
+                Some(FastPathPlan::Single(ActionCommand::LaunchApp {
+                    target: target.into(),
+                })),
+                "unexpected folder resolution for {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gmail_views_and_recipient_compose_resolve_locally_while_replies_use_planner() {
+        assert_eq!(
+            try_resolve_local("open sent mail"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#sent".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open drafts"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#drafts".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("open unread emails"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/u/0/#search/is%3Aunread".into(),
+            }))
+        );
+        assert_eq!(
+            try_resolve_local("compose email to alice@example.com about Q4 roadmap"),
+            Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                url: "https://mail.google.com/mail/?view=cm&fs=1&to=alice%40example.com&su=Q4+roadmap".into(),
+            }))
+        );
+        assert_eq!(try_resolve_local("reply to alice saying sounds good"), None);
+        assert_eq!(
+            try_resolve_local("prompt antigravity to add feature of live monitoring"),
+            None
+        );
     }
 }

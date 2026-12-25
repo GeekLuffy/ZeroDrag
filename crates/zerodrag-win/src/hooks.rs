@@ -64,7 +64,7 @@ pub fn input_origin(injected: bool, extra: usize) -> InputOrigin {
 /// hook thread and the async agent loop.
 #[derive(Debug, Default)]
 pub struct SafetyHookState {
-    pub aborted: AtomicBool,
+    pub aborted: Arc<AtomicBool>,
     pub user_takeover: AtomicBool,
     pub agent_driving: AtomicBool,
     pub ptt_held: AtomicBool,
@@ -273,6 +273,15 @@ mod win_impl {
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
     }
 
+    pub fn is_rctrl_down() -> bool {
+        unsafe {
+            (windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(VK_RCONTROL.0 as i32)
+                as u16)
+                & 0x8000
+                != 0
+        }
+    }
+
     pub struct HookHandle {
         thread_id: u32,
         join: Option<JoinHandle<()>>,
@@ -336,7 +345,7 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use win_impl::HookHandle;
+pub use win_impl::{HookHandle, is_rctrl_down};
 
 #[cfg(target_os = "linux")]
 #[path = "linux/hooks.rs"]

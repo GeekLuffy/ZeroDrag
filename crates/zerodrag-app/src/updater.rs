@@ -5,7 +5,9 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const RELEASE_BINARY: &str = "zerodrag-linux-aarch64";
+#[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
 const RELEASE_BINARY: &str = "zerodrag-linux-x86_64";
 #[cfg(not(target_os = "linux"))]
 const RELEASE_BINARY: &str = "zerodrag.exe";

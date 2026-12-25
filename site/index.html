@@ -3,19 +3,76 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ZeroDrag — Open-source Windows &amp; Linux alternative to OpenAI Skydive</title>
-  <meta name="description" content="A ~5.6 MB pure-Rust Windows 11 & Linux voice-and-screen desktop agent. 108× faster UIA, 25 ms abort, pre-JPEG password redaction, BYOK & Ollama, and one-command MCP." />
-  <meta property="og:title" content="ZeroDrag — Open-source Windows &amp; Linux alternative to OpenAI Skydive" />
-  <meta property="og:description" content="Talk. It drives your desktop. ~5.6 MB Windows .exe / ~7.1 MB Linux binary in pure Rust with pre-JPEG password redaction, 108× faster UIA, BYOK/Ollama, and zerodrag connect MCP." />
+  <title>ZeroDrag — Open-Source AI Desktop Agent for Windows &amp; Linux</title>
+  <meta name="description" content="A ~5.6 MB pure-Rust Windows 11 & Linux (X11/Wayland) voice-and-screen desktop agent. <50 ms local fast-path, pre-JPEG password redaction, BYOK & Ollama, and built-in MCP." />
+  <link rel="canonical" href="https://zerodrag.pro/" />
+  <meta property="og:site_name" content="ZeroDrag" />
+  <meta property="og:title" content="ZeroDrag — Open-Source AI Desktop Agent for Windows &amp; Linux" />
+  <meta property="og:description" content="Talk. It drives Windows & Linux. ~5.6 MB Windows .exe / ~7.1 MB Linux binary in pure Rust with pre-JPEG password redaction, <50 ms local fast-path, BYOK/Ollama, and built-in MCP." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://zerodrag.pro/" />
   <meta property="og:image" content="https://zerodrag.pro/assets/og-image.png?v=3" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="ZeroDrag pure-Rust voice and screen desktop agent for Windows 11 and Linux" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="ZeroDrag — Open-source Windows &amp; Linux alternative to OpenAI Skydive" />
+  <meta name="twitter:title" content="ZeroDrag — Open-Source AI Desktop Agent for Windows &amp; Linux" />
   <meta name="twitter:description" content="~5.6 MB pure-Rust Windows 11 & Linux voice & screen agent. No Python, no Docker, MIT licensed." />
   <meta name="twitter:image" content="https://zerodrag.pro/assets/og-image.png?v=3" />
+  <meta name="twitter:image:alt" content="ZeroDrag pure-Rust voice and screen desktop agent for Windows 11 and Linux" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "ZeroDrag",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Windows 11, Linux",
+        "softwareVersion": "1.4.1",
+        "license": "https://opensource.org/licenses/MIT",
+        "url": "https://zerodrag.pro/",
+        "downloadUrl": "https://github.com/GeekLuffy/ZeroDrag/releases/latest",
+        "codeRepository": "https://github.com/GeekLuffy/ZeroDrag",
+        "description": "Open-source pure-Rust voice-and-screen desktop computer-use agent for Windows 11 and Linux x86_64 with local <50 ms fast-path, pre-JPEG password redaction, BYOK/Ollama support, and built-in MCP server.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Do I need an API key to use ZeroDrag?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Not for local fast-path commands (launching apps, URLs, folders, shortcuts, volume, media controls, and local math). For vision/multi-step planning and cloud speech transcription, paste a key in the BYOK tab — stored encrypted in Windows Credential Manager (DPAPI) or Linux Secret Service."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do I stop ZeroDrag instantly?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Tap Esc twice within 400 ms, touch your mouse or keyboard during Drive mode, click Stop, or say stop zero drag to exit cleanly."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does ZeroDrag support Linux and macOS?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Windows 11 and Linux x86_64 (X11 and Wayland) are available now as native Rust binaries. macOS support is planned on the roadmap."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
   <meta name="theme-color" content="#09090b" />
   <meta name="color-scheme" content="dark light" />
   <link rel="icon" type="image/svg+xml" href="./logo.svg" />
@@ -281,7 +338,7 @@
             <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
             <circle cx="7" cy="7" r="1.5" fill="currentColor" stroke="none"/>
           </svg>
-          <div class="metric-val" id="metricVersion">1.2.1</div>
+          <div class="metric-val" id="metricVersion">1.4.1</div>
           <div class="metric-label" id="metricDate">latest version</div>
         </a>
 
@@ -706,7 +763,7 @@
             <tbody>
               <tr>
                 <td>Platform</td>
-                <td class="col-zd"><span class="cmp-yes">Windows 11 native</span></td>
+                <td class="col-zd"><span class="cmp-yes">Windows 11 &amp; Linux x86_64 native</span></td>
                 <td>Closed availability</td>
                 <td>Docker / Linux sandbox</td>
               </tr>
@@ -810,8 +867,8 @@
               <p>Yes. ZeroDrag uses a silent communications sidecar to wake Bluetooth HFP mics on launch, polls every second for device switches, and applies bounded auto-gain for quiet headset input.</p>
             </details>
             <details class="faq-item">
-              <summary>What about macOS and Linux?</summary>
-              <p>Windows 11 is the primary release today because ZeroDrag targets native Win32, DXGI, UIA, and WASAPI APIs. macOS and Linux support are planned on the roadmap — follow or upvote in GitHub Issues.</p>
+              <summary>What about Linux and macOS?</summary>
+              <p>Windows 11 and Linux x86_64 (X11 &amp; Wayland) are available now as native pure-Rust binaries. macOS support is planned on the roadmap — follow or upvote in GitHub Issues.</p>
             </details>
           </div>
 

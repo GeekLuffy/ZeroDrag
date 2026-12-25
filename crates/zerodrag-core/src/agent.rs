@@ -316,7 +316,10 @@ where
 
     fn is_fatal_exec_error(err: &str) -> bool {
         let lower = err.to_ascii_lowercase();
-        lower.contains("cancel") || lower.contains("abort") || lower.contains("kill")
+        lower.contains("cancel")
+            || lower.contains("abort")
+            || lower.contains("kill")
+            || lower.contains("takeover")
     }
 
     pub fn set_excluded_rects(&mut self, rects: Vec<[i32; 4]>) {
@@ -420,9 +423,12 @@ where
             el.name = "[REDACTED]".into();
         }
         let before = strict.then(|| self.protected_layout(&windows));
-        windows
-            .retain(|w| !self.excludes(w) && (!self.screen.private_capture() || w.is_foreground));
-        self.screen.set_excluded_rects(masks);
+        windows.retain(|w| {
+            !w.title.is_empty()
+                && !self.excludes(w)
+                && (!self.screen.private_capture() || w.is_foreground)
+        });
+        self.screen.set_excluded_rects(masks.clone());
         self.screen.set_password_rects(passwords);
         let mut uia_ms = start.elapsed().as_millis() as u64;
         let start = Instant::now();
@@ -484,6 +490,9 @@ where
             .unwrap_or(true);
         let pixels = self.screen.take_progress();
         let frame_changed = window_changed || pixels.unwrap_or(signature_changed);
+        if window_changed || (frame.is_some() && self.prev_frame_hash.is_some() && frame_changed) {
+            self.failed_attempts.clear();
+        }
         if pixels.is_some() {
             self.stalled_actions = if frame_changed {
                 0
@@ -644,6 +653,7 @@ where
             let n = self.step_history.len();
             let dead_end = n >= 2
                 && !is_exact_repeat
+                && !window_changed
                 && (frame.is_none() || !frame_changed)
                 && Self::raw_step_line(&self.step_history[n - 2]) == line;
             if dead_end {
@@ -707,11 +717,45 @@ where
                 self.repeat_streak = 0;
             }
 
-            let decision = self.gate.evaluate_with_permission(
+            let mut decision = self.gate.evaluate_with_permission(
                 self.mode,
                 crate::safety::active_permission_mode(),
                 &cmd,
             );
+            if decision == SafetyDecision::Allow {
+                let matched_el = match &cmd {
+                    crate::ActionCommand::ClickElement { id } => {
+                        id.checked_sub(1).and_then(|i| self.cached_elements.get(i))
+                    }
+                    crate::ActionCommand::Click { x, y }
+                    | crate::ActionCommand::DoubleClick { x, y } => {
+                        self.cached_elements.iter().find(|el| {
+                            *x >= el.bounds[0]
+                                && *x <= el.bounds[2]
+                                && *y >= el.bounds[1]
+                                && *y <= el.bounds[3]
+                                && matches!(
+                                    el.control_type.to_ascii_lowercase().as_str(),
+                                    "button" | "hyperlink" | "menuitem" | "splitbutton"
+                                )
+                                && crate::safety::is_irreversible_control(&el.name)
+                        })
+                    }
+                    _ => None,
+                };
+                if let Some(el) = matched_el
+                    && matches!(
+                        el.control_type.to_ascii_lowercase().as_str(),
+                        "button" | "hyperlink" | "menuitem" | "splitbutton"
+                    )
+                    && crate::safety::is_irreversible_control(&el.name)
+                {
+                    decision = SafetyDecision::RequireConfirm {
+                        tier: crate::RiskTier::Tier3Critical,
+                        reason: format!("Irreversible action control: {}", el.name),
+                    };
+                }
+            }
 
             let _ = self
                 .events
@@ -761,7 +805,9 @@ where
                     let mutating = Self::is_mutating_command(&cmd);
                     let hash_before_exec = self.last_frame_hash;
                     let exec_start = Instant::now();
-                    let exec_res = self.execute_command(&cmd, &self.cached_elements).await;
+                    let exec_res = self
+                        .execute_command(&cmd, &self.cached_elements, &masks)
+                        .await;
                     total_exec += exec_start.elapsed();
                     let exec_ms = total_exec.as_millis() as u64;
                     self.last_step_timing = Some(StepTiming {
@@ -830,20 +876,95 @@ where
         Ok(true)
     }
 
+    fn point_in_rects(x: i32, y: i32, rects: &[[i32; 4]]) -> bool {
+        rects
+            .iter()
+            .any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])
+    }
+
+    fn title_matches_excluded(&self, title: &str) -> bool {
+        let lower = title.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        self.screen.excluded_apps().iter().any(|app| {
+            let key = app.trim().to_ascii_lowercase();
+            !key.is_empty() && lower.contains(&key)
+        })
+    }
+
+    async fn verify_foreground_not_changed(&self) -> Result<(), String> {
+        let Some(expected_hwnd) = self.last_fg_hwnd else {
+            return Ok(());
+        };
+        let Ok(windows) = self.uia.list_windows().await else {
+            return Ok(());
+        };
+        let Some(fg) = windows.into_iter().find(|w| w.is_foreground) else {
+            return Ok(());
+        };
+        let excluded = self.screen.excluded_apps();
+        if excluded.iter().any(|app| {
+            let needle = app.trim().to_ascii_lowercase();
+            !needle.is_empty()
+                && (fg.process_name.to_ascii_lowercase().contains(&needle)
+                    || fg.title.to_ascii_lowercase().contains(&needle))
+        }) {
+            return Err("aborted: an excluded app moved to the foreground".to_string());
+        }
+        if fg.hwnd != expected_hwnd {
+            return Err("aborted: foreground window changed during planning".to_string());
+        }
+        Ok(())
+    }
+
     async fn execute_command(
         &self,
         cmd: &crate::ActionCommand,
         snapshot: &[crate::UiElement],
+        excluded_rects: &[[i32; 4]],
     ) -> Result<(), String> {
         match cmd {
+            crate::ActionCommand::Click { x, y }
+            | crate::ActionCommand::DoubleClick { x, y }
+            | crate::ActionCommand::RightClick { x, y } => {
+                if Self::point_in_rects(*x, *y, excluded_rects) {
+                    return Err("aborted: target coordinate is inside an excluded window".into());
+                }
+                self.verify_foreground_not_changed().await?;
+                self.injector.execute(cmd).await
+            }
+            crate::ActionCommand::Type { .. }
+            | crate::ActionCommand::Press { .. }
+            | crate::ActionCommand::InvokeElement { .. } => {
+                self.verify_foreground_not_changed().await?;
+                self.injector.execute(cmd).await
+            }
+            crate::ActionCommand::FocusWindow { title }
+            | crate::ActionCommand::CloseWindow { title } => {
+                if self.title_matches_excluded(title) {
+                    return Err(format!(
+                        "aborted: target window '{title}' matches an excluded app"
+                    ));
+                }
+                self.injector.execute(cmd).await
+            }
             crate::ActionCommand::ClickElement { id } => {
+                self.verify_foreground_not_changed().await?;
                 let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
+                if Self::point_in_rects(cx, cy, excluded_rects) {
+                    return Err("aborted: target element is inside an excluded window".into());
+                }
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
                     .await
             }
             crate::ActionCommand::TypeElement { id, text } => {
+                self.verify_foreground_not_changed().await?;
                 let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
+                if Self::point_in_rects(cx, cy, excluded_rects) {
+                    return Err("aborted: target element is inside an excluded window".into());
+                }
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
                     .await?;
@@ -880,7 +1001,15 @@ where
             Ok(Some(bounds)) => {
                 let dx = (bounds[0] - initial.bounds[0]).abs();
                 let dy = (bounds[1] - initial.bounds[1]).abs();
-                if dx > 48 || dy > 48 {
+                let old_cx = (initial.bounds[0] + initial.bounds[2]) / 2;
+                let old_cy = (initial.bounds[1] + initial.bounds[3]) / 2;
+                let new_cx = (bounds[0] + bounds[2]) / 2;
+                let new_cy = (bounds[1] + bounds[3]) / 2;
+                if dx > 48
+                    || dy > 48
+                    || (new_cx - old_cx).abs() > 48
+                    || (new_cy - old_cy).abs() > 48
+                {
                     return Err(format!(
                         "aborted: element #{id} ({}) shifted by ({dx}, {dy})px before action",
                         initial.name
@@ -2088,5 +2217,79 @@ mod tests {
                 sig_a, sig_uia
             )
         );
+    }
+
+    #[test]
+    fn physical_takeover_is_treated_as_fatal_exec_error() {
+        assert!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::is_fatal_exec_error(
+                "paused due to physical user takeover"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn coordinate_click_inside_excluded_rect_is_rejected() {
+        let (mut agent, _rx) =
+            test_agent(MockScreen, MockUia, MockPlanner("done"), mock_injector());
+        agent.set_excluded_rects(vec![[100, 100, 300, 300]]);
+        let rects = agent.excluded_rects.clone();
+        let err = agent
+            .execute_command(&crate::ActionCommand::Click { x: 150, y: 150 }, &[], &rects)
+            .await
+            .expect_err("click inside excluded rect must be blocked");
+        assert!(err.contains("excluded"));
+    }
+
+    #[tokio::test]
+    async fn coordinate_click_on_irreversible_button_requires_confirmation() {
+        struct PayUia(Vec<UiElement>);
+        #[async_trait::async_trait]
+        impl UiaProvider for PayUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(self.0.clone())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 1,
+                    title: "Checkout".into(),
+                    process_name: "chrome.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+        }
+        let (mut agent, mut rx) = test_agent(
+            MockScreen,
+            PayUia(vec![UiElement {
+                name: "Pay Now".to_string(),
+                control_type: "Button".to_string(),
+                bounds: [100, 100, 220, 140],
+                is_enabled: true,
+                is_password: false,
+            }]),
+            MockPlanner("click 150 120"),
+            mock_injector(),
+        );
+        let cont = agent.run_step("pay invoice").await.unwrap();
+        assert!(
+            !cont,
+            "coordinate click on Pay Now must pause for confirmation"
+        );
+        let mut saw_confirm = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::PlannedAction {
+                decision:
+                    SafetyDecision::RequireConfirm {
+                        tier: crate::RiskTier::Tier3Critical,
+                        ..
+                    },
+                ..
+            } = ev
+            {
+                saw_confirm = true;
+            }
+        }
+        assert!(saw_confirm, "expected Tier3Critical RequireConfirm event");
     }
 }

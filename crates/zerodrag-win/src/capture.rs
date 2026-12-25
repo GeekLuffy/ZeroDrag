@@ -753,6 +753,20 @@ fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>,
         let frame_encode =
             frame_encode.ok_or_else(|| "WIC CreateNewFrame returned None".to_string())?;
 
+        if let Some(ref bag) = prop_bag {
+            use windows::Win32::System::Com::StructuredStorage::PROPBAG2;
+            use windows::Win32::System::Variant::VARIANT;
+            use windows::core::PWSTR;
+
+            let mut prop_name: Vec<u16> = "ImageQuality\0".encode_utf16().collect();
+            let prop = PROPBAG2 {
+                pstrName: PWSTR(prop_name.as_mut_ptr()),
+                ..Default::default()
+            };
+            let val = VARIANT::from(0.68_f32);
+            let _ = bag.Write(1, &prop, &val);
+        }
+
         let (scaled, out_w, out_h): (std::borrow::Cow<'_, [u8]>, u32, u32) =
             if width <= MAX_CAPTURE_WIDTH_PX || width == 0 || height == 0 {
                 (std::borrow::Cow::Borrowed(bgra), width, height)

@@ -17,6 +17,9 @@ where
     if allowed_system_target(&lower) {
         return shell_open(&lower);
     }
+    if let Some(folder_path) = resolve_user_folder(&lower) {
+        return shell_open(&folder_path);
+    }
     if lower.len() > 120
         || !lower.starts_with(|c: char| c.is_ascii_alphanumeric())
         || (!lower
@@ -71,6 +74,53 @@ fn allowed_system_target(name: &str) -> bool {
                 | "cleanmgr.exe"
                 | "resmon.exe"
         )
+}
+
+fn resolve_user_folder(lower: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+            FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        };
+
+        let folder_id = match lower {
+            "downloads" => &FOLDERID_Downloads,
+            "documents" => &FOLDERID_Documents,
+            "desktop" => &FOLDERID_Desktop,
+            "pictures" => &FOLDERID_Pictures,
+            "videos" => &FOLDERID_Videos,
+            "music" => &FOLDERID_Music,
+            _ => return None,
+        };
+        if let Ok(pwstr) = unsafe { SHGetKnownFolderPath(folder_id, KF_FLAG_DEFAULT, None) } {
+            let resolved = unsafe { pwstr.to_string().ok() };
+            unsafe { CoTaskMemFree(Some(pwstr.0 as *const _)) };
+            if let Some(path) = resolved.filter(|p| !p.is_empty() && Path::new(p).exists()) {
+                return Some(path);
+            }
+        }
+    }
+
+    let subdir = match lower {
+        "downloads" => "Downloads",
+        "documents" => "Documents",
+        "desktop" => "Desktop",
+        "pictures" => "Pictures",
+        "videos" => "Videos",
+        "music" => "Music",
+        _ => return None,
+    };
+    for env_key in ["OneDrive", "USERPROFILE"] {
+        if let Ok(base) = std::env::var(env_key) {
+            let candidate = PathBuf::from(base).join(subdir);
+            if candidate.exists() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
 }
 
 fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
@@ -136,11 +186,20 @@ fn known_app_candidates(lower: &str) -> Option<Vec<String>> {
             format!(r"{}\Programs\Windsurf\Windsurf.exe", localappdata()),
             "windsurf".into(),
         ]),
+        "antigravity" | "antigravity.exe" => Some(vec![
+            format!(r"{}\Programs\Antigravity\Antigravity.exe", localappdata()),
+            format!(r"{}\Programs\antigravity\Antigravity.exe", localappdata()),
+            "antigravity".into(),
+        ]),
         "claude" | "claude desktop" | "claude.exe" => Some(vec![
             format!(r"{}\AnthropicClaude\claude.exe", localappdata()),
             "claude".into(),
         ]),
-        "codex" | "codex.exe" => Some(vec!["codex".into()]),
+        "codex" | "codex desktop" | "codex.exe" => Some(vec![
+            format!(r"{}\Programs\Codex\Codex.exe", localappdata()),
+            format!(r"{}\Programs\OpenAI Codex\Codex.exe", localappdata()),
+            "codex".into(),
+        ]),
         _ => None,
     }
 }
@@ -209,8 +268,30 @@ mod tests {
         let cursor = known_app_candidates("cursor").unwrap();
         assert!(cursor.iter().any(|c| c == "cursor"));
         assert!(known_app_candidates("windsurf").is_some());
+        assert!(known_app_candidates("antigravity").is_some());
         assert!(known_app_candidates("claude").is_some());
         assert!(known_app_candidates("codex").is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_user_folders_via_known_folder_api() {
+        for folder in [
+            "downloads",
+            "documents",
+            "desktop",
+            "pictures",
+            "videos",
+            "music",
+        ] {
+            let resolved = resolve_user_folder(folder)
+                .unwrap_or_else(|| panic!("expected known folder path for {folder}"));
+            assert!(
+                Path::new(&resolved).is_dir(),
+                "resolved {folder} path does not exist: {resolved}"
+            );
+        }
+        assert!(resolve_user_folder("not_a_folder").is_none());
     }
 }
 

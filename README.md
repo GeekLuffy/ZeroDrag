@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="assets/zerodrag-hero.svg" alt="ZeroDrag — Windows-native voice and screen agent" width="100%" />
+<img src="assets/zerodrag-hero.svg" alt="ZeroDrag — Native Rust voice and screen desktop agent for Windows 11 and Linux" width="100%" />
 
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.4.0-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.4.0)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-c9956b?style=flat-square&labelColor=242426)](https://github.com/GeekLuffy/ZeroDrag/releases/tag/v1.4.1)
 [![Website](https://img.shields.io/badge/Website-zerodrag.pro-6ba8dc?style=flat-square&labelColor=242426)](https://zerodrag.pro)
 [![Platform](https://img.shields.io/badge/Platform-Windows_11_%7C_Linux_x86__64-5b8def?style=flat-square&labelColor=242426&logo=windows&logoColor=white)](https://github.com/GeekLuffy/ZeroDrag/releases/latest)
 [![Rust](https://img.shields.io/badge/Built_with-Rust-d97757?style=flat-square&labelColor=242426&logo=rust&logoColor=white)](https://www.rust-lang.org/)
@@ -13,8 +13,8 @@
 [![M8ven Score](https://m8ven.ai/badge/mcp/geekluffy-zerodrag-kywwkn?v=a62c4a87c614051123043d7bc9931a5c)](https://m8ven.ai/mcp/geekluffy-zerodrag-kywwkn?s=readme)
 
 <h1>ZeroDrag — Open-Source OpenAI Skydive Alternative for Windows &amp; Linux</h1>
-<h3>Talk. It drives Windows &amp; Linux.</h3>
-<p>A fast, open-source <strong>Windows 11 &amp; Linux x86_64 alternative to OpenAI Skydive</strong> — a voice-and-screen <strong>desktop computer-use agent</strong> compiled to a <strong>single ~5.6 MB pure-Rust Windows executable (~7.1 MB Linux)</strong>.<br />Local &lt;50 ms fast-path, 2-slot Fast/Smart model routing, BYOK &amp; offline Ollama support, pre-JPEG password redaction, and a built-in MCP server.</p>
+<p><strong>Talk. It drives Windows &amp; Linux.</strong></p>
+<p>A fast, open-source <strong>Windows 11 &amp; Linux x86_64 (X11/Wayland) alternative to OpenAI Skydive</strong> — a voice-and-screen <strong>desktop computer-use agent</strong> compiled to a <strong>single ~5.6 MB pure-Rust Windows executable (~7.1 MB Linux)</strong>.<br />Local &lt;50 ms fast-path, 2-slot Fast/Smart model routing, BYOK &amp; offline Ollama support, pre-JPEG password redaction, and a built-in MCP server for Claude Code, Cursor, Codex, OpenCode &amp; Antigravity.</p>
 
 <p>
   <a href="https://github.com/GeekLuffy/ZeroDrag/releases/latest/download/zerodrag.exe"><strong>Download Windows (.exe)</strong></a> ·
@@ -38,7 +38,7 @@
 
 ## Why ZeroDrag?
 
-Most desktop agents ship hundreds of megabytes of Python environments, browser containers, or fragile scripts. **ZeroDrag is one portable `zerodrag.exe`** built directly on native Windows APIs in pure Rust—so common commands run locally in **under 50 ms**, your API keys stay encrypted in Windows Credential Manager, and you stay in complete control.
+Most desktop agents ship hundreds of megabytes of Python environments, browser containers, or fragile scripts. **ZeroDrag is one portable native binary** (`zerodrag.exe` on Windows 11 / `zerodrag-linux-x86_64` on Linux) built directly on native OS APIs in pure Rust—so common commands run locally in **under 50 ms**, your API keys stay encrypted in your OS keyring (Windows DPAPI / Linux Secret Service), and you stay in complete control.
 
 | | OpenAI Skydive | Typical desktop agents | **ZeroDrag** |
 | :--- | :--- | :--- | :--- |
@@ -47,7 +47,7 @@ Most desktop agents ship hundreds of megabytes of Python environments, browser c
 | **Install size** | ChatGPT desktop app | Python + Playwright (500 MB+) | **~5.6 MB Windows `.exe` / ~7.1 MB Linux** |
 | **Common commands** | Cloud round-trip | Cloud LLM round-trip | **Local `<50 ms` fast-path** (0 API calls) |
 | **Models** | OpenAI only | Usually 1–2 providers | **BYOK + Local (Ollama / LM Studio / vLLM)** |
-| **API key storage** | Account-bound | `.env` plaintext files | **Windows Credential Manager (DPAPI)** |
+| **API key storage** | Account-bound | `.env` plaintext files | **OS keyring (Windows DPAPI / Linux libsecret)** |
 | **Password safety** | Live video stream | Screenshots sent raw | **Auto-redacted `#000000` before encoding** |
 | **MCP server** | — | Rarely included | **Built-in (`--mcp`, 9 stdio tools)** |
 | **Emergency stop** | Move mouse / `Esc` | Alt-Tab & kill terminal | **`Esc × 2` kill switch + physical mouse pause** |
@@ -57,10 +57,10 @@ Most desktop agents ship hundreds of megabytes of Python environments, browser c
 ## Architecture
 
 <p align="center">
-  <img src="assets/zerodrag-pipeline.svg" alt="ZeroDrag execution pipeline: Voice/Text to Local Fast-Path to SafetyGate to Windows Native executor with automatic BYOK fallback" width="100%" />
+  <img src="assets/zerodrag-pipeline.svg" alt="ZeroDrag execution pipeline: Voice/Text to Local Fast-Path to SafetyGate to native Windows and Linux executors with automatic BYOK fallback" width="100%" />
 </p>
 
-ZeroDrag is a single native binary organized as a clean **6-crate Cargo workspace** (`zerodrag-app`, `zerodrag-core`, `zerodrag-llm`, `zerodrag-win`, `zerodrag-ui`, `zerodrag-test-fixture`) powered directly by `DXGI Desktop Duplication`, `Windows.Graphics.Capture`, `IUIAutomation` (dedicated STA thread), `WASAPI`, `SendInput`, and `Windows DPAPI`.
+ZeroDrag is a single native binary organized as a clean **6-crate Cargo workspace** (`zerodrag-app`, `zerodrag-core`, `zerodrag-llm`, `zerodrag-win`, `zerodrag-ui`, `zerodrag-test-fixture`) powered directly by `DXGI Desktop Duplication`, `Windows.Graphics.Capture`, `IUIAutomation` (dedicated STA thread), `WASAPI`, `SendInput`, and `Windows DPAPI` on Windows 11 — plus `X11 MIT-SHM` / `Wayland grim`, `AT-SPI2`, `CPAL` (PipeWire/PulseAudio/ALSA), and `libsecret` on Linux x86_64.
 
 ---
 
@@ -284,7 +284,7 @@ Or add it manually to your MCP client config:
 
 ## Community & Contributing
 
-Contributions are welcome — especially if you want to help make native Windows desktop agents faster, safer, and rock-solid:
+Contributions are welcome — especially if you want to help make native Windows and Linux desktop agents faster, safer, and rock-solid:
 
 - **Testing & bug reports:** Multi-monitor / mixed-DPI scaling (`125%–200%`) and real-world app automation feedback
 - **Provider adapters:** Expanding model presets and realtime support in `crates/zerodrag-llm`

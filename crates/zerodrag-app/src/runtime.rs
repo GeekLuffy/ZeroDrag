@@ -451,7 +451,7 @@ pub fn build_live_agent(
         planner,
         injector,
         gate: SafetyGate,
-        abort_flag: Arc::new(AtomicBool::new(safety_state.is_aborted())),
+        abort_flag: Arc::clone(&safety_state.aborted),
         events,
         step_history: Vec::new(),
         cached_elements: Vec::new(),
@@ -549,6 +549,7 @@ pub fn spawn_runtime_workers(
                     let stt_goal_tx = voice_goal_tx.clone();
                     let stt_mode = Arc::clone(&active_mode);
                     let stt_planner_config = Arc::clone(&voice_planner_config);
+                    let stt_voice_enabled = Arc::clone(&voice_enabled);
                     tokio::spawn(async move {
                         loop {
                             let utterance = tokio::select! {
@@ -640,8 +641,13 @@ pub fn spawn_runtime_workers(
                                     if !is_custom_alias_match(&goal, &live_cfg.custom_aliases)
                                         && is_noise_transcript(&goal) =>
                                 {
+                                    let idle_msg = if stt_voice_enabled.load(Ordering::SeqCst) {
+                                        "Listening..."
+                                    } else {
+                                        "Ready"
+                                    };
                                     let _ = stt_ui_tx.send(UiEvent::Status {
-                                        message: "Listening...".to_string(),
+                                        message: idle_msg.to_string(),
                                     });
                                 }
                                 Ok(goal) => {
@@ -689,9 +695,6 @@ pub fn spawn_runtime_workers(
                                     voice_safety
                                         .abort_with(zerodrag_win::hooks::AbortReason::BargeIn);
                                 }
-                                let _ = voice_ui_tx.send(UiEvent::Status {
-                                    message: "PTT: listening (release Right Ctrl)...".to_string(),
-                                });
                             }
                             let remaining = MAX_UTTERANCE_SAMPLES.saturating_sub(ptt_buf.len());
                             if remaining > 0 {
@@ -709,8 +712,13 @@ pub fn spawn_runtime_workers(
                             } else if let Some(trimmed) = trim_and_check_speech(&utterance) {
                                 pending_utterance = Some(trimmed.to_vec());
                             } else {
+                                let idle_msg = if voice_enabled.load(Ordering::SeqCst) {
+                                    "Listening..."
+                                } else {
+                                    "Ready"
+                                };
                                 let _ = voice_ui_tx.send(UiEvent::Status {
-                                    message: "Listening...".to_string(),
+                                    message: idle_msg.to_string(),
                                 });
                             }
                         } else if !voice_enabled.load(Ordering::SeqCst) {
@@ -846,7 +854,8 @@ pub fn spawn_runtime_workers(
                     }
                     let goal = goal_slice.to_string();
                     if fast_path_enabled
-                        && let Some(reply) = try_local_clock_reply(&goal)
+                        && let Some(reply) =
+                            try_local_clock_reply(&goal).or_else(|| try_local_math_reply(&goal))
                     {
                         append_log("EXEC", &format!("{reply} (local)"));
                         let _ = ui_tx.send(UiEvent::Executed {
@@ -913,6 +922,14 @@ pub fn spawn_runtime_workers(
                                 let _ = ui_tx.send(UiEvent::Status {
                                     message: format!("Done: {summary}"),
                                 });
+                                completed = false;
+                                break;
+                            }
+                            if let Err(reason) =
+                                check_fast_step_excluded(&step.command, &live_cfg.excluded_apps)
+                            {
+                                append_log("BLOCK", &format!("{line}: {reason}"));
+                                let _ = ui_tx.send(UiEvent::Status { message: reason });
                                 completed = false;
                                 break;
                             }
@@ -1247,7 +1264,7 @@ pub fn spawn_runtime_workers(
                     {
                         append_log("WARN", &format!("Failed to save routine: {err}"));
                     }
-                    if quit_after && !worker_safety.is_aborted() {
+                    if succeeded && quit_after && !worker_safety.is_aborted() {
                         append_log("INFO", "Quit requested after goal completion");
                         let _ = ui_tx.send(UiEvent::Status {
                             message: "Shutting down ZeroDrag...".to_string(),
@@ -1278,9 +1295,22 @@ pub fn log_file_path() -> std::path::PathBuf {
 static LOG_WRITER: std::sync::OnceLock<Mutex<Option<std::io::BufWriter<std::fs::File>>>> =
     std::sync::OnceLock::new();
 
+pub fn redact_for_log(message: &str) -> String {
+    let trimmed = message.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["type ", "type_el ", "clipboard_write "] {
+        if lower.starts_with(prefix) {
+            let payload_len = trimmed.len().saturating_sub(prefix.len());
+            return format!("{prefix}[redacted {payload_len} chars]");
+        }
+    }
+    message.to_string()
+}
+
 pub fn append_log(tag: &str, message: &str) {
     use std::io::Write;
 
+    let safe_msg = redact_for_log(message);
     let writer_mutex = LOG_WRITER.get_or_init(|| Mutex::new(None));
     let Ok(mut guard) = writer_mutex.lock() else {
         return;
@@ -1289,12 +1319,17 @@ pub fn append_log(tag: &str, message: &str) {
         let log_file = log_file_path();
         if let Some(dir) = log_file.parent()
             && std::fs::create_dir_all(dir).is_ok()
-            && let Ok(file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(log_file)
         {
-            *guard = Some(std::io::BufWriter::new(file));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            if let Ok(file) = opts.open(log_file) {
+                *guard = Some(std::io::BufWriter::new(file));
+            }
         }
     }
     if let Some(writer) = guard.as_mut() {
@@ -1302,7 +1337,7 @@ pub fn append_log(tag: &str, message: &str) {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
-        let _ = writeln!(writer, "[{ms}] [{tag}] {message}");
+        let _ = writeln!(writer, "[{ms}] [{tag}] {safe_msg}");
         let _ = writer.flush();
     }
 }
@@ -1321,11 +1356,14 @@ pub fn clear_disk_log() {
     if let Some(dir) = log_file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(log_file);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let _ = opts.open(log_file);
 }
 
 pub fn tail_disk_log(max_lines: usize) -> Vec<String> {
@@ -1434,6 +1472,233 @@ fn try_local_clock_reply(goal: &str) -> Option<String> {
         let _ = wants_date;
         None
     }
+}
+
+fn format_math_value(val: f64) -> String {
+    if (val - val.round()).abs() < 1e-9 && val.abs() < 1e15 {
+        format!("{}", val.round() as i64)
+    } else {
+        let s = format!("{val:.6}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+fn eval_arith_expr(input: &str) -> Option<f64> {
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+        has_op: bool,
+    }
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+        }
+        fn peek(&mut self) -> Option<u8> {
+            self.skip_ws();
+            self.bytes.get(self.pos).copied()
+        }
+        fn parse_expr(&mut self) -> Option<f64> {
+            let mut left = self.parse_term()?;
+            while let Some(op @ (b'+' | b'-')) = self.peek() {
+                self.pos += 1;
+                self.has_op = true;
+                let right = self.parse_term()?;
+                left = if op == b'+' {
+                    left + right
+                } else {
+                    left - right
+                };
+            }
+            Some(left)
+        }
+        fn parse_term(&mut self) -> Option<f64> {
+            let mut left = self.parse_unary()?;
+            while let Some(op @ (b'*' | b'/' | b'x')) = self.peek() {
+                self.pos += 1;
+                self.has_op = true;
+                let right = self.parse_unary()?;
+                if op == b'/' {
+                    if right.abs() < 1e-12 {
+                        return None;
+                    }
+                    left /= right;
+                } else {
+                    left *= right;
+                }
+            }
+            Some(left)
+        }
+        fn parse_unary(&mut self) -> Option<f64> {
+            match self.peek()? {
+                b'-' => {
+                    self.pos += 1;
+                    Some(-self.parse_unary()?)
+                }
+                b'+' => {
+                    self.pos += 1;
+                    self.parse_unary()
+                }
+                _ => self.parse_primary(),
+            }
+        }
+        fn parse_primary(&mut self) -> Option<f64> {
+            if self.peek()? == b'(' {
+                self.pos += 1;
+                let val = self.parse_expr()?;
+                if self.peek() != Some(b')') {
+                    return None;
+                }
+                self.pos += 1;
+                return Some(val);
+            }
+            self.skip_ws();
+            let start = self.pos;
+            let mut saw_dot = false;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b.is_ascii_digit() {
+                    self.pos += 1;
+                } else if b == b'.' && !saw_dot {
+                    saw_dot = true;
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if self.pos == start {
+                return None;
+            }
+            std::str::from_utf8(&self.bytes[start..self.pos])
+                .ok()?
+                .parse::<f64>()
+                .ok()
+        }
+    }
+
+    let mut parser = Parser {
+        bytes: input.as_bytes(),
+        pos: 0,
+        has_op: false,
+    };
+    let val = parser.parse_expr()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() || !parser.has_op || !val.is_finite() {
+        return None;
+    }
+    Some(val)
+}
+
+fn try_local_math_reply(goal: &str) -> Option<String> {
+    let mut s = goal
+        .trim()
+        .trim_end_matches(['?', '.', '!'])
+        .trim()
+        .to_ascii_lowercase();
+    for prefix in [
+        "what is ",
+        "what's ",
+        "whats ",
+        "calculate ",
+        "compute ",
+        "how much is ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+            break;
+        }
+    }
+    if s.is_empty() || s.len() > 80 {
+        return None;
+    }
+    if let Some((pct_part, base_part)) = s
+        .split_once("% of ")
+        .or_else(|| s.split_once(" percent of "))
+    {
+        let pct: f64 = pct_part.trim().parse().ok()?;
+        let base: f64 = base_part.trim().parse().ok()?;
+        let val = (pct / 100.0) * base;
+        if val.is_finite() {
+            return Some(format!("Done: {}", format_math_value(val)));
+        }
+        return None;
+    }
+    let normalized = s
+        .replace('×', "*")
+        .replace('÷', "/")
+        .replace(" times ", " * ")
+        .replace(" multiplied by ", " * ")
+        .replace(" divided by ", " / ")
+        .replace(" plus ", " + ")
+        .replace(" minus ", " - ");
+    let val = eval_arith_expr(&normalized)?;
+    Some(format!("Done: {}", format_math_value(val)))
+}
+
+fn check_fast_step_excluded_against_windows(
+    cmd: &zerodrag_core::ActionCommand,
+    excluded_apps: &[String],
+    windows: &[zerodrag_core::WindowInfo],
+) -> Result<(), String> {
+    let matches_excluded = |text: &str| {
+        let lower = text.trim().to_ascii_lowercase();
+        !lower.is_empty()
+            && excluded_apps.iter().any(|app| {
+                let key = app.trim().to_ascii_lowercase();
+                !key.is_empty() && lower.contains(&key)
+            })
+    };
+    match cmd {
+        zerodrag_core::ActionCommand::FocusWindow { title }
+        | zerodrag_core::ActionCommand::CloseWindow { title } => {
+            if matches_excluded(title) {
+                return Err(format!(
+                    "Blocked: window '{title}' matches an excluded app."
+                ));
+            }
+        }
+        zerodrag_core::ActionCommand::Press { .. }
+        | zerodrag_core::ActionCommand::Type { .. }
+        | zerodrag_core::ActionCommand::Scroll { .. }
+        | zerodrag_core::ActionCommand::Click { .. }
+        | zerodrag_core::ActionCommand::DoubleClick { .. }
+        | zerodrag_core::ActionCommand::RightClick { .. }
+        | zerodrag_core::ActionCommand::InvokeElement { .. } => {
+            if let Some(fg) = windows.iter().find(|w| w.is_foreground)
+                && (matches_excluded(&fg.title) || matches_excluded(&fg.process_name))
+            {
+                return Err("Blocked: foreground app is in excluded apps list.".to_string());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) fn check_fast_step_excluded(
+    cmd: &zerodrag_core::ActionCommand,
+    excluded_apps: &[String],
+) -> Result<(), String> {
+    if excluded_apps.is_empty() {
+        return Ok(());
+    }
+    let needs_fg_check = matches!(
+        cmd,
+        zerodrag_core::ActionCommand::Press { .. }
+            | zerodrag_core::ActionCommand::Type { .. }
+            | zerodrag_core::ActionCommand::Scroll { .. }
+            | zerodrag_core::ActionCommand::Click { .. }
+            | zerodrag_core::ActionCommand::DoubleClick { .. }
+            | zerodrag_core::ActionCommand::RightClick { .. }
+            | zerodrag_core::ActionCommand::InvokeElement { .. }
+    );
+    let windows = if needs_fg_check {
+        zerodrag_win::uia::enumerate_visible_windows()
+    } else {
+        Vec::new()
+    };
+    check_fast_step_excluded_against_windows(cmd, excluded_apps, &windows)
 }
 
 #[cfg(test)]
@@ -1582,5 +1847,67 @@ mod tests {
         assert!(is_custom_alias_match("mail.", &aliases));
         assert!(is_custom_alias_match("notes?", &aliases));
         assert!(!is_custom_alias_match("unknown.", &aliases));
+    }
+
+    #[test]
+    fn fast_step_excluded_blocks_excluded_foreground_and_window_targets() {
+        let excluded = vec!["1password".to_string(), "bitwarden".to_string()];
+        let fg_1p = vec![zerodrag_core::WindowInfo {
+            hwnd: 1,
+            title: "1Password".to_string(),
+            process_name: "1Password.exe".to_string(),
+            bounds: [0, 0, 800, 600],
+            is_foreground: true,
+        }];
+        assert!(
+            check_fast_step_excluded_against_windows(
+                &zerodrag_core::ActionCommand::Press {
+                    combo: "ctrl+c".into()
+                },
+                &excluded,
+                &fg_1p,
+            )
+            .is_err()
+        );
+        assert!(
+            check_fast_step_excluded_against_windows(
+                &zerodrag_core::ActionCommand::FocusWindow {
+                    title: "Bitwarden Vault".into()
+                },
+                &excluded,
+                &[],
+            )
+            .is_err()
+        );
+        assert!(
+            check_fast_step_excluded_against_windows(
+                &zerodrag_core::ActionCommand::LaunchApp {
+                    target: "notepad".into()
+                },
+                &excluded,
+                &fg_1p,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn local_math_reply_evaluates_arithmetic_and_percentages() {
+        assert_eq!(try_local_math_reply("24 * 18"), Some("Done: 432".into()));
+        assert_eq!(
+            try_local_math_reply("what is 15% of 240?"),
+            Some("Done: 36".into())
+        );
+        assert_eq!(
+            try_local_math_reply("calculate (10 + 5) * 2 / 3"),
+            Some("Done: 10".into())
+        );
+        assert_eq!(
+            try_local_math_reply("what's 7.5 + 2.25"),
+            Some("Done: 9.75".into())
+        );
+        assert_eq!(try_local_math_reply("10 / 0"), None);
+        assert_eq!(try_local_math_reply("42"), None);
+        assert_eq!(try_local_math_reply("open calculator"), None);
     }
 }

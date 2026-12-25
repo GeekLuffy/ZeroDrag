@@ -165,6 +165,7 @@ struct AppState {
     active_mode: Arc<Mutex<String>>,
     planner_config: Arc<RwLock<PlannerConfig>>,
     goal_tx: mpsc::UnboundedSender<(String, String)>,
+    ui_tx: std::sync::mpsc::Sender<UiEvent>,
     pending_action: Arc<Mutex<Option<PendingAction>>>,
     next_action_id: AtomicU64,
     _audio_capture: Option<WasapiCaptureHandle>,
@@ -334,11 +335,14 @@ fn run_routine(index: usize, state: tauri::State<'_, AppState>) -> Result<(), St
 #[tauri::command]
 fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
     state.voice_enabled.store(enabled, Ordering::SeqCst);
+    let _ = state.ui_tx.send(UiEvent::Status {
+        message: if enabled { "Listening..." } else { "Paused" }.to_string(),
+    });
     Ok(())
 }
 
 #[tauri::command]
-fn abort_agent(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
+fn abort_agent(state: tauri::State<'_, AppState>) -> Result<(), String> {
     if let Ok(mut guard) = state.pending_action.lock() {
         *guard = None;
     }
@@ -346,12 +350,9 @@ fn abort_agent(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Resu
         .safety_state
         .abort_with(zerodrag_win::hooks::AbortReason::StopRequested);
     state.safety_state.set_driving(false);
-    let _ = app.emit(
-        "zerodrag://event",
-        &UiEvent::Status {
-            message: "Action cancelled.".to_string(),
-        },
-    );
+    let _ = state.ui_tx.send(UiEvent::Aborted {
+        message: "Stopped".to_string(),
+    });
     Ok(())
 }
 
@@ -1000,16 +1001,63 @@ fn run_gui() {
     }));
 
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
+    let ptt_ui_tx = ui_tx.clone();
+    let ptt_safety = Arc::clone(&safety_state);
+    let ptt_has_mic = true;
     let (goal_tx, audio_capture) = spawn_runtime_workers(
         Arc::clone(&safety_state),
         Arc::clone(&voice_enabled),
         Arc::clone(&active_mode),
         Arc::clone(&planner_config),
-        ui_tx,
+        ui_tx.clone(),
     );
+    let ptt_has_mic = ptt_has_mic && audio_capture.is_some();
+    let ptt_voice_enabled = Arc::clone(&voice_enabled);
+    std::thread::Builder::new()
+        .name("zerodrag-ptt-watch".into())
+        .spawn(move || {
+            let mut prev = false;
+            #[cfg(windows)]
+            let mut async_latched = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                let hook_held = ptt_safety.is_ptt_held();
+                #[cfg(windows)]
+                let held = {
+                    let async_held = zerodrag_win::hooks::is_rctrl_down();
+                    if async_held && !hook_held {
+                        ptt_safety.record_ptt_key(true);
+                        async_latched = true;
+                    } else if !async_held && async_latched {
+                        ptt_safety.record_ptt_key(false);
+                        async_latched = false;
+                    }
+                    hook_held || async_held
+                };
+                #[cfg(not(windows))]
+                let held = hook_held;
+                if held && !prev {
+                    let _ = ptt_ui_tx.send(UiEvent::Status {
+                        message: "PTT: listening (release Right Ctrl)...".to_string(),
+                    });
+                } else if !held && prev && !ptt_has_mic {
+                    let _ = ptt_ui_tx.send(UiEvent::Status {
+                        message: if ptt_voice_enabled.load(Ordering::SeqCst) {
+                            "Listening..."
+                        } else {
+                            "Ready"
+                        }
+                        .to_string(),
+                    });
+                }
+                prev = held;
+            }
+        })
+        .expect("failed to spawn zerodrag-ptt-watch");
 
     let tray_voice_enabled = Arc::clone(&voice_enabled);
     let tray_safety_state = Arc::clone(&safety_state);
+    let bridge_safety = Arc::clone(&safety_state);
     let pending_action = Arc::new(Mutex::new(None::<PendingAction>));
     let bridge_pending = Arc::clone(&pending_action);
     let tray_pending = Arc::clone(&pending_action);
@@ -1020,6 +1068,7 @@ fn run_gui() {
         active_mode,
         planner_config,
         goal_tx,
+        ui_tx,
         pending_action,
         next_action_id: AtomicU64::new(0),
         _audio_capture: audio_capture,
@@ -1079,16 +1128,42 @@ fn run_gui() {
                 .spawn(move || {
                     // One resettable timeout for the whole burst of activity.
                     // The bridge sleeps on the channel when there is no pending hide.
-                    let mut hide_after = None;
+                    let mut hide_after: Option<std::time::Duration> = None;
+                    let island_gen = Arc::new(AtomicU64::new(0));
+                    let hide_safety = Arc::clone(&bridge_safety);
                     loop {
                         let ev = if let Some(delay) = hide_after.take() {
                             match ui_rx.recv_timeout(delay) {
                                 Ok(ev) => ev,
                                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                    if let Some(island) = bridge_handle.get_webview_window("island")
-                                    {
-                                        let _ = island.hide();
+                                    if hide_safety.is_ptt_held() {
+                                        hide_after = Some(std::time::Duration::from_millis(500));
+                                        continue;
                                     }
+                                    let seq = island_gen.load(Ordering::SeqCst);
+                                    let _ = bridge_handle.emit("zerodrag://island-state", "hiding");
+                                    let h = bridge_handle.clone();
+                                    let gen_ref = Arc::clone(&island_gen);
+                                    let safety_ref = Arc::clone(&hide_safety);
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(std::time::Duration::from_millis(160));
+                                        if gen_ref.load(Ordering::SeqCst) != seq
+                                            || safety_ref.is_ptt_held()
+                                        {
+                                            return;
+                                        }
+                                        let h2 = h.clone();
+                                        let _ = h.run_on_main_thread(move || {
+                                            if gen_ref.load(Ordering::SeqCst) != seq
+                                                || safety_ref.is_ptt_held()
+                                            {
+                                                return;
+                                            }
+                                            if let Some(island) = h2.get_webview_window("island") {
+                                                let _ = island.hide();
+                                            }
+                                        });
+                                    });
                                     continue;
                                 }
                                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -1132,35 +1207,72 @@ fn run_gui() {
                             let _ = bridge_handle.emit("zerodrag://event", &ev);
                         }
 
-                        // Auto-show Dynamic Island whenever the main window is hidden, minimized,
-                        // or behind another app (e.g. Spotify), without overlapping its own titlebar when focused.
-                        let main_focused = bridge_handle
-                            .get_webview_window("main")
-                            .map(|w| {
-                                w.is_visible().unwrap_or(false)
-                                    && !w.is_minimized().unwrap_or(false)
-                                    && w.is_focused().unwrap_or(false)
-                            })
-                            .unwrap_or(false);
-                        if !main_focused
-                            && let Some(island) = bridge_handle.get_webview_window("island")
-                        {
-                            let _ = island.show();
-                            let is_active = matches!(ev, UiEvent::Confirm { .. })
+                        // Show Dynamic Island for all live activity (even when the main window is
+                        // open & focused), and smoothly auto-hide once idle so it never lingers.
+                        if bridge_handle.get_webview_window("island").is_some() {
+                            let is_confirm = matches!(ev, UiEvent::Confirm { .. });
+                            let is_idle_status = matches!(&ev, UiEvent::Status { message } if {
+                                let m = message.trim().to_ascii_lowercase();
+                                m == "ready" || m == "paused" || m.starts_with("paused:")
+                            });
+                            let is_active = is_confirm
                                 || matches!(&ev, UiEvent::Status { message } if {
                                     let m = message.to_ascii_lowercase();
                                     m.starts_with("listening")
                                         || m.starts_with("ptt: listening")
                                         || m.starts_with("transcrib")
                                         || m.starts_with("planning")
+                                        || m.starts_with("hearing")
+                                        || m.starts_with("running")
                                 });
-                            if !is_active {
-                                hide_after = Some(std::time::Duration::from_millis(2400));
+                            let is_error =
+                                matches!(ev, UiEvent::Error { .. } | UiEvent::Aborted { .. });
+
+                            let is_actually_visible = bridge_handle
+                                .get_webview_window("island")
+                                .and_then(|w| w.is_visible().ok())
+                                .unwrap_or(false);
+                            if !is_actually_visible && is_idle_status {
+                                // Don't pop up the island for a passive idle state when already hidden.
+                            } else {
+                                island_gen.fetch_add(1, Ordering::SeqCst);
+                                let h = bridge_handle.clone();
+                                let _ = bridge_handle.run_on_main_thread(move || {
+                                    if let Some(island) = h.get_webview_window("island") {
+                                        let mon =
+                                            island.current_monitor().ok().flatten().or_else(|| {
+                                                island.primary_monitor().ok().flatten()
+                                            });
+                                        if let Some(monitor) = mon {
+                                            let scale = monitor.scale_factor().max(1.0);
+                                            let mon_pos = monitor.position();
+                                            let mon_size = monitor.size();
+                                            let island_w = island
+                                                .outer_size()
+                                                .map(|s| s.width as i32)
+                                                .unwrap_or((420.0 * scale) as i32);
+                                            let x = mon_pos.x
+                                                + ((mon_size.width as i32 - island_w) / 2).max(0);
+                                            let y = mon_pos.y + (12.0 * scale) as i32;
+                                            let _ = island
+                                                .set_position(tauri::PhysicalPosition::new(x, y));
+                                        }
+                                        let _ = island.set_always_on_top(true);
+                                        let _ = island.show();
+                                        let _ = h.emit("zerodrag://island-state", "show");
+                                    }
+                                });
+                                hide_after = if is_confirm {
+                                    None
+                                } else if is_active {
+                                    // Safety ceiling so an interrupted active burst never sticks forever.
+                                    Some(std::time::Duration::from_secs(15))
+                                } else if is_error {
+                                    Some(std::time::Duration::from_millis(2400))
+                                } else {
+                                    Some(std::time::Duration::from_millis(1600))
+                                };
                             }
-                        } else if main_focused
-                            && let Some(island) = bridge_handle.get_webview_window("island")
-                        {
-                            let _ = island.hide();
                         }
                     }
                 })
@@ -1171,7 +1283,7 @@ fn run_gui() {
             {
                 let scale = monitor.scale_factor().max(1.0);
                 let logical_w = (monitor.size().width as f64) / scale;
-                let x = ((logical_w - 360.0) / 2.0).max(0.0);
+                let x = ((logical_w - 420.0) / 2.0).max(0.0);
                 let _ = island.set_position(tauri::LogicalPosition::new(x, 14.0));
             }
 

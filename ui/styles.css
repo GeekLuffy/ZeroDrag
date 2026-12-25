@@ -1670,10 +1670,22 @@ body.hud-mode .brand-menu-meta {
 }
 
 .pill-voice.active {
-  background: rgba(16, 185, 129, 0.18);
-  color: var(--text-primary);
-  border-color: rgba(16, 185, 129, 0.55);
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.14);
+  background: #059669;
+  color: #ffffff;
+  border-color: transparent;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22), 0 4px 14px rgba(5, 150, 105, 0.30);
+}
+
+.pill-model.needs-key {
+  color: #f5b041;
+  border-color: rgba(245, 176, 65, 0.38);
+  background: rgba(245, 176, 65, 0.10);
+}
+
+[data-theme="light"] .pill-model.needs-key {
+  color: #b45309;
+  border-color: rgba(180, 83, 9, 0.30);
+  background: rgba(245, 158, 11, 0.12);
 }
 
 [data-theme="light"] .pill-voice.active {
@@ -3649,7 +3661,8 @@ body.hud-mode .route-strip {
   inset: 0;
   z-index: 320;
   display: grid;
-  place-items: center;
+  place-items: safe center;
+  overflow-y: auto;
   padding: 20px;
   background:
     radial-gradient(ellipse 65% 55% at 20% 15%, color-mix(in srgb, var(--accent-primary) 16%, transparent), transparent 68%),
@@ -3761,6 +3774,62 @@ body.hud-mode .route-strip {
   color: var(--text-secondary);
 }
 
+.welcome-setup {
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.welcome-setup-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.welcome-select,
+.welcome-input {
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  padding: 0 8px;
+  outline: none;
+}
+
+.welcome-select {
+  flex: 0 0 auto;
+  max-width: 155px;
+}
+
+.welcome-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.welcome-setup-status {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: left;
+}
+
+.welcome-setup-status.ok {
+  color: var(--accent-emerald);
+}
+
+[data-theme="light"] .welcome-setup {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.09);
+}
+
 .welcome-cta {
   padding: 9px 26px;
   border-radius: 10px;
@@ -3770,9 +3839,70 @@ body.hud-mode .route-strip {
 
 .welcome-links {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
+  justify-content: center;
+  gap: 10px 14px;
   margin-top: 6px;
+}
+
+body.hud-mode .welcome-backdrop,
+body.hud-mode .tour-overlay {
+  display: none !important;
+}
+
+@media (max-height: 580px) {
+  .welcome-backdrop {
+    padding: 12px;
+  }
+  .welcome-card {
+    padding: 18px 22px 16px;
+    gap: 4px;
+  }
+  .welcome-mark {
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+    margin-bottom: 4px;
+  }
+  .welcome-title {
+    font-size: 19px;
+  }
+  .welcome-lead {
+    margin-bottom: 6px;
+  }
+  .welcome-points {
+    gap: 8px;
+    margin: 2px 0 12px;
+  }
+}
+
+@media (max-width: 860px) {
+  .perm-group {
+    grid-template-columns: 1fr;
+  }
+  .command-hero-bar {
+    gap: 6px 8px;
+  }
+  #statusPill {
+    max-width: 165px;
+  }
+  #activeModelPill {
+    max-width: 185px;
+  }
+}
+
+@media (max-height: 640px) {
+  .composer-card {
+    padding: 10px;
+    gap: 8px;
+  }
+  .command-hero-bar {
+    padding-bottom: 6px;
+  }
+  .empty-clean {
+    padding: 14px 12px;
+  }
 }
 
 .welcome-link {

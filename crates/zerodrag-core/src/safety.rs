@@ -173,14 +173,107 @@ pub fn validate_open_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn classify_text_risk(text: &str) -> Option<(RiskTier, String)> {
+    let lower = text.to_ascii_lowercase();
+    let critical_tokens = [
+        "remove-item",
+        "rd /s",
+        "del /f",
+        "format ",
+        "reg delete",
+        "shutdown",
+        "rm -rf",
+        "rm -fr",
+        "dd if=",
+        "mkfs",
+        "chmod -r 777",
+        "sudo ",
+        "cmd /c",
+        "pwsh",
+        "powershell",
+        "mshta",
+        "wscript",
+        "cscript",
+        "certutil",
+        "bitsadmin",
+        "bash -c",
+        "sh -c",
+    ];
+    let piped_shell = (lower.contains("curl ") || lower.contains("wget "))
+        && (lower.contains("| sh") || lower.contains("| bash"));
+    if piped_shell || critical_tokens.iter().any(|tok| lower.contains(tok)) {
+        return Some((
+            RiskTier::Tier3Critical,
+            "Potentially destructive or privileged shell command".into(),
+        ));
+    }
+    let high_tokens = ["cmd.exe", "winget ", "msiexec", "/bin/sh", "/bin/bash"];
+    if high_tokens.iter().any(|tok| lower.contains(tok)) {
+        return Some((
+            RiskTier::Tier2High,
+            "System shell or package installer invocation".into(),
+        ));
+    }
+    None
+}
+
+/// Returns `true` when an interactive control label represents an irreversible
+/// send, payment, purchase, transfer, or permanent deletion action.
+pub fn is_irreversible_control(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.contains("cancel")
+        || lower.contains("later")
+        || lower.contains("draft")
+        || lower.contains("payments")
+    {
+        return false;
+    }
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        return false;
+    }
+    let phrases = [
+        "place order",
+        "confirm payment",
+        "submit payment",
+        "complete purchase",
+        "permanently delete",
+    ];
+    if phrases.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    words.iter().any(|w| {
+        matches!(
+            *w,
+            "send" | "pay" | "buy" | "checkout" | "purchase" | "delete" | "transfer"
+        )
+    })
+}
+
 fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
     match cmd {
         ActionCommand::Press { combo } => {
-            let norm = combo.to_ascii_lowercase();
+            let norm = combo.to_ascii_lowercase().replace(' ', "");
             if norm.contains("shift") && norm.contains("del") {
                 return (
                     RiskTier::Tier3Critical,
                     "Permanent delete shortcut (Shift+Delete)".into(),
+                );
+            }
+            if matches!(norm.as_str(), "win+r" | "win+x" | "ctrl+shift+esc") {
+                return (
+                    RiskTier::Tier3Critical,
+                    format!("Privileged system shortcut ({combo})"),
+                );
+            }
+            if norm == "win+v" {
+                return (
+                    RiskTier::Tier2High,
+                    "Clipboard history shortcut (Win+V)".into(),
                 );
             }
             if norm.contains("alt+f4") {
@@ -189,26 +282,16 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
             (RiskTier::Tier1Low, format!("Key combo: {combo}"))
         }
         ActionCommand::Type { text } | ActionCommand::TypeElement { text, .. } => {
-            let lower = text.to_ascii_lowercase();
-            let critical_tokens = [
-                "remove-item",
-                "rd /s",
-                "del /f",
-                "format ",
-                "reg delete",
-                "shutdown",
-            ];
-            if critical_tokens.iter().any(|tok| lower.contains(tok)) {
-                return (
-                    RiskTier::Tier3Critical,
-                    "Potentially destructive shell command".into(),
-                );
+            if let Some(risk) = classify_text_risk(text) {
+                return risk;
             }
-            let high_tokens = ["powershell", "cmd.exe", "winget ", "msiexec"];
-            if high_tokens.iter().any(|tok| lower.contains(tok)) {
+            if text.contains('\n')
+                || text.contains('\r')
+                || text.to_ascii_lowercase().contains("{enter}")
+            {
                 return (
                     RiskTier::Tier2High,
-                    "System shell or package installer invocation".into(),
+                    "Multiline or submit text entry may trigger an action".into(),
                 );
             }
             (RiskTier::Tier1Low, "Text entry".into())
@@ -233,11 +316,35 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         ActionCommand::LaunchApp { target } => {
             let lower = target.to_ascii_lowercase();
             let file_name = lower.rsplit(['\\', '/']).next().unwrap_or(&lower).trim();
-            let base = file_name.strip_suffix(".exe").unwrap_or(file_name).trim();
+            let base = file_name
+                .strip_suffix(".exe")
+                .or_else(|| file_name.strip_suffix(".desktop"))
+                .unwrap_or(file_name)
+                .trim();
             if lower.contains("powershell")
                 || lower.contains("pwsh")
                 || base == "cmd"
                 || base == "wt"
+                || matches!(
+                    base,
+                    "bash"
+                        | "sh"
+                        | "zsh"
+                        | "fish"
+                        | "terminal"
+                        | "command prompt"
+                        | "console"
+                        | "gnome-terminal"
+                        | "konsole"
+                        | "kitty"
+                        | "alacritty"
+                        | "wezterm"
+                        | "foot"
+                        | "tilix"
+                        | "terminator"
+                        | "xterm"
+                        | "xfce4-terminal"
+                )
                 || lower.contains("wscript")
                 || lower.contains("cscript")
                 || lower.contains("mshta")
@@ -266,6 +373,12 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
                 "brave",
                 "code",
                 "vscode",
+                "cursor",
+                "windsurf",
+                "antigravity",
+                "claude",
+                "claude desktop",
+                "codex",
                 "vlc",
                 "discord",
                 "whatsapp",
@@ -282,6 +395,12 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
                 "word",
                 "powerpnt",
                 "powerpoint",
+                "downloads",
+                "documents",
+                "desktop",
+                "pictures",
+                "videos",
+                "music",
             ];
             if lower.starts_with("ms-settings:") && !lower.contains("..") && !lower.contains(' ') {
                 return (
@@ -295,7 +414,10 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
             (RiskTier::Tier2High, format!("Launch application: {target}"))
         }
         ActionCommand::ClipboardRead => (RiskTier::Tier0ReadOnly, "Read system clipboard".into()),
-        ActionCommand::ClipboardWrite { .. } => {
+        ActionCommand::ClipboardWrite { text } => {
+            if let Some(risk) = classify_text_risk(text) {
+                return risk;
+            }
             (RiskTier::Tier1Low, "Write text to clipboard".into())
         }
         ActionCommand::SetVolume { .. }
@@ -316,11 +438,19 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         ActionCommand::Move { .. } | ActionCommand::Scroll { .. } => {
             (RiskTier::Tier1Low, "Pointer movement or scroll".into())
         }
+        ActionCommand::InvokeElement { name, .. } => {
+            if is_irreversible_control(name) {
+                return (
+                    RiskTier::Tier3Critical,
+                    format!("Irreversible action control: {name}"),
+                );
+            }
+            (RiskTier::Tier1Low, "UI interaction".into())
+        }
         ActionCommand::Click { .. }
         | ActionCommand::ClickElement { .. }
         | ActionCommand::DoubleClick { .. }
-        | ActionCommand::RightClick { .. }
-        | ActionCommand::InvokeElement { .. } => (RiskTier::Tier1Low, "UI interaction".into()),
+        | ActionCommand::RightClick { .. } => (RiskTier::Tier1Low, "UI interaction".into()),
         ActionCommand::Wait { .. } | ActionCommand::AskUser { .. } | ActionCommand::Done { .. } => {
             (RiskTier::Tier0ReadOnly, "Non-mutating control step".into())
         }
@@ -665,6 +795,144 @@ fn workspace_writes_respect_mode_and_permission() {
                 }
             ),
             SafetyDecision::Block { .. }
+        ));
+    }
+}
+
+#[test]
+fn clipboard_linux_shells_multiline_and_irreversible_controls_escalate() {
+    let gate = SafetyGate;
+    assert!(matches!(
+        gate.evaluate(
+            AgentMode::Drive,
+            &ActionCommand::ClipboardWrite {
+                text: "rm -rf /tmp/test".into()
+            }
+        ),
+        SafetyDecision::RequireConfirm {
+            tier: RiskTier::Tier3Critical,
+            ..
+        }
+    ));
+    assert!(matches!(
+        gate.evaluate(
+            AgentMode::Drive,
+            &ActionCommand::Type {
+                text: "hello\nworld".into()
+            }
+        ),
+        SafetyDecision::RequireConfirm {
+            tier: RiskTier::Tier2High,
+            ..
+        }
+    ));
+    assert!(matches!(
+        gate.evaluate(
+            AgentMode::Drive,
+            &ActionCommand::LaunchApp {
+                target: "bash".into()
+            }
+        ),
+        SafetyDecision::RequireConfirm {
+            tier: RiskTier::Tier3Critical,
+            ..
+        }
+    ));
+    assert!(matches!(
+        gate.evaluate(
+            AgentMode::Drive,
+            &ActionCommand::InvokeElement {
+                name: "Send".into(),
+            }
+        ),
+        SafetyDecision::RequireConfirm {
+            tier: RiskTier::Tier3Critical,
+            ..
+        }
+    ));
+    assert!(!is_irreversible_control("Payments"));
+    assert!(!is_irreversible_control("Cancel Send"));
+    assert!(is_irreversible_control("Pay Now"));
+}
+
+#[test]
+fn privileged_shortcuts_shell_text_and_desktop_terminals_escalate() {
+    let gate = SafetyGate;
+    for combo in ["win+r", "Win+X", "ctrl+shift+esc"] {
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::Press {
+                    combo: combo.into()
+                }
+            ),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
+        ));
+    }
+    assert!(matches!(
+        gate.evaluate(
+            AgentMode::Drive,
+            &ActionCommand::Press {
+                combo: "win+v".into()
+            }
+        ),
+        SafetyDecision::RequireConfirm {
+            tier: RiskTier::Tier2High,
+            ..
+        }
+    ));
+    for payload in [
+        "cmd /c whoami",
+        "powershell -enc abc",
+        "pwsh -c ls",
+        "certutil -urlcache",
+        "bash -c id",
+    ] {
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::Type {
+                    text: payload.into()
+                }
+            ),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
+        ));
+    }
+    assert!(matches!(
+        gate.evaluate(
+            AgentMode::Drive,
+            &ActionCommand::Type {
+                text: "confirm{Enter}".into()
+            }
+        ),
+        SafetyDecision::RequireConfirm {
+            tier: RiskTier::Tier2High,
+            ..
+        }
+    ));
+    for target in [
+        "wezterm.desktop",
+        "terminal",
+        "command prompt",
+        "konsole.desktop",
+    ] {
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::LaunchApp {
+                    target: target.into()
+                }
+            ),
+            SafetyDecision::RequireConfirm {
+                tier: RiskTier::Tier3Critical,
+                ..
+            }
         ));
     }
 }
