@@ -6,8 +6,8 @@ use zerodrag_core::{ActionCommand, InputInjector, MediaAction, SnapDirection};
 use crate::hooks::{SafetyHookState, ZERODRAG_EXTRA_INFO};
 use zerodrag_core::fast_path::{FastPathStep, LocalGuard};
 
-/// Inter-keystroke pacing delay to prevent dropped characters in Electron/Win32 apps.
-const TYPE_PACING_MS: u64 = 4;
+/// Chunk size for batched Unicode `SendInput` typing (UTF-16 code units per call).
+const TYPE_BATCH_UNITS: usize = 32;
 
 /// Trims trailing horizontal whitespace and strips a trailing enter sequence
 /// (`\r\n`, `\n`, `\\r\\n`, `\\n`, or case-insensitive `{enter}`).
@@ -515,11 +515,14 @@ impl InputInjector for WinInputInjector {
                     };
 
                     let (clean_text, press_enter_after) = strip_trailing_enter(text);
+                    let units: Vec<u16> = clean_text.encode_utf16().collect();
+                    let mut batch = Vec::with_capacity(TYPE_BATCH_UNITS * 2);
 
-                    for unit in clean_text.encode_utf16() {
+                    for chunk in units.chunks(TYPE_BATCH_UNITS) {
                         self.ensure_safe()?;
-                        let inputs = [
-                            INPUT {
+                        batch.clear();
+                        for &unit in chunk {
+                            batch.push(INPUT {
                                 r#type: INPUT_KEYBOARD,
                                 Anonymous: INPUT_0 {
                                     ki: KEYBDINPUT {
@@ -530,8 +533,8 @@ impl InputInjector for WinInputInjector {
                                         dwExtraInfo: ZERODRAG_EXTRA_INFO,
                                     },
                                 },
-                            },
-                            INPUT {
+                            });
+                            batch.push(INPUT {
                                 r#type: INPUT_KEYBOARD,
                                 Anonymous: INPUT_0 {
                                     ki: KEYBDINPUT {
@@ -542,17 +545,19 @@ impl InputInjector for WinInputInjector {
                                         dwExtraInfo: ZERODRAG_EXTRA_INFO,
                                     },
                                 },
-                            },
-                        ];
+                            });
+                        }
                         let sent =
-                            unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+                            unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
                         if sent == 0 {
                             let _ = self.release_all_modifiers().await;
                             return Err(
                                 "SendInput failed (target window may be elevated / UIPI)".into()
                             );
                         }
-                        tokio::time::sleep(Duration::from_millis(TYPE_PACING_MS)).await;
+                        if chunk.len() == TYPE_BATCH_UNITS {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
                     }
 
                     if press_enter_after {
@@ -649,7 +654,7 @@ impl InputInjector for WinInputInjector {
                         if unsafe { GetCursorPos(&mut start) }.is_ok()
                             && ((start.x - *x).abs() > 2 || (start.y - *y).abs() > 2)
                         {
-                            const STEPS: i32 = 18;
+                            const STEPS: i32 = 7;
                             for step in 1..STEPS {
                                 self.ensure_safe()?;
                                 let t = (step as f64) / (STEPS as f64);
@@ -663,7 +668,7 @@ impl InputInjector for WinInputInjector {
                                 if sent == 0 {
                                     break;
                                 }
-                                tokio::time::sleep(Duration::from_millis(12)).await;
+                                tokio::time::sleep(Duration::from_millis(8)).await;
                             }
                         }
                     }
@@ -801,7 +806,7 @@ impl InputInjector for WinInputInjector {
                         }
                         break;
                     }
-                    self.safe_delay(150).await?;
+                    self.safe_delay(40).await?;
                 }
                 Ok(())
             }

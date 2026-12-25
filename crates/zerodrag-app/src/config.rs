@@ -40,7 +40,7 @@ impl Default for UserConfig {
             smart_fallback_model: String::new(),
             fast_path_enabled: true,
             vad_rms_threshold: 0.025,
-            endpoint_silence_ms: 850,
+            endpoint_silence_ms: 550,
             barge_in_speech_ms: 450,
             post_action_cooldown_ms: 650,
             max_agent_steps: 20,
@@ -440,7 +440,7 @@ mod tests {
         let cfg = UserConfig::default();
         assert!(cfg.fast_path_enabled);
         assert!((cfg.vad_rms_threshold - 0.025).abs() < f32::EPSILON);
-        assert_eq!(cfg.endpoint_silence_ms, 850);
+        assert_eq!(cfg.endpoint_silence_ms, 550);
         assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.max_agent_steps, 20);
@@ -473,7 +473,7 @@ mod tests {
         );
         // Unspecified fields retain defaults.
         assert!((cfg.vad_rms_threshold - 0.025).abs() < f32::EPSILON);
-        assert_eq!(cfg.endpoint_silence_ms, 850);
+        assert_eq!(cfg.endpoint_silence_ms, 550);
         assert_eq!(cfg.barge_in_speech_ms, 450);
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.step_delay_ms, 80);
