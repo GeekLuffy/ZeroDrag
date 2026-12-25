@@ -707,6 +707,312 @@ impl PlannerBackend for MultiProviderPlanner {
         true
     }
 
+    fn start_plan_stream(
+        &self,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        ui_summary: &str,
+    ) -> Option<tokio::sync::mpsc::Receiver<Result<String, String>>> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let planner = Self {
+            config: Arc::clone(&self.config),
+            recovery: self.recovery,
+        };
+        let goal_owned = goal.to_owned();
+        let frame_owned = frame.cloned();
+        let ui_summary_owned = ui_summary.to_owned();
+        tokio::spawn(async move {
+            let goal = goal_owned.as_str();
+            let frame = frame_owned.as_ref();
+            let ui_summary = ui_summary_owned.as_str();
+            let cfg = planner
+                .config
+                .read()
+                .await
+                .clone()
+                .for_turn(planner.recovery);
+            #[cfg(not(target_os = "linux"))]
+            let system_prompt = SYSTEM_PROMPT.to_string();
+            #[cfg(target_os = "linux")]
+            let system_prompt = linux_system_prompt();
+            let dynamic_hints = build_dynamic_hints(goal, ui_summary);
+            let hints_block = if dynamic_hints.is_empty() {
+                String::new()
+            } else {
+                format!("\nHints:{dynamic_hints}")
+            };
+            let user_prompt = if let Some(f) = frame {
+                let scale_note = if f.width > 1280 {
+                    "\nNote: Attached JPEG is downscaled to max 1280px width; raw pixel coordinates must use the full screen dimensions above. Prefer #ID over raw pixel coords."
+                } else {
+                    ""
+                };
+                format!(
+                    "Goal: {goal}\nScreen: {}x{}{scale_note}{hints_block}\nContext:\n{ui_summary}",
+                    f.width, f.height
+                )
+            } else {
+                format!(
+                    "No screenshot available. Use only visible UI data (or emit look \"reason\" if you need a screenshot). Never guess coordinates or visual results.\n\nGoal: {goal}{hints_block}\nContext:\n{ui_summary}"
+                )
+            };
+
+            let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
+            let included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
+            let deadline = tokio::time::Instant::now() + PLANNER_TIMEOUT;
+
+            struct LinePump {
+                buf: String,
+                emitted: usize,
+                in_fence: bool,
+                raw_acc: String,
+                tx: tokio::sync::mpsc::Sender<Result<String, String>>,
+            }
+            impl LinePump {
+                async fn push(&mut self, delta: &str) -> bool {
+                    self.raw_acc.push_str(delta);
+                    self.buf.push_str(delta);
+                    while let Some(pos) = self.buf.find('\n') {
+                        let line = self.buf[..pos].trim().to_string();
+                        self.buf.drain(..=pos);
+                        if !self.emit_line(line).await {
+                            return false;
+                        }
+                    }
+                    !self.tx.is_closed()
+                }
+                async fn flush(&mut self) {
+                    let tail = self.buf.trim().to_string();
+                    self.buf.clear();
+                    if !tail.is_empty() {
+                        let _ = self.emit_line(tail).await;
+                    }
+                }
+                async fn emit_line(&mut self, line: String) -> bool {
+                    if line.is_empty() {
+                        return true;
+                    }
+                    if line.starts_with("```") {
+                        if self.in_fence {
+                            return false;
+                        }
+                        self.in_fence = true;
+                        return true;
+                    }
+                    self.emitted += 1;
+                    if self.tx.send(Ok(line)).await.is_err() {
+                        return false;
+                    }
+                    self.emitted < 4 && !should_stop_sse_early(&self.raw_acc)
+                }
+            }
+
+            let mut pump = LinePump {
+                buf: String::new(),
+                emitted: 0,
+                in_fence: false,
+                raw_acc: String::new(),
+                tx: tx.clone(),
+            };
+
+            let mut reported_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
+            let stream_ok = match cfg.provider {
+                ProviderKind::Gemini => {
+                    if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
+                        && let Ok(client) =
+                            cached_gemini_client(key, &cfg.model, cfg.base_url.as_deref())
+                    {
+                        let mut parts = vec![Part::Text {
+                            text: user_prompt.clone(),
+                        }];
+                        if let Some(f) = frame
+                            && !f.jpeg_bytes.is_empty()
+                        {
+                            parts.push(Part::InlineData {
+                                inline_data: InlineData {
+                                    mime_type: "image/jpeg".to_string(),
+                                    data: BASE64.encode(&f.jpeg_bytes),
+                                },
+                            });
+                        }
+                        let req = GenerateContentRequest {
+                            contents: vec![Content {
+                                role: Some("user".to_string()),
+                                parts,
+                            }],
+                            system_instruction: Some(Content {
+                                role: Some("system".to_string()),
+                                parts: vec![Part::Text {
+                                    text: system_prompt.clone(),
+                                }],
+                            }),
+                            generation_config: Some(GenerationConfig {
+                                thinking_config: if planner.recovery {
+                                    zerodrag_llm::gemini::recovery_thinking(&cfg.model)
+                                } else {
+                                    zerodrag_llm::gemini::fast_thinking(&cfg.model)
+                                },
+                                temperature: Some(0.0),
+                                max_output_tokens: Some(if planner.recovery { 1024 } else { 96 }),
+                            }),
+                        };
+                        if let Ok(Ok((mut stream, usage_handle))) = tokio::time::timeout_at(
+                            deadline,
+                            client.stream_generate_with_usage(&req),
+                        )
+                        .await
+                        {
+                            loop {
+                                tokio::select! {
+                                    _ = pump.tx.closed() => break,
+                                    item = tokio::time::timeout_at(deadline, stream.next()) => {
+                                        match item {
+                                            Ok(Some(Ok(chunk))) => {
+                                                if !pump.push(&chunk).await {
+                                                    break;
+                                                }
+                                            }
+                                            _ => break,
+                                        }
+                                    }
+                                }
+                            }
+                            pump.flush().await;
+                            reported_usage = usage_handle.lock().ok().and_then(|g| *g);
+                            pump.emitted > 0
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                ProviderKind::Anthropic => {
+                    if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
+                        && let Ok(client) =
+                            cached_anthropic_client(key, &cfg.model, cfg.base_url.as_deref())
+                    {
+                        let jpeg = frame.map(|f| f.jpeg_bytes.as_ref()).unwrap_or(&[]);
+                        if let Ok(Ok(mut stream)) = tokio::time::timeout_at(
+                            deadline,
+                            client.stream_with_image(Some(&system_prompt), &user_prompt, jpeg),
+                        )
+                        .await
+                        {
+                            loop {
+                                tokio::select! {
+                                    _ = pump.tx.closed() => break,
+                                    item = tokio::time::timeout_at(deadline, stream.next()) => {
+                                        match item {
+                                            Ok(Some(Ok(chunk))) => {
+                                                if !pump.push(&chunk).await {
+                                                    break;
+                                                }
+                                            }
+                                            _ => break,
+                                        }
+                                    }
+                                }
+                            }
+                            pump.flush().await;
+                            pump.emitted > 0
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+                other => {
+                    if let Ok((client, vision)) = cached_openai_client(
+                        other,
+                        cfg.api_key.as_deref(),
+                        &cfg.model,
+                        cfg.base_url.as_deref(),
+                    ) {
+                        let jpeg = if vision.available(std::time::Instant::now()) {
+                            frame.map(|f| f.jpeg_bytes.as_ref()).unwrap_or(&[])
+                        } else {
+                            &[]
+                        };
+                        if let Ok(Ok(mut stream)) = tokio::time::timeout_at(
+                            deadline,
+                            client.stream_line_with_image(&system_prompt, &user_prompt, jpeg),
+                        )
+                        .await
+                        {
+                            loop {
+                                tokio::select! {
+                                    _ = pump.tx.closed() => break,
+                                    item = tokio::time::timeout_at(deadline, stream.next()) => {
+                                        match item {
+                                            Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(delta)))) => {
+                                                if !pump.push(&delta).await {
+                                                    break;
+                                                }
+                                            }
+                                            Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(_)))) => {}
+                                            _ => break,
+                                        }
+                                    }
+                                }
+                            }
+                            pump.flush().await;
+                            pump.emitted > 0
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                }
+            };
+
+            if stream_ok {
+                if let Some(u) = reported_usage
+                    && (u.prompt_tokens > 0 || u.candidates_tokens > 0)
+                {
+                    crate::usage::record_llm_call(
+                        &provider_label,
+                        &cfg.model,
+                        u.prompt_tokens,
+                        false,
+                        u.candidates_tokens,
+                        u.cached_tokens,
+                    );
+                } else {
+                    let text_in = crate::usage::estimate_text_tokens(&system_prompt)
+                        .saturating_add(crate::usage::estimate_text_tokens(&user_prompt));
+                    let out_toks = crate::usage::estimate_text_tokens(&pump.raw_acc);
+                    crate::usage::record_llm_call(
+                        &provider_label,
+                        &cfg.model,
+                        text_in,
+                        included_image,
+                        out_toks,
+                        0,
+                    );
+                }
+                return;
+            }
+
+            // Pre-first-line fallback (handles retries, vision backoff, and Gemini interactions fallback).
+            match planner.plan_next_line(goal, frame, ui_summary).await {
+                Ok(out) => {
+                    for line in out.trim().lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        if tx.send(Ok(line.to_owned())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(err)).await;
+                }
+            }
+        });
+        Some(rx)
+    }
+
     fn set_recovery(&mut self, enabled: bool) {
         self.recovery = enabled;
     }

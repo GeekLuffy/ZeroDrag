@@ -80,6 +80,17 @@ pub trait PlannerBackend: Send + Sync {
     fn supports_text_first(&self) -> bool {
         false
     }
+    /// Optional live line-streaming entry point. When implemented and returning `Some(rx)`,
+    /// `AgentLoop` executes safe action lines as soon as each `\n` arrives over SSE while
+    /// the model continues generating. Dropping `rx` cancels the upstream HTTP stream.
+    fn start_plan_stream(
+        &self,
+        _goal: &str,
+        _frame: Option<&CapturedFrame>,
+        _ui_summary: &str,
+    ) -> Option<mpsc::Receiver<Result<String, String>>> {
+        None
+    }
 
     async fn plan_next_line(
         &self,
@@ -87,6 +98,16 @@ pub trait PlannerBackend: Send + Sync {
         frame: Option<&CapturedFrame>,
         ui_summary: &str,
     ) -> Result<String, String>;
+}
+
+fn is_independent_batch_cmd(cmd: &crate::ActionCommand) -> bool {
+    use crate::ActionCommand::*;
+    let independent = match cmd {
+        LaunchApp { target } => !target.contains(['/', '\\', ':']),
+        OpenUrl { .. } | MediaKey { .. } | SetVolume { .. } | ToggleMute => true,
+        _ => false,
+    };
+    independent && SafetyGate.evaluate(AgentMode::Drive, cmd) == SafetyDecision::Allow
 }
 
 fn is_expect_command(cmd: &crate::ActionCommand) -> bool {
@@ -700,6 +721,26 @@ where
             self.stalled_actions >= 2 || self.consecutive_errors >= 2 || self.repeat_streak >= 2,
         );
         let llm_start = Instant::now();
+        if let Some(rx) = self
+            .planner
+            .start_plan_stream(goal, frame.as_ref(), &ui_summary)
+        {
+            self.cached_elements = fresh;
+            return self
+                .run_streaming_plan_lines(
+                    rx,
+                    goal,
+                    frame.as_ref(),
+                    &ui_summary,
+                    remaining,
+                    fg_proc,
+                    &masks,
+                    capture_ms,
+                    uia_ms,
+                    llm_start,
+                )
+                .await;
+        }
         let Some(mut line) = self
             .plan_with_abort(goal, frame.as_ref(), &ui_summary)
             .await?
@@ -1059,6 +1100,449 @@ where
             let key = app.trim().to_ascii_lowercase();
             !key.is_empty() && lower.contains(&key)
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_streaming_plan_lines(
+        &mut self,
+        mut rx: mpsc::Receiver<Result<String, String>>,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        ui_summary: &str,
+        remaining: usize,
+        fg_proc: &str,
+        masks: &[[i32; 4]],
+        capture_ms: u64,
+        uia_ms: u64,
+        llm_start: Instant,
+    ) -> Result<bool, String> {
+        let mut executed = 0usize;
+        let mut seen_cmds: Vec<crate::ActionCommand> = Vec::new();
+        let mut first_was_independent = false;
+        let mut saw_expect_passed = false;
+        let mut changed_context = false;
+        let mut total_exec = std::time::Duration::ZERO;
+        let mut llm_ms = 0u64;
+
+        loop {
+            let next_item = loop {
+                if self.abort_flag.load(Ordering::SeqCst) {
+                    let _ = self.injector.release_all_modifiers().await;
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Aborted("Aborted during planning".into()))
+                        .await;
+                    return Ok(false);
+                }
+                tokio::select! {
+                    biased;
+                    maybe = rx.recv() => break maybe,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {}
+                }
+            };
+
+            let Some(item) = next_item else {
+                if executed == 0 {
+                    return Err("planner returned empty output".into());
+                }
+                return Ok(true);
+            };
+            let line = match item {
+                Ok(l) => l,
+                Err(err) => {
+                    if executed == 0 {
+                        return Err(err);
+                    }
+                    return Ok(true);
+                }
+            };
+
+            if executed == 0 {
+                llm_ms = llm_start.elapsed().as_millis() as u64;
+                self.last_step_timing = Some(StepTiming {
+                    capture_ms,
+                    uia_ms,
+                    llm_ms,
+                    exec_ms: 0,
+                });
+            }
+
+            let cmd = match parse_action_line(&line) {
+                Ok(c) => c,
+                Err(parse_err) => {
+                    if executed > 0 {
+                        return Ok(true);
+                    }
+                    drop(rx);
+                    let retry_summary = format!(
+                        "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line.]"
+                    );
+                    let Some(mut retry_line) =
+                        self.plan_with_abort(goal, frame, &retry_summary).await?
+                    else {
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Aborted("Aborted during planning".into()))
+                            .await;
+                        return Ok(false);
+                    };
+                    if parse_action_line(&retry_line).is_err() && self.planner.has_smart_fallback()
+                    {
+                        self.planner.set_recovery(true);
+                        let Some(fb) = self.plan_with_abort(goal, frame, &retry_summary).await?
+                        else {
+                            let _ = self
+                                .events
+                                .send(AgentEvent::Aborted("Aborted during planning".into()))
+                                .await;
+                            return Ok(false);
+                        };
+                        retry_line = fb;
+                    }
+                    let retry_cmd = parse_action_line(&retry_line).map_err(|e| e.to_string())?;
+                    return self
+                        .execute_single_streamed_cmd(
+                            goal,
+                            frame,
+                            retry_line,
+                            retry_cmd,
+                            fg_proc,
+                            masks,
+                            capture_ms,
+                            uia_ms,
+                            llm_start.elapsed().as_millis() as u64,
+                            &mut total_exec,
+                            &mut changed_context,
+                            false,
+                        )
+                        .await;
+                }
+            };
+
+            if executed > 0 {
+                let allowed_tail = executed < remaining.min(4)
+                    && !seen_cmds.contains(&cmd)
+                    && (is_expect_command(&cmd)
+                        || (saw_expect_passed && matches!(cmd, crate::ActionCommand::Done { .. }))
+                        || (first_was_independent
+                            && executed < 3
+                            && is_independent_batch_cmd(&cmd)));
+                if !allowed_tail {
+                    return Ok(true);
+                }
+            } else {
+                first_was_independent = is_independent_batch_cmd(&cmd);
+            }
+
+            let was_expect = is_expect_command(&cmd);
+            seen_cmds.push(cmd.clone());
+            let cont = self
+                .execute_single_streamed_cmd(
+                    goal,
+                    frame,
+                    line,
+                    cmd,
+                    fg_proc,
+                    masks,
+                    capture_ms,
+                    uia_ms,
+                    llm_ms,
+                    &mut total_exec,
+                    &mut changed_context,
+                    executed > 0,
+                )
+                .await?;
+            executed += 1;
+            if !cont {
+                return Ok(false);
+            }
+            if was_expect {
+                saw_expect_passed = true;
+            }
+            if executed >= remaining {
+                return Ok(true);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_single_streamed_cmd(
+        &mut self,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        line: String,
+        cmd: crate::ActionCommand,
+        fg_proc: &str,
+        masks: &[[i32; 4]],
+        capture_ms: u64,
+        uia_ms: u64,
+        llm_ms: u64,
+        total_exec: &mut std::time::Duration,
+        changed_context: &mut bool,
+        batching: bool,
+    ) -> Result<bool, String> {
+        if self.stop_if_aborted().await {
+            return Ok(false);
+        }
+        let is_exact_repeat = self
+            .step_history
+            .last()
+            .is_some_and(|prev| Self::raw_step_line(prev) == line);
+        let is_alternating = self.step_history.len() >= 2
+            && Self::raw_step_line(&self.step_history[self.step_history.len() - 2]) == line
+            && !is_exact_repeat;
+        if is_alternating
+            && self.last_mutating_no_change
+            && !matches!(
+                cmd,
+                crate::ActionCommand::Done { .. } | crate::ActionCommand::AskUser { .. }
+            )
+        {
+            self.push_feedback(
+                "Dead-end oscillation detected without visible change. Try a different approach or ask the user.",
+            );
+            let _ = self
+                .events
+                .send(AgentEvent::Status(
+                    "Paused: alternating actions produced no progress.".into(),
+                ))
+                .await;
+            return Ok(false);
+        }
+        if self.failed_attempts.iter().any(|prev| prev == &line) {
+            self.push_feedback(format!(
+                "Already failed: `{line}`. Choose a different approach."
+            ));
+            let _ = self
+                .events
+                .send(AgentEvent::Status(format!("Skipped failed repeat: {line}")))
+                .await;
+            return Ok(true);
+        }
+        let allow_repeat_when_changed = matches!(
+            cmd,
+            crate::ActionCommand::Scroll { .. }
+                | crate::ActionCommand::Wait { .. }
+                | crate::ActionCommand::SetVolume { .. }
+        );
+        if is_exact_repeat && (!allow_repeat_when_changed || self.last_mutating_no_change) {
+            self.repeat_streak += 1;
+            if self.repeat_streak >= 2 {
+                self.push_feedback(format!(
+                    "Repeated `{line}` without progress. Choose a different action or ask the user."
+                ));
+                let _ = self
+                    .events
+                    .send(AgentEvent::Status(format!(
+                        "Paused: repeated `{line}` without progress."
+                    )))
+                    .await;
+                return Ok(false);
+            }
+        } else {
+            self.repeat_streak = 0;
+        }
+
+        let mut decision = self.gate.evaluate_with_permission(
+            self.mode,
+            crate::safety::active_permission_mode(),
+            &cmd,
+        );
+        if decision == SafetyDecision::Allow {
+            let matched_el = match &cmd {
+                crate::ActionCommand::ClickElement { id } => {
+                    id.checked_sub(1).and_then(|i| self.cached_elements.get(i))
+                }
+                crate::ActionCommand::Click { x, y }
+                | crate::ActionCommand::DoubleClick { x, y } => {
+                    self.cached_elements.iter().find(|el| {
+                        *x >= el.bounds[0]
+                            && *x <= el.bounds[2]
+                            && *y >= el.bounds[1]
+                            && *y <= el.bounds[3]
+                            && matches!(
+                                el.control_type.to_ascii_lowercase().as_str(),
+                                "button" | "hyperlink" | "menuitem" | "splitbutton"
+                            )
+                            && crate::safety::is_irreversible_control(&el.name)
+                    })
+                }
+                _ => None,
+            };
+            if let Some(el) = matched_el
+                && matches!(
+                    el.control_type.to_ascii_lowercase().as_str(),
+                    "button" | "hyperlink" | "menuitem" | "splitbutton"
+                )
+                && crate::safety::is_irreversible_control(&el.name)
+            {
+                decision = SafetyDecision::RequireConfirm {
+                    tier: crate::RiskTier::Tier3Critical,
+                    reason: format!("Irreversible action control: {}", el.name),
+                };
+            }
+        }
+
+        let _ = self
+            .events
+            .send(AgentEvent::PlannedAction {
+                line: line.clone(),
+                decision: decision.clone(),
+            })
+            .await;
+
+        match decision {
+            SafetyDecision::Allow => {
+                if let crate::ActionCommand::Done { summary } = &cmd {
+                    if !self.verify_goal_done(goal) {
+                        self.push_feedback("Completion unverified. Perform the requested action or ask for clarification.");
+                        let _ = self.events.send(AgentEvent::Status("Deferred done: no successful action since the last error or request".into())).await;
+                        return Ok(true);
+                    }
+                    if self.last_mutating_no_change && !self.done_rejected_once {
+                        self.done_rejected_once = true;
+                        self.push_feedback(
+                            "Last action produced no visible change. Verify the screen before finishing.",
+                        );
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Status(
+                                "Deferred done: last action produced no visible change".into(),
+                            ))
+                            .await;
+                        return Ok(true);
+                    }
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!("Done: {summary}")))
+                        .await;
+                    return Ok(false);
+                }
+                if let crate::ActionCommand::AskUser { question } = &cmd {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!("Ask: {question}")))
+                        .await;
+                    return Ok(false);
+                }
+                if let crate::ActionCommand::Look { reason } = &cmd {
+                    if frame.is_some() {
+                        self.push_feedback("Screenshot already attached; emit an action or done.");
+                    } else {
+                        self.vision_requested = true;
+                        let status = if reason.is_empty() {
+                            "Look: capturing screenshot".to_string()
+                        } else {
+                            format!("Look: {reason}")
+                        };
+                        let _ = self.events.send(AgentEvent::Status(status)).await;
+                    }
+                    return Ok(true);
+                }
+                if is_expect_command(&cmd) {
+                    let exec_start = Instant::now();
+                    let check_res = self.verify_expect_command(&cmd).await;
+                    *total_exec += exec_start.elapsed();
+                    self.last_step_timing = Some(StepTiming {
+                        capture_ms,
+                        uia_ms,
+                        llm_ms,
+                        exec_ms: total_exec.as_millis() as u64,
+                    });
+                    return match check_res {
+                        Ok(()) => {
+                            self.consecutive_errors = 0;
+                            self.last_mutating_no_change = false;
+                            let step_num = self.step_history.len() + 1;
+                            self.step_history
+                                .push(format!("{step_num}. [{fg_proc}] {line}"));
+                            let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
+                            Ok(true)
+                        }
+                        Err(reason) => {
+                            if Self::is_fatal_exec_error(&reason)
+                                || self.abort_flag.load(Ordering::SeqCst)
+                            {
+                                return Err(reason);
+                            }
+                            self.push_feedback(format!("Assertion failed: {reason}"));
+                            let _ = self
+                                .events
+                                .send(AgentEvent::Status(format!("Check failed: {reason}")))
+                                .await;
+                            Ok(true)
+                        }
+                    };
+                }
+                if self.stop_if_aborted().await {
+                    return Ok(false);
+                }
+                let mutating = Self::is_mutating_command(&cmd);
+                let hash_before_exec = self.last_frame_hash;
+                let exec_start = Instant::now();
+                let exec_res = self
+                    .execute_command(&cmd, &self.cached_elements, masks)
+                    .await;
+                *total_exec += exec_start.elapsed();
+                self.last_step_timing = Some(StepTiming {
+                    capture_ms,
+                    uia_ms,
+                    llm_ms,
+                    exec_ms: total_exec.as_millis() as u64,
+                });
+                if let Err(e) = exec_res {
+                    if Self::is_fatal_exec_error(&e) || self.abort_flag.load(Ordering::SeqCst) {
+                        return Err(e);
+                    }
+                    self.remember_failure(&line);
+                    self.consecutive_errors += 1;
+                    if self.consecutive_errors >= 3 {
+                        return Err(e);
+                    }
+                    self.push_feedback(format!("Previous command failed: {e}"));
+                    let _ = self.events.send(AgentEvent::Error(e)).await;
+                    return Ok(true);
+                }
+                if mutating {
+                    use crate::ActionCommand::*;
+                    let bounds = match &cmd {
+                        ClickElement { id } | TypeElement { id, .. } => id
+                            .checked_sub(1)
+                            .and_then(|i| self.cached_elements.get(i))
+                            .map(|e| e.bounds),
+                        Click { x, y } | DoubleClick { x, y } | RightClick { x, y } => Some([
+                            x.saturating_sub(32),
+                            y.saturating_sub(32),
+                            x.saturating_add(32),
+                            y.saturating_add(32),
+                        ]),
+                        _ => None,
+                    };
+                    self.screen.watch_progress(bounds);
+                }
+                self.consecutive_errors = 0;
+                let fg_proc = if *changed_context { "system" } else { fg_proc };
+                *changed_context |= mutating;
+                self.prev_frame_hash = if *changed_context {
+                    hash_before_exec
+                } else {
+                    None
+                };
+                if batching && mutating {
+                    self.cached_elements.clear();
+                }
+                let step_num = self.step_history.len() + 1;
+                self.step_history
+                    .push(format!("{step_num}. [{fg_proc}] {line}"));
+                let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
+                Ok(true)
+            }
+            SafetyDecision::Block { reason } => {
+                let _ = self.events.send(AgentEvent::Status(reason)).await;
+                Ok(false)
+            }
+            SafetyDecision::RequireConfirm { .. } => Ok(false),
+        }
     }
 
     async fn verify_expect_command(&self, cmd: &crate::ActionCommand) -> Result<(), String> {
@@ -2661,6 +3145,80 @@ mod tests {
                 })
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_planner_executes_line_one_before_line_two_arrives() {
+        let line1_executed = Arc::new(tokio::sync::Notify::new());
+        let line1_exec_clone = Arc::clone(&line1_executed);
+
+        struct BarrierInjector {
+            executed: Mutex<Vec<ActionCommand>>,
+            on_exec: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait::async_trait]
+        impl InputInjector for BarrierInjector {
+            async fn execute(&self, cmd: &ActionCommand) -> Result<(), String> {
+                self.executed.lock().unwrap().push(cmd.clone());
+                self.on_exec.notify_one();
+                Ok(())
+            }
+            async fn release_all_modifiers(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        struct LiveStreamPlanner(Arc<tokio::sync::Notify>);
+        #[async_trait::async_trait]
+        impl PlannerBackend for LiveStreamPlanner {
+            fn start_plan_stream(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Option<mpsc::Receiver<Result<String, String>>> {
+                let (tx, rx) = mpsc::channel(4);
+                let notify = Arc::clone(&self.0);
+                tokio::spawn(async move {
+                    tx.send(Ok("mute".into())).await.unwrap();
+                    // Wait until line 1 has ALREADY executed before emitting line 2!
+                    notify.notified().await;
+                    tx.send(Ok("set_volume 40".into())).await.unwrap();
+                });
+                Some(rx)
+            }
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                unreachable!("start_plan_stream must be called")
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            MockUia,
+            LiveStreamPlanner(Arc::clone(&line1_executed)),
+            BarrierInjector {
+                executed: Mutex::new(Vec::new()),
+                on_exec: line1_exec_clone,
+            },
+        );
+        let cont = agent
+            .run_step_with_budget("mute and set volume 40", 3)
+            .await
+            .unwrap();
+        assert!(cont);
+        let cmds = agent.injector.executed.lock().unwrap();
+        assert_eq!(
+            *cmds,
+            vec![
+                ActionCommand::ToggleMute,
+                ActionCommand::SetVolume { percent: 40 },
+            ]
         );
     }
 }
