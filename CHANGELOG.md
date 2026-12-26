@@ -2,6 +2,27 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.5.0] - 2026-12-26
+
+### Speed, Streaming & Execution Engine
+- **Adaptive Text-First UIA Planning & On-Demand `look`**: Planner starts with a compact, sanitized foreground UIA tree (`[SCREEN_MODE: TEXT-FIRST]`) instead of attaching a full JPEG screenshot on every step, surfacing newly appeared same-window controls first with `[NEW]` and capturing a frame only when the model emits `look`.
+- **Mid-Stream SSE Line-by-Line Execution & Live UI Streaming**: `PlannerBackend::start_plan_stream` executes safe action lines as SSE newlines arrive instead of waiting for full-response completion, while `runtime.rs` streams `Status`, `PlannedAction`, `ExecutedAction`, `Error`, and `Aborted` events live to the UI mid-step (`AgentEvent` channel raised to `128`).
+- **Zero-LLM Local Verification Predicates**: Added `expect_window`, `expect_text`, `expect_gone`, and ROI-diff/UIA-diff `expect_change` so multi-step plans verify outcomes locally without an extra LLM round-trip (with excluded-app and password-oracle protection).
+- **Zero-Alloc DXGI & Single-RPC UIA Bounds**: Added reusable `bgra_buf`, `scaled_buf`, and `bgr_buf` scratch buffers on `DxgiState` (eliminating ~6.5 MB/frame heap allocations), replaced uncached `FindAll` + per-match live RPCs with single-RPC `FindAllBuildCache` (`ControlType` + `BoundingRectangle`), filtered offscreen elements (`UIA_IsOffscreenPropertyId`), skipped stale STA bounds requests, distinguished cursor-only `CaptureOutcome::PointerOnly` frames from stalls, and used single-window `foreground_window_info()` for fast-path exclusion checks.
+- **Job-Object-Supervised UIA Subprocess**: Isolated Windows UIA snapshots in `zerodrag.exe --uia-worker` attached to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) with a `1100 ms` timeout and automatic restart so unresponsive third-party COM trees never deadlock the main loop.
+
+### Local LLMs, Slow Rigs & Token Accounting
+- **Configurable Idle-Resetting LLM Timeout**: Replaced hardcoded `10 s` planner and `60 s` total HTTP timeouts with `llm_timeout_secs` in **Settings → General** (`0` = auto: `30 s` cloud / `180 s` local/loopback; custom `10..=3600 s`, takes effect immediately). Both `reqwest::Client::read_timeout` and stream loops reset on every incoming `ContentDelta` or `ReasoningDelta`, and local timeouts no longer pile duplicate retry prompts onto a busy GPU.
+- **Exact Usage Accounting & Resilience**: Added per-stream usage capture for Anthropic (`input_tokens`, `cache_read_input_tokens`, `output_tokens`), OpenAI-compatible providers (`stream_options.include_usage` gated to supported providers), and Gemini (per-stream handles); terminated SSE immediately on inline error frames, bypassed proxies on loopback endpoints, raised recovery `max_tokens` (`256 → 1024`), and added `GUIDE_BROWSER` hints.
+
+### Security & Safety Hardening
+- **Expanded Guards & Abort Recovery**: Added release-where-pressed recovery for aborted mouse presses/drags, `WDA_EXCLUDEFROMCAPTURE` read-back verification (`GetWindowDisplayAffinity`) auto-hiding Dynamic Island on virtual/RDP adapters, fail-closed `verify_foreground_not_changed()` (including between `Click` and `Type` in `TypeElement`), trusted install-path checks (`is_trusted_install_path`) for `Tier1Low` `safe_apps`, refined `is_irreversible_control` matching, order-independent `Press` combos, `wait` clamped to `30 s`, abort-aware `step_delay_ms`, and strict fail-closed `password_rects` redaction.
+
+### Theme Studio, Dynamic Island 2.0 & Docs
+- **6 Themes + System, 8 Accents + Custom Hex Picker & Surface Controls**: Added `System` (live OS sync), `Midnight`, `Porcelain`, `OLED Black`, `Slate`, and `Warm Paper`; 8 AA-tuned accent swatches (`Default`, `Blue`, `Amber`, `Emerald`, `Violet`, `Rose`, `Cyan`, `Teal`) + custom `#hex` color picker with automatic contrast ink; `System` / `Clean Sans` / `Mono` fonts; `Rounded` / `Sharp` / `Soft` corner radius; and `Floating` / `Compact Pill` / `Hidden` dock styles.
+- **Dynamic Island 2.0**: Syncs live with active theme, accent, font, radius, and reduced motion; adds animated accent thinking shimmer, configurable position (`Top Center`, `Top Right`, `Bottom`, `Off`), and `Standard` / `Compact` sizing.
+- **MCP Setup Guide & Reorganized README**: Added `docs/mcp.md` for Claude Desktop, Cursor, and VS Code (closes #17) and reorganized `README.md`.
+
 ## [1.4.1] - 2026-12-25
 
 ### Security & Safety Hardening
