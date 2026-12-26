@@ -22,6 +22,12 @@ pub struct UserConfig {
     /// Idle LLM timeout in seconds (`0` = auto: 30s cloud, 180s local; `10..=3600` = custom).
     #[serde(default)]
     pub llm_timeout_secs: u64,
+    /// Dynamic Island anchor position (`top_center` | `top_right` | `bottom_center` | `off`).
+    #[serde(default = "default_island_position")]
+    pub island_position: String,
+    /// Dynamic Island pill size (`standard` | `compact`).
+    #[serde(default = "default_island_size")]
+    pub island_size: String,
     pub custom_aliases: BTreeMap<String, String>,
     pub app_notes: BTreeMap<String, String>,
     pub live_voice_enabled: bool,
@@ -39,6 +45,14 @@ pub struct UserConfig {
     pub excluded_apps: Vec<String>,
 }
 
+fn default_island_position() -> String {
+    "top_center".to_string()
+}
+
+fn default_island_size() -> String {
+    "standard".to_string()
+}
+
 impl Default for UserConfig {
     fn default() -> Self {
         Self {
@@ -54,6 +68,8 @@ impl Default for UserConfig {
             max_agent_steps: 20,
             step_delay_ms: 80,
             llm_timeout_secs: 0,
+            island_position: default_island_position(),
+            island_size: default_island_size(),
             custom_aliases: BTreeMap::new(),
             app_notes: BTreeMap::new(),
             live_voice_enabled: false,
@@ -265,6 +281,14 @@ fn normalize(mut cfg: UserConfig) -> UserConfig {
     if cfg.llm_timeout_secs != 0 {
         cfg.llm_timeout_secs = cfg.llm_timeout_secs.clamp(10, 3600);
     }
+    cfg.island_position = match cfg.island_position.trim().to_ascii_lowercase().as_str() {
+        "top_right" | "bottom_center" | "off" => cfg.island_position.trim().to_ascii_lowercase(),
+        _ => default_island_position(),
+    };
+    cfg.island_size = match cfg.island_size.trim().to_ascii_lowercase().as_str() {
+        "compact" => "compact".to_string(),
+        _ => default_island_size(),
+    };
     cfg.post_action_cooldown_ms = cfg.post_action_cooldown_ms.min(10000);
     if cfg.live_model.trim().is_empty() {
         cfg.live_model = UserConfig::default().live_model;
@@ -561,6 +585,8 @@ mod tests {
             max_agent_steps: 12,
             step_delay_ms: 250,
             llm_timeout_secs: 300,
+            island_position: "top_right".to_string(),
+            island_size: "compact".to_string(),
             custom_aliases: BTreeMap::new(),
             app_notes: BTreeMap::new(),
             live_voice_enabled: true,
@@ -633,5 +659,30 @@ mod tests {
             ..UserConfig::default()
         });
         assert_eq!(auto.llm_timeout_secs, 0);
+    }
+
+    #[test]
+    fn island_position_and_size_normalize_to_allowed_values() {
+        let valid = normalize(UserConfig {
+            island_position: "BOTTOM_CENTER".into(),
+            island_size: "COMPACT".into(),
+            ..UserConfig::default()
+        });
+        assert_eq!(valid.island_position, "bottom_center");
+        assert_eq!(valid.island_size, "compact");
+
+        let off = normalize(UserConfig {
+            island_position: "off".into(),
+            ..UserConfig::default()
+        });
+        assert_eq!(off.island_position, "off");
+
+        let invalid = normalize(UserConfig {
+            island_position: "floating_left".into(),
+            island_size: "giant".into(),
+            ..UserConfig::default()
+        });
+        assert_eq!(invalid.island_position, "top_center");
+        assert_eq!(invalid.island_size, "standard");
     }
 }

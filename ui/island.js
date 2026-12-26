@@ -11,6 +11,51 @@
   let confirmShownAt = 0;
   let pendingActionId = null;
 
+  function applyAppearance(cfg) {
+    if (!cfg) return;
+    const root = document.documentElement;
+    const theme = cfg.theme === "light" ? "light" : "dark";
+    const skin = cfg.skin || theme;
+    root.setAttribute("data-theme", theme);
+    root.setAttribute("data-skin", skin);
+    root.setAttribute("data-size", cfg.size === "compact" ? "compact" : "standard");
+    root.setAttribute("data-font", cfg.font || "system");
+    root.setAttribute("data-radius", cfg.radius || "rounded");
+    root.setAttribute("data-motion", cfg.motion === "reduced" ? "reduced" : "full");
+    const accent = cfg.accent || "default";
+    if (accent === "default") {
+      root.removeAttribute("data-accent");
+    } else {
+      root.setAttribute("data-accent", accent);
+      if (accent === "custom" && cfg.customAccent) {
+        root.style.setProperty("--custom-accent", cfg.customAccent);
+      }
+    }
+  }
+
+  function restoreAppearanceFromStorage() {
+    try {
+      const skinChoice = localStorage.getItem("zd.skin") || localStorage.getItem("zd.theme") || "dark";
+      const prefersDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)").matches : true;
+      const effectiveSkin = skinChoice === "system" ? (prefersDark ? "dark" : "light") : skinChoice;
+      const effectiveTheme = effectiveSkin === "light" || effectiveSkin === "paper" ? "light" : "dark";
+      applyAppearance({
+        theme: effectiveTheme,
+        skin: effectiveSkin,
+        accent: localStorage.getItem("zd.accent") || "default",
+        customAccent: localStorage.getItem("zd.customAccent") || "#6366f1",
+        font: localStorage.getItem("zd.font") || "system",
+        radius: localStorage.getItem("zd.radius") || "rounded",
+        motion: localStorage.getItem("zd.motion") || "full",
+        size: localStorage.getItem("zd.islandSize") || "standard",
+      });
+    } catch (_) {}
+  }
+
+  restoreAppearanceFromStorage();
+  window.addEventListener("storage", restoreAppearanceFromStorage);
+  window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener?.("change", restoreAppearanceFromStorage);
+
   function ensureVisible() {
     if (!shell) return;
     const wasHidden = shell.classList.contains("hiding");
@@ -87,6 +132,10 @@
   });
 
   if (listen) {
+    listen("zerodrag://island-appearance", (ev) => {
+      applyAppearance(ev.payload);
+    }).catch(() => {});
+
     listen("zerodrag://island-state", (ev) => {
       if (!shell) return;
       if (ev.payload === "hiding") {

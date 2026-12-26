@@ -104,26 +104,135 @@
       .replaceAll("'", "&#39;");
   }
 
-  // Persist & restore appearance preferences (legibility + density)
+  // Persist & restore appearance preferences (legibility + density + theme studio)
+  const systemDarkQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let currentIslandPosition = "top_center";
+  let currentIslandSize = "standard";
+
   function applyPref(attr, key, val) {
     document.documentElement.setAttribute(attr, val);
     localStorage.setItem(key, val);
   }
 
+  function contrastInkForHex(hex) {
+    const clean = String(hex || "").replace("#", "").trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return "#ffffff";
+    const r = parseInt(clean.slice(0, 2), 16) / 255;
+    const g = parseInt(clean.slice(2, 4), 16) / 255;
+    const b = parseInt(clean.slice(4, 6), 16) / 255;
+    const lin = (c) => (c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    return lum > 0.36 ? "#0b0e14" : "#ffffff";
+  }
+
+  function resolveSkin(skinChoice) {
+    const allowed = ["system", "dark", "light", "oled", "slate", "paper"];
+    const choice = allowed.includes(skinChoice) ? skinChoice : "dark";
+    if (choice === "system") {
+      const dark = systemDarkQuery ? systemDarkQuery.matches : true;
+      return { choice, effectiveSkin: dark ? "dark" : "light", effectiveTheme: dark ? "dark" : "light" };
+    }
+    const effectiveTheme = choice === "light" || choice === "paper" ? "light" : "dark";
+    return { choice, effectiveSkin: choice, effectiveTheme };
+  }
+
+  function syncIslandAppearance(overrides = {}) {
+    const skinChoice = localStorage.getItem("zd.skin") || localStorage.getItem("zd.theme") || "dark";
+    const resolved = resolveSkin(skinChoice);
+    const accent = localStorage.getItem("zd.accent") || "default";
+    const customAccent = localStorage.getItem("zd.customAccent") || "#6366f1";
+    const font = localStorage.getItem("zd.font") || "system";
+    const radius = localStorage.getItem("zd.radius") || "rounded";
+    const motion = localStorage.getItem("zd.motion") || "full";
+    const payload = {
+      theme: resolved.effectiveTheme,
+      skin: resolved.effectiveSkin,
+      accent,
+      customAccent,
+      customInk: contrastInkForHex(customAccent),
+      font,
+      radius,
+      motion,
+      position: overrides.position || currentIslandPosition,
+      size: overrides.size || currentIslandSize,
+    };
+    localStorage.setItem("zd.islandSize", payload.size);
+    localStorage.setItem("zd.islandPosition", payload.position);
+    if (invoke) {
+      invoke("sync_island_appearance", { payload }).catch(() => {});
+    }
+  }
+
+  function applySkinChoice(skinChoice, persist = true) {
+    const resolved = resolveSkin(skinChoice);
+    document.documentElement.setAttribute("data-theme", resolved.effectiveTheme);
+    document.documentElement.setAttribute("data-skin", resolved.effectiveSkin);
+    if (persist) {
+      localStorage.setItem("zd.skin", resolved.choice);
+      localStorage.setItem("zd.theme", resolved.effectiveTheme);
+    }
+    document.querySelectorAll(".theme-picker [data-skin]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.skin === resolved.choice);
+    });
+    syncIslandAppearance();
+  }
+
+  function applyAccentChoice(accent, customHex = null, persist = true) {
+    const customInput = document.getElementById("customAccentInput");
+    const customHexEl = document.getElementById("customAccentHex");
+    const customWrap = customInput?.closest(".accent-custom-wrap");
+    const hex = customHex || localStorage.getItem("zd.customAccent") || "#6366f1";
+    if (accent === "custom") {
+      document.documentElement.setAttribute("data-accent", "custom");
+      document.documentElement.style.setProperty("--custom-accent", hex);
+      document.documentElement.style.setProperty("--custom-accent-ink", contrastInkForHex(hex));
+    } else if (accent === "default") {
+      document.documentElement.removeAttribute("data-accent");
+    } else {
+      document.documentElement.setAttribute("data-accent", accent);
+    }
+    if (persist) {
+      localStorage.setItem("zd.accent", accent);
+      if (customHex) localStorage.setItem("zd.customAccent", hex);
+    }
+    if (customInput) customInput.value = hex;
+    if (customHexEl) customHexEl.textContent = hex.toLowerCase();
+    customWrap?.classList.toggle("active", accent === "custom");
+    document.querySelectorAll(".accent-swatch").forEach((b) => b.classList.toggle("active", b.dataset.accent === accent));
+    syncIslandAppearance();
+  }
+
+  function syncIslandButtons(pos, size) {
+    currentIslandPosition = pos || "top_center";
+    currentIslandSize = size || "standard";
+    document.querySelectorAll(".island-pos-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.islandPos === currentIslandPosition);
+    });
+    document.querySelectorAll(".island-size-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.islandSize === currentIslandSize);
+    });
+  }
+
   function restorePrefs() {
-    const theme = localStorage.getItem("zd.theme") || "dark";
+    const savedSkin = localStorage.getItem("zd.skin") || localStorage.getItem("zd.theme") || "dark";
     const contrast = localStorage.getItem("zd.contrast") || "normal";
     const density = localStorage.getItem("zd.density") || "comfortable";
     const motion = localStorage.getItem("zd.motion") || "full";
     const opacity = Number(localStorage.getItem("zd.opacity") || 100);
     const scale = localStorage.getItem("zd.scale") || "100";
     const accent = localStorage.getItem("zd.accent") || "default";
-    document.documentElement.setAttribute("data-theme", theme);
+    const customAccent = localStorage.getItem("zd.customAccent") || "#6366f1";
+    const font = localStorage.getItem("zd.font") || "system";
+    const radius = localStorage.getItem("zd.radius") || "rounded";
+    const dock = localStorage.getItem("zd.dock") || "floating";
     document.documentElement.setAttribute("data-contrast", contrast);
     document.documentElement.setAttribute("data-density", density);
     document.documentElement.setAttribute("data-motion", motion);
-    if (accent === "default") document.documentElement.removeAttribute("data-accent");
-    else document.documentElement.setAttribute("data-accent", accent);
+    document.documentElement.setAttribute("data-font", font);
+    document.documentElement.setAttribute("data-radius", radius);
+    document.documentElement.setAttribute("data-dock", dock);
+    applySkinChoice(savedSkin, false);
+    applyAccentChoice(accent, customAccent, false);
     const clampedOpacity = Number.isFinite(opacity) ? Math.min(100, Math.max(70, opacity)) : 100;
     document.documentElement.style.setProperty("--ui-opacity", (clampedOpacity / 100).toFixed(2));
     const scaleRatio = Math.min(1.25, Math.max(0.85, (Number(scale) || 100) / 100));
@@ -133,7 +242,13 @@
     if (opInput) opInput.value = String(clampedOpacity);
     if (opVal) opVal.textContent = `${clampedOpacity}%`;
     document.querySelectorAll(".scale-btn").forEach((b) => b.classList.toggle("active", b.dataset.scale === scale));
-    document.querySelectorAll(".accent-swatch").forEach((b) => b.classList.toggle("active", b.dataset.accent === accent));
+    document.querySelectorAll(".font-btn").forEach((b) => b.classList.toggle("active", b.dataset.font === font));
+    document.querySelectorAll(".radius-btn").forEach((b) => b.classList.toggle("active", b.dataset.radius === radius));
+    document.querySelectorAll(".dock-style-btn").forEach((b) => b.classList.toggle("active", b.dataset.dock === dock));
+    syncIslandButtons(
+      localStorage.getItem("zd.islandPosition") || "top_center",
+      localStorage.getItem("zd.islandSize") || "standard",
+    );
     if (localStorage.getItem("zd.onboarded") === "1") {
       document.getElementById("onboardingCard")?.classList.add("hidden");
     }
@@ -141,6 +256,12 @@
     document.getElementById("densityToggleBtn").textContent = density === "compact" ? "Compact" : "Comfortable";
     document.getElementById("motionToggleBtn").textContent = motion === "reduced" ? "Reduced" : "Full";
   }
+
+  systemDarkQuery?.addEventListener?.("change", () => {
+    if ((localStorage.getItem("zd.skin") || "dark") === "system") {
+      applySkinChoice("system", false);
+    }
+  });
 
   // Resting-center raised-cosine dock magnification
   function initDockMagnification() {
@@ -806,11 +927,11 @@
     // Appearance toggles
     document.getElementById("themeToggleBtn").addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      applyPref("data-theme", "zd.theme", next);
+      applySkinChoice(next, true);
     });
     document.querySelectorAll(".theme-picker [data-skin]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        applyPref("data-theme", "zd.theme", btn.dataset.skin === "light" ? "light" : "dark");
+        applySkinChoice(btn.dataset.skin || "dark", true);
       });
     });
     document.getElementById("contrastToggleBtn").addEventListener("click", (e) => {
@@ -827,6 +948,7 @@
       const next = document.documentElement.getAttribute("data-motion") === "reduced" ? "full" : "reduced";
       applyPref("data-motion", "zd.motion", next);
       e.target.textContent = next === "reduced" ? "Reduced" : "Full";
+      syncIslandAppearance();
     });
 
     // Dock & Ctrl+1..5 navigation
@@ -1498,6 +1620,14 @@
         if (cfgStepDelayMs) cfgStepDelayMs.value = loadedUserConfig.step_delay_ms ?? 80;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
         if (cfgLlmTimeoutSecs) cfgLlmTimeoutSecs.value = loadedUserConfig.llm_timeout_secs ?? 0;
+        syncIslandButtons(
+          loadedUserConfig.island_position || "top_center",
+          loadedUserConfig.island_size || "standard",
+        );
+        syncIslandAppearance({
+          position: currentIslandPosition,
+          size: currentIslandSize,
+        });
         syncPermissionButtons(loadedUserConfig.permission_mode || "auto");
         if (cfgExcludedApps) {
           cfgExcludedApps.value = (loadedUserConfig.excluded_apps || []).join("\n");
@@ -1565,6 +1695,8 @@
         step_delay_ms: Number.isFinite(stepDelay) ? stepDelay : (base.step_delay_ms ?? 80),
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
         llm_timeout_secs: llmTimeoutSecs,
+        island_position: currentIslandPosition,
+        island_size: currentIslandSize,
         permission_mode: currentPermissionMode,
         excluded_apps: cfgExcludedApps ? parseLineList(cfgExcludedApps.value) : (base.excluded_apps || []),
         app_notes: parsedNotes.map,
@@ -1957,11 +2089,56 @@
 
     document.querySelectorAll(".accent-swatch").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const a = btn.dataset.accent || "default";
-        if (a === "default") document.documentElement.removeAttribute("data-accent");
-        else document.documentElement.setAttribute("data-accent", a);
-        localStorage.setItem("zd.accent", a);
-        document.querySelectorAll(".accent-swatch").forEach((b) => b.classList.toggle("active", b === btn));
+        applyAccentChoice(btn.dataset.accent || "default", null, true);
+      });
+    });
+
+    const customAccentInput = document.getElementById("customAccentInput");
+    customAccentInput?.addEventListener("input", () => {
+      applyAccentChoice("custom", customAccentInput.value, true);
+    });
+
+    document.querySelectorAll(".font-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const font = btn.dataset.font || "system";
+        applyPref("data-font", "zd.font", font);
+        document.querySelectorAll(".font-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        syncIslandAppearance();
+      });
+    });
+
+    document.querySelectorAll(".radius-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const radius = btn.dataset.radius || "rounded";
+        applyPref("data-radius", "zd.radius", radius);
+        document.querySelectorAll(".radius-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        syncIslandAppearance();
+      });
+    });
+
+    document.querySelectorAll(".dock-style-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const dock = btn.dataset.dock || "floating";
+        applyPref("data-dock", "zd.dock", dock);
+        document.querySelectorAll(".dock-style-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+
+    document.querySelectorAll(".island-pos-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pos = btn.dataset.islandPos || "top_center";
+        syncIslandButtons(pos, currentIslandSize);
+        syncIslandAppearance({ position: pos, size: currentIslandSize });
+        saveUserConfigNow("Saved");
+      });
+    });
+
+    document.querySelectorAll(".island-size-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sz = btn.dataset.islandSize || "standard";
+        syncIslandButtons(currentIslandPosition, sz);
+        syncIslandAppearance({ position: currentIslandPosition, size: sz });
+        saveUserConfigNow("Saved");
       });
     });
 

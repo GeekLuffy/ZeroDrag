@@ -269,12 +269,80 @@ fn get_user_config() -> crate::config::UserConfig {
     crate::config::load_user_config()
 }
 
+fn position_island_window(island: &tauri::WebviewWindow, position: &str, size: &str) {
+    let (logical_w, logical_h) = if size == "compact" {
+        (320.0_f64, 44.0_f64)
+    } else {
+        (420.0_f64, 56.0_f64)
+    };
+    let _ = island.set_size(tauri::LogicalSize::new(logical_w, logical_h));
+    let mon = island
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| island.primary_monitor().ok().flatten());
+    if let Some(monitor) = mon {
+        let scale = monitor.scale_factor().max(1.0);
+        let mon_pos = monitor.position();
+        let mon_size = monitor.size();
+        let island_w = (logical_w * scale).round() as i32;
+        let island_h = (logical_h * scale).round() as i32;
+        let pad_x = (16.0 * scale).round() as i32;
+        let pad_top = (12.0 * scale).round() as i32;
+        let pad_bottom = (64.0 * scale).round() as i32;
+        let centered_x = mon_pos.x + ((mon_size.width as i32 - island_w) / 2).max(0);
+        let (x, y) = match position {
+            "top_right" => (
+                mon_pos.x + (mon_size.width as i32 - island_w - pad_x).max(0),
+                mon_pos.y + pad_top,
+            ),
+            "bottom_center" => (
+                centered_x,
+                mon_pos.y + (mon_size.height as i32 - island_h - pad_bottom).max(0),
+            ),
+            _ => (centered_x, mon_pos.y + pad_top),
+        };
+        let _ = island.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+#[tauri::command]
+async fn sync_island_appearance(
+    payload: serde_json::Value,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let cfg = config::load_user_config();
+    let position = payload
+        .get("position")
+        .and_then(|v| v.as_str())
+        .unwrap_or(cfg.island_position.as_str())
+        .to_string();
+    let size = payload
+        .get("size")
+        .and_then(|v| v.as_str())
+        .unwrap_or(cfg.island_size.as_str())
+        .to_string();
+    let _ = app.emit_to("island", "zerodrag://island-appearance", payload);
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(island) = h.get_webview_window("island") {
+            if position == "off" {
+                let _ = island.hide();
+            } else {
+                position_island_window(&island, &position, &size);
+            }
+        }
+    });
+    Ok(())
+}
+
 #[tauri::command]
 async fn save_user_config(
     mut config: crate::config::UserConfig,
     state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let saved_timeout = blocking(move || {
+    let (saved_timeout, island_pos, island_size) = blocking(move || {
         config::update_config(|saved| {
             config.model_provider = saved.model_provider.clone();
             config.fast_model = saved.fast_model.clone();
@@ -285,10 +353,25 @@ async fn save_user_config(
         })?;
         zerodrag_core::set_active_permission_mode(config.permission_mode);
         crate::config::set_auto_startup(config.auto_startup)?;
-        Ok(config::load_user_config().llm_timeout_secs)
+        let fresh = config::load_user_config();
+        Ok((
+            fresh.llm_timeout_secs,
+            fresh.island_position,
+            fresh.island_size,
+        ))
     })
     .await?;
     state.planner_config.write().await.request_timeout_secs = saved_timeout;
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(island) = h.get_webview_window("island") {
+            if island_pos == "off" {
+                let _ = island.hide();
+            } else {
+                position_island_window(&island, &island_pos, &island_size);
+            }
+        }
+    });
     Ok(())
 }
 
@@ -1137,6 +1220,7 @@ fn run_gui() {
             get_bootstrap_state,
             get_user_config,
             save_user_config,
+            sync_island_appearance,
             list_routines,
             delete_routine,
             save_routine,
@@ -1277,6 +1361,7 @@ fn run_gui() {
                         // Show Dynamic Island for all live activity (even when the main window is
                         // open & focused), and smoothly auto-hide once idle so it never lingers.
                         if bridge_handle.get_webview_window("island").is_some() {
+                            let island_cfg = config::load_user_config();
                             let is_confirm = matches!(ev, UiEvent::Confirm { .. });
                             let is_idle_status = matches!(&ev, UiEvent::Status { message } if {
                                 let m = message.trim().to_ascii_lowercase();
@@ -1303,7 +1388,17 @@ fn run_gui() {
                                 .get_webview_window("island")
                                 .and_then(|w| w.is_visible().ok())
                                 .unwrap_or(false);
-                            if is_planning_capture && !bridge_island_excluded.load(Ordering::SeqCst) {
+                            if island_cfg.island_position == "off" {
+                                if is_actually_visible {
+                                    let h = bridge_handle.clone();
+                                    let _ = bridge_handle.run_on_main_thread(move || {
+                                        if let Some(island) = h.get_webview_window("island") {
+                                            let _ = island.hide();
+                                        }
+                                    });
+                                }
+                                hide_after = None;
+                            } else if is_planning_capture && !bridge_island_excluded.load(Ordering::SeqCst) {
                                 // Virtual display adapter failed WDA_EXCLUDEFROMCAPTURE read-back:
                                 // auto-hide overlay during capture so it never leaks into screenshots.
                                 let h = bridge_handle.clone();
@@ -1317,26 +1412,11 @@ fn run_gui() {
                             } else {
                                 island_gen.fetch_add(1, Ordering::SeqCst);
                                 let h = bridge_handle.clone();
+                                let pos = island_cfg.island_position.clone();
+                                let sz = island_cfg.island_size.clone();
                                 let _ = bridge_handle.run_on_main_thread(move || {
                                     if let Some(island) = h.get_webview_window("island") {
-                                        let mon =
-                                            island.current_monitor().ok().flatten().or_else(|| {
-                                                island.primary_monitor().ok().flatten()
-                                            });
-                                        if let Some(monitor) = mon {
-                                            let scale = monitor.scale_factor().max(1.0);
-                                            let mon_pos = monitor.position();
-                                            let mon_size = monitor.size();
-                                            let island_w = island
-                                                .outer_size()
-                                                .map(|s| s.width as i32)
-                                                .unwrap_or((420.0 * scale) as i32);
-                                            let x = mon_pos.x
-                                                + ((mon_size.width as i32 - island_w) / 2).max(0);
-                                            let y = mon_pos.y + (12.0 * scale) as i32;
-                                            let _ = island
-                                                .set_position(tauri::PhysicalPosition::new(x, y));
-                                        }
+                                        position_island_window(&island, &pos, &sz);
                                         let _ = island.set_always_on_top(true);
                                         let _ = island.show();
                                         let _ = h.emit("zerodrag://island-state", "show");
@@ -1358,13 +1438,11 @@ fn run_gui() {
                 })
                 .expect("failed to spawn ui bridge");
 
-            if let Some(island) = app.get_webview_window("island")
-                && let Ok(Some(monitor)) = island.current_monitor()
-            {
-                let scale = monitor.scale_factor().max(1.0);
-                let logical_w = (monitor.size().width as f64) / scale;
-                let x = ((logical_w - 420.0) / 2.0).max(0.0);
-                let _ = island.set_position(tauri::LogicalPosition::new(x, 14.0));
+            if let Some(island) = app.get_webview_window("island") {
+                let init_cfg = config::load_user_config();
+                if init_cfg.island_position != "off" {
+                    position_island_window(&island, &init_cfg.island_position, &init_cfg.island_size);
+                }
             }
 
             let show_item = MenuItem::with_id(app, "show", "Show ZeroDrag", true, None::<&str>)?;
