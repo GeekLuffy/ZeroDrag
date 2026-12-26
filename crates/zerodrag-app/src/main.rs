@@ -1153,36 +1153,59 @@ fn run_gui() {
             let mut prev = false;
             #[cfg(windows)]
             let mut async_latched = false;
+            #[cfg(windows)]
+            let mut stale_hook_ticks: u8 = 0;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(25));
                 let hook_held = ptt_safety.is_ptt_held();
                 #[cfg(windows)]
                 let held = {
                     let async_held = zerodrag_win::hooks::is_rctrl_down();
-                    if async_held && !hook_held {
-                        ptt_safety.record_ptt_key(true);
-                        async_latched = true;
-                    } else if !async_held && async_latched {
+                    if async_held {
+                        stale_hook_ticks = 0;
+                        if !hook_held {
+                            ptt_safety.record_ptt_key(true);
+                            async_latched = true;
+                        }
+                    } else if async_latched {
                         ptt_safety.record_ptt_key(false);
                         async_latched = false;
+                        stale_hook_ticks = 0;
+                    } else if hook_held {
+                        // Recover from missed WM_KEYUP (e.g. window hide/focus/elevation shift).
+                        stale_hook_ticks = stale_hook_ticks.saturating_add(1);
+                        if stale_hook_ticks >= 4 {
+                            ptt_safety.record_ptt_key(false);
+                            stale_hook_ticks = 0;
+                        }
+                    } else {
+                        stale_hook_ticks = 0;
                     }
-                    hook_held || async_held
+                    ptt_safety.is_ptt_held() || async_held
                 };
                 #[cfg(not(windows))]
                 let held = hook_held;
                 if held && !prev {
+                    ptt_safety.ptt_seen_by_audio.store(false, Ordering::SeqCst);
                     let _ = ptt_ui_tx.send(UiEvent::Status {
                         message: "PTT: listening (release Right Ctrl)...".to_string(),
                     });
-                } else if !held && prev && !ptt_has_mic {
-                    let _ = ptt_ui_tx.send(UiEvent::Status {
-                        message: if ptt_voice_enabled.load(Ordering::SeqCst) {
-                            "Listening..."
-                        } else {
-                            "Ready"
-                        }
-                        .to_string(),
-                    });
+                } else if !held && prev {
+                    // If no mic is active or the audio loop never sampled this PTT hold
+                    // (e.g. brief first-time tap or cold audio start), clear the island status
+                    // immediately so it never stays stuck on "PTT: listening...".
+                    let audio_saw_hold =
+                        ptt_has_mic && ptt_safety.ptt_seen_by_audio.swap(false, Ordering::SeqCst);
+                    if !audio_saw_hold {
+                        let _ = ptt_ui_tx.send(UiEvent::Status {
+                            message: if ptt_voice_enabled.load(Ordering::SeqCst) {
+                                "Listening..."
+                            } else {
+                                "Ready"
+                            }
+                            .to_string(),
+                        });
+                    }
                 }
                 prev = held;
             }

@@ -68,6 +68,7 @@ pub struct SafetyHookState {
     pub user_takeover: AtomicBool,
     pub agent_driving: AtomicBool,
     pub ptt_held: AtomicBool,
+    pub ptt_seen_by_audio: AtomicBool,
     abort_reason: AtomicU8,
     abort_gen: AtomicU64,
     approval_down: AtomicBool,
@@ -153,6 +154,7 @@ impl SafetyHookState {
             .store(AbortReason::None as u8, Ordering::SeqCst);
         self.user_takeover.store(false, Ordering::SeqCst);
         self.ptt_held.store(false, Ordering::SeqCst);
+        self.ptt_seen_by_audio.store(false, Ordering::SeqCst);
         self.esc_down.store(false, Ordering::SeqCst);
         self.last_esc_ms.store(0, Ordering::SeqCst);
     }
