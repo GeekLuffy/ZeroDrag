@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -128,6 +129,15 @@ pub struct ChatCompletionRequest {
     pub max_tokens: Option<u32>,
 }
 
+pub type EventStream = Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenAiUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SseChunkEvent {
     ContentDelta(String),
@@ -140,7 +150,27 @@ struct ChatCompletionChunk {
     #[serde(default)]
     choices: Vec<ChunkChoice>,
     #[serde(default)]
+    usage: Option<ChunkUsage>,
+    #[serde(default)]
     error: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChunkUsage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+    #[serde(default)]
+    prompt_tokens_details: Option<PromptTokensDetails>,
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -154,25 +184,24 @@ struct ChunkDelta {
     reasoning_content: Option<String>,
 }
 
-/// Parses a single SSE line from an OpenAI-compatible `/chat/completions` stream.
-pub fn parse_sse_line(
+fn parse_sse_line_with_usage(
     line: &str,
     api_key: Option<&str>,
-) -> Result<Vec<SseChunkEvent>, ProviderError> {
+) -> Result<(Vec<SseChunkEvent>, Option<OpenAiUsage>), ProviderError> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with(':') {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
 
     let Some(data) = trimmed.strip_prefix("data:") else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let payload = data.trim();
     if payload.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     if payload == "[DONE]" {
-        return Ok(vec![SseChunkEvent::Done]);
+        return Ok((vec![SseChunkEvent::Done], None));
     }
 
     let chunk: ChatCompletionChunk = serde_json::from_str(payload)
@@ -186,6 +215,24 @@ pub fn parse_sse_line(
             .unwrap_or_else(|| err_val.to_string());
         return Err(ProviderError::Transport(sanitize_error(&msg, api_key)));
     }
+
+    let usage = chunk.usage.and_then(|u| {
+        let cached_tokens = u
+            .prompt_tokens_details
+            .map(|d| d.cached_tokens)
+            .filter(|&v| v > 0)
+            .or(u.prompt_cache_hit_tokens)
+            .unwrap_or(0);
+        if u.prompt_tokens == 0 && u.completion_tokens == 0 && cached_tokens == 0 {
+            None
+        } else {
+            Some(OpenAiUsage {
+                prompt_tokens: u.prompt_tokens,
+                completion_tokens: u.completion_tokens,
+                cached_tokens,
+            })
+        }
+    });
 
     let mut events = Vec::new();
     for choice in chunk.choices {
@@ -203,7 +250,25 @@ pub fn parse_sse_line(
         }
     }
 
-    Ok(events)
+    Ok((events, usage))
+}
+
+/// Parses a single SSE line from an OpenAI-compatible `/chat/completions` stream.
+pub fn parse_sse_line(
+    line: &str,
+    api_key: Option<&str>,
+) -> Result<Vec<SseChunkEvent>, ProviderError> {
+    parse_sse_line_with_usage(line, api_key).map(|(events, _)| events)
+}
+
+fn supports_stream_usage_options(kind: &ProviderKind) -> bool {
+    matches!(
+        kind,
+        ProviderKind::OpenAi
+            | ProviderKind::DeepSeek
+            | ProviderKind::OpenRouter
+            | ProviderKind::Qwen
+    )
 }
 
 fn is_loopback_url(url: &str) -> bool {
@@ -353,6 +418,8 @@ impl OpenAiCompatClient {
         system_prompt: &str,
         user_prompt: &str,
         jpeg_bytes: &[u8],
+        max_tokens: u32,
+        include_usage: bool,
     ) -> serde_json::Value {
         let mut messages = Vec::with_capacity(2);
         if !system_prompt.is_empty() {
@@ -386,22 +453,24 @@ impl OpenAiCompatClient {
             "content": user_content,
         }));
 
-        serde_json::json!({
+        let mut payload = serde_json::json!({
             "model": self.model,
             "messages": messages,
             "stream": true,
             "temperature": 0.0,
-            "max_tokens": 256,
-        })
+            "max_tokens": max_tokens,
+        });
+        if include_usage && supports_stream_usage_options(&self.kind) {
+            payload["stream_options"] = serde_json::json!({ "include_usage": true });
+        }
+        payload
     }
 
-    async fn stream_json_request<T: Serialize + ?Sized>(
+    async fn stream_json_request_with_usage<T: Serialize + ?Sized>(
         &self,
         payload: &T,
-    ) -> Result<
-        Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
+    ) -> Result<(EventStream, Arc<Mutex<Option<OpenAiUsage>>>), ProviderError> {
+        let usage = Arc::new(Mutex::new(None));
         let headers = self.build_headers()?;
         let request = self
             .http
@@ -431,22 +500,44 @@ impl OpenAiCompatClient {
             )));
         }
 
-        Ok(Box::pin(SseEventStream::new(
-            response.bytes_stream(),
-            api_key,
-        )))
+        Ok((
+            Box::pin(SseEventStream::new(
+                response.bytes_stream(),
+                api_key,
+                Arc::clone(&usage),
+            )),
+            usage,
+        ))
+    }
+
+    async fn stream_json_request<T: Serialize + ?Sized>(
+        &self,
+        payload: &T,
+    ) -> Result<EventStream, ProviderError> {
+        self.stream_json_request_with_usage(payload)
+            .await
+            .map(|(stream, _)| stream)
     }
 
     pub async fn stream_chat(
         &self,
         payload: &ChatCompletionRequest,
-    ) -> Result<
-        Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
+    ) -> Result<EventStream, ProviderError> {
         let mut streaming_payload = payload.clone();
         streaming_payload.stream = true;
         self.stream_json_request(&streaming_payload).await
+    }
+
+    pub async fn stream_line_with_image_with_usage(
+        &self,
+        system_prompt: &str,
+        user_prompt: &str,
+        jpeg_bytes: &[u8],
+        max_tokens: u32,
+    ) -> Result<(EventStream, Arc<Mutex<Option<OpenAiUsage>>>), ProviderError> {
+        let payload =
+            self.build_multimodal_payload(system_prompt, user_prompt, jpeg_bytes, max_tokens, true);
+        self.stream_json_request_with_usage(&payload).await
     }
 
     pub async fn stream_line_with_image(
@@ -454,11 +545,9 @@ impl OpenAiCompatClient {
         system_prompt: &str,
         user_prompt: &str,
         jpeg_bytes: &[u8],
-    ) -> Result<
-        Pin<Box<dyn Stream<Item = Result<SseChunkEvent, ProviderError>> + Send>>,
-        ProviderError,
-    > {
-        let payload = self.build_multimodal_payload(system_prompt, user_prompt, jpeg_bytes);
+    ) -> Result<EventStream, ProviderError> {
+        let payload =
+            self.build_multimodal_payload(system_prompt, user_prompt, jpeg_bytes, 256, false);
         self.stream_json_request(&payload).await
     }
 
@@ -471,7 +560,8 @@ impl OpenAiCompatClient {
         user_prompt: &str,
         jpeg_bytes: &[u8],
     ) -> Result<String, ProviderError> {
-        let payload = self.build_multimodal_payload(system_prompt, user_prompt, jpeg_bytes);
+        let payload =
+            self.build_multimodal_payload(system_prompt, user_prompt, jpeg_bytes, 256, false);
         let mut stream = self.stream_json_request(&payload).await?;
         let mut content = String::new();
 
@@ -538,24 +628,31 @@ struct SseEventStream<S> {
     inner: S,
     buffer: Vec<u8>,
     api_key: Option<String>,
+    usage: Arc<Mutex<Option<OpenAiUsage>>>,
     pending: VecDeque<Result<SseChunkEvent, ProviderError>>,
     finished: bool,
 }
 
 impl<S> SseEventStream<S> {
-    fn new(inner: S, api_key: Option<String>) -> Self {
+    fn new(inner: S, api_key: Option<String>, usage: Arc<Mutex<Option<OpenAiUsage>>>) -> Self {
         Self {
             inner,
             buffer: Vec::new(),
             api_key,
+            usage,
             pending: VecDeque::new(),
             finished: false,
         }
     }
 
     fn push_line(&mut self, line: &str) {
-        match parse_sse_line(line, self.api_key.as_deref()) {
-            Ok(events) => {
+        match parse_sse_line_with_usage(line, self.api_key.as_deref()) {
+            Ok((events, usage)) => {
+                if let Some(u) = usage
+                    && let Ok(mut guard) = self.usage.lock()
+                {
+                    *guard = Some(u);
+                }
                 for ev in events {
                     let is_done = ev == SseChunkEvent::Done;
                     self.pending.push_back(Ok(ev));
@@ -741,7 +838,7 @@ mod tests {
             )),
         ];
 
-        let mut sse = SseEventStream::new(stream::iter(chunks), None);
+        let mut sse = SseEventStream::new(stream::iter(chunks), None, Arc::new(Mutex::new(None)));
         let mut collected = Vec::new();
         while let Some(ev) = sse.next().await {
             collected.push(ev.unwrap());
@@ -754,6 +851,42 @@ mod tests {
                 SseChunkEvent::ContentDelta("done!".to_string()),
                 SseChunkEvent::Done,
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sse_event_stream_captures_usage_chunk() {
+        let chunks: Vec<Result<Bytes, reqwest::Error>> = vec![
+            Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"click #2\"}}],\"usage\":null}\n\n",
+            )),
+            Ok(Bytes::from_static(
+                b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":310,\"completion_tokens\":22,\"prompt_tokens_details\":{\"cached_tokens\":128}}}\n\n",
+            )),
+            Ok(Bytes::from_static(b"data: [DONE]\n\n")),
+        ];
+
+        let usage = Arc::new(Mutex::new(None));
+        let mut sse = SseEventStream::new(stream::iter(chunks), None, Arc::clone(&usage));
+        let mut collected = Vec::new();
+        while let Some(ev) = sse.next().await {
+            collected.push(ev.unwrap());
+        }
+
+        assert_eq!(
+            collected,
+            vec![
+                SseChunkEvent::ContentDelta("click #2".to_string()),
+                SseChunkEvent::Done,
+            ]
+        );
+        assert_eq!(
+            *usage.lock().unwrap(),
+            Some(OpenAiUsage {
+                prompt_tokens: 310,
+                completion_tokens: 22,
+                cached_tokens: 128,
+            })
         );
     }
 
@@ -770,9 +903,11 @@ mod tests {
     fn serializes_multimodal_image_payload_and_empty_fallback() {
         let client = OpenAiCompatClient::new(ProviderKind::Ollama, None, "llava").unwrap();
         let img = b"\xff\xd8\xff\xe0test";
-        let payload = client.build_multimodal_payload("sys prompt", "what is this?", img);
+        let payload =
+            client.build_multimodal_payload("sys prompt", "what is this?", img, 256, true);
         assert_eq!(payload["model"], "llava");
         assert_eq!(payload["stream"], true);
+        assert!(payload.get("stream_options").is_none());
         assert_eq!(payload["messages"][0]["role"], "system");
         assert_eq!(payload["messages"][0]["content"], "sys prompt");
         assert_eq!(payload["messages"][1]["role"], "user");
@@ -787,8 +922,30 @@ mod tests {
             format!("data:image/jpeg;base64,{}", BASE64.encode(img))
         );
 
-        let text_only = client.build_multimodal_payload("", "plain text", &[]);
+        let text_only = client.build_multimodal_payload("", "plain text", &[], 1024, true);
+        assert_eq!(text_only["max_tokens"], 1024);
         assert_eq!(text_only["messages"].as_array().unwrap().len(), 1);
         assert_eq!(text_only["messages"][0]["content"], "plain text");
+
+        for kind in [
+            ProviderKind::OpenAi,
+            ProviderKind::DeepSeek,
+            ProviderKind::OpenRouter,
+            ProviderKind::Qwen,
+        ] {
+            let cloud = OpenAiCompatClient::new(kind, Some("sk-test".into()), "m").unwrap();
+            let p = cloud.build_multimodal_payload("", "hi", &[], 256, true);
+            assert_eq!(p["stream_options"]["include_usage"], true);
+        }
+        for kind in [
+            ProviderKind::Ollama,
+            ProviderKind::LmStudio,
+            ProviderKind::Vllm,
+            ProviderKind::OpenAiCompatible,
+        ] {
+            let local = OpenAiCompatClient::new(kind, None, "m").unwrap();
+            let p = local.build_multimodal_payload("", "hi", &[], 256, true);
+            assert!(p.get("stream_options").is_none());
+        }
     }
 }

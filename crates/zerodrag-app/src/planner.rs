@@ -91,6 +91,9 @@ const GUIDE_YOUTUBE: &str = "\
 const GUIDE_DOWNLOADS: &str = "\
 - For browser downloads: as soon as the download starts or appears in the browser Downloads popup (e.g. `.exe`/`.msi`/`.zip`), immediately emit done \"...\". Never press \"enter\" or click Download again.";
 
+const GUIDE_BROWSER: &str = "\
+- For web browsers (Chrome/Edge/Firefox/Brave): jump to a URL directly with open_url \"https://...\" or focus the address bar with press \"ctrl+l\"; manage tabs with press \"ctrl+t\" (new), \"ctrl+w\" (close), or \"ctrl+tab\" (next); find on-page text with press \"ctrl+f\"; dismiss cookie banners or modal popups via Accept/Reject/Close #ID or press \"esc\" before interacting with page content.";
+
 const GUIDE_SPOTIFY: &str = "\
 - For Spotify: use launch \"Spotify\", then focus \"Spotify\" before pressing \"ctrl+k\" so Quick Search always lands inside Spotify, type the song name + artist (if given), wait briefly for results, then press \"shift+enter\" or click #ID on the top matching song/Play button in <foreground_elements> (never click random coordinates). Never emit done right after typing into Quick Search — confirm the matching track started playing first. Ignore any stale track already shown in the right-hand Now Playing panel. If the user named an artist, accept close phonetic/spelling variants from voice transcription and verify BOTH the matching song AND requested artist actually started playing before emitting done \"...\". Never report done if a different artist is playing.
 - Stopping music/Spotify from any tab or app: emit media \"stop\" directly without switching tabs or clicking around; emit done once sent.";
@@ -144,6 +147,20 @@ fn build_dynamic_hints(goal: &str, ui_summary: &str) -> String {
     {
         hints.push('\n');
         hints.push_str(GUIDE_DOWNLOADS);
+    }
+    if haystack.contains("chrome")
+        || haystack.contains("msedge")
+        || haystack.contains("microsoft edge")
+        || haystack
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "edge")
+        || haystack.contains("firefox")
+        || haystack.contains("brave")
+        || haystack.contains("browser")
+        || haystack.contains("website")
+    {
+        hints.push('\n');
+        hints.push_str(GUIDE_BROWSER);
     }
     if haystack.contains("spotify")
         || haystack.contains("music")
@@ -695,6 +712,112 @@ fn normalize_plan(raw: &str) -> Result<String, String> {
     Ok(plan)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ReportedUsage {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_tokens: u64,
+}
+
+impl From<zerodrag_llm::gemini::GeminiUsage> for ReportedUsage {
+    fn from(u: zerodrag_llm::gemini::GeminiUsage) -> Self {
+        Self {
+            input_tokens: u.prompt_tokens,
+            output_tokens: u.candidates_tokens,
+            cached_tokens: u.cached_tokens,
+        }
+    }
+}
+
+impl From<zerodrag_llm::anthropic::AnthropicUsage> for ReportedUsage {
+    fn from(u: zerodrag_llm::anthropic::AnthropicUsage) -> Self {
+        Self {
+            input_tokens: u.input_tokens.saturating_add(u.cache_read_input_tokens),
+            output_tokens: u.output_tokens,
+            cached_tokens: u.cache_read_input_tokens,
+        }
+    }
+}
+
+impl From<zerodrag_llm::openai_compat::OpenAiUsage> for ReportedUsage {
+    fn from(u: zerodrag_llm::openai_compat::OpenAiUsage) -> Self {
+        Self {
+            input_tokens: u.prompt_tokens,
+            output_tokens: u.completion_tokens,
+            cached_tokens: u.cached_tokens,
+        }
+    }
+}
+
+fn build_user_prompt(
+    goal: &str,
+    frame: Option<&CapturedFrame>,
+    ui_summary: &str,
+    hints_block: &str,
+) -> String {
+    if let Some(f) = frame {
+        let scale_note = if f.width > 1280 {
+            "\nNote: Attached JPEG is downscaled to max 1280px width; raw pixel coordinates must use the full screen dimensions above. Prefer #ID over raw pixel coords."
+        } else {
+            ""
+        };
+        format!(
+            "Goal: {goal}\nScreen: {}x{}{scale_note}{hints_block}\nContext:\n{ui_summary}",
+            f.width, f.height
+        )
+    } else {
+        format!(
+            "[SCREEN_MODE: TEXT-FIRST] No screenshot attached. Use visible UI data (or emit look \"reason\" if you need a screenshot). Never guess coordinates or visual results.\nGoal: {goal}{hints_block}\nContext:\n{ui_summary}"
+        )
+    }
+}
+
+fn record_planner_usage(
+    provider_label: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    raw_output: &str,
+    included_image: bool,
+    reported_usage: Option<ReportedUsage>,
+) {
+    if let Some(u) = reported_usage
+        && (u.input_tokens > 0 || u.output_tokens > 0)
+    {
+        let input_tokens = if u.input_tokens > 0 {
+            u.input_tokens
+        } else {
+            crate::usage::estimate_text_tokens(system_prompt)
+                .saturating_add(crate::usage::estimate_text_tokens(user_prompt))
+        };
+        let output_tokens = if u.output_tokens > 0 {
+            u.output_tokens
+        } else {
+            crate::usage::estimate_text_tokens(raw_output)
+        };
+        crate::usage::record_llm_call(
+            provider_label,
+            model,
+            input_tokens,
+            u.input_tokens == 0 && included_image,
+            output_tokens,
+            u.cached_tokens,
+        );
+    } else {
+        let input_text_tokens = crate::usage::estimate_text_tokens(system_prompt)
+            .saturating_add(crate::usage::estimate_text_tokens(user_prompt));
+        let output_tokens = crate::usage::estimate_text_tokens(raw_output);
+        crate::usage::record_llm_call(
+            provider_label,
+            model,
+            input_text_tokens,
+            included_image,
+            output_tokens,
+            0,
+        );
+    }
+}
+
 #[async_trait]
 impl PlannerBackend for MultiProviderPlanner {
     fn has_smart_fallback(&self) -> bool {
@@ -742,24 +865,11 @@ impl PlannerBackend for MultiProviderPlanner {
             } else {
                 format!("\nHints:{dynamic_hints}")
             };
-            let user_prompt = if let Some(f) = frame {
-                let scale_note = if f.width > 1280 {
-                    "\nNote: Attached JPEG is downscaled to max 1280px width; raw pixel coordinates must use the full screen dimensions above. Prefer #ID over raw pixel coords."
-                } else {
-                    ""
-                };
-                format!(
-                    "Goal: {goal}\nScreen: {}x{}{scale_note}{hints_block}\nContext:\n{ui_summary}",
-                    f.width, f.height
-                )
-            } else {
-                format!(
-                    "No screenshot available. Use only visible UI data (or emit look \"reason\" if you need a screenshot). Never guess coordinates or visual results.\n\nGoal: {goal}{hints_block}\nContext:\n{ui_summary}"
-                )
-            };
+            let user_prompt = build_user_prompt(goal, frame, ui_summary, &hints_block);
 
             let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
-            let included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
+            let max_tokens: u32 = if planner.recovery { 1024 } else { 256 };
+            let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
             let deadline = tokio::time::Instant::now() + PLANNER_TIMEOUT;
 
             struct LinePump {
@@ -816,7 +926,7 @@ impl PlannerBackend for MultiProviderPlanner {
                 tx: tx.clone(),
             };
 
-            let mut reported_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
+            let mut reported_usage: Option<ReportedUsage> = None;
             let stream_ok = match cfg.provider {
                 ProviderKind::Gemini => {
                     if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
@@ -879,7 +989,11 @@ impl PlannerBackend for MultiProviderPlanner {
                                 }
                             }
                             pump.flush().await;
-                            reported_usage = usage_handle.lock().ok().and_then(|g| *g);
+                            reported_usage = usage_handle
+                                .lock()
+                                .ok()
+                                .and_then(|g| *g)
+                                .map(ReportedUsage::from);
                             pump.emitted > 0
                         } else {
                             false
@@ -894,9 +1008,14 @@ impl PlannerBackend for MultiProviderPlanner {
                             cached_anthropic_client(key, &cfg.model, cfg.base_url.as_deref())
                     {
                         let jpeg = frame.map(|f| f.jpeg_bytes.as_ref()).unwrap_or(&[]);
-                        if let Ok(Ok(mut stream)) = tokio::time::timeout_at(
+                        if let Ok(Ok((mut stream, usage_handle))) = tokio::time::timeout_at(
                             deadline,
-                            client.stream_with_image(Some(&system_prompt), &user_prompt, jpeg),
+                            client.stream_with_image_with_usage(
+                                Some(&system_prompt),
+                                &user_prompt,
+                                jpeg,
+                                max_tokens,
+                            ),
                         )
                         .await
                         {
@@ -916,6 +1035,11 @@ impl PlannerBackend for MultiProviderPlanner {
                                 }
                             }
                             pump.flush().await;
+                            reported_usage = usage_handle
+                                .lock()
+                                .ok()
+                                .and_then(|g| *g)
+                                .map(ReportedUsage::from);
                             pump.emitted > 0
                         } else {
                             false
@@ -936,9 +1060,23 @@ impl PlannerBackend for MultiProviderPlanner {
                         } else {
                             &[]
                         };
-                        if let Ok(Ok(mut stream)) = tokio::time::timeout_at(
+                        included_image = !jpeg.is_empty();
+                        let text_only_prompt;
+                        let prompt_for_call = if jpeg.is_empty() && frame.is_some() {
+                            text_only_prompt =
+                                build_user_prompt(goal, None, ui_summary, &hints_block);
+                            &text_only_prompt
+                        } else {
+                            &user_prompt
+                        };
+                        if let Ok(Ok((mut stream, usage_handle))) = tokio::time::timeout_at(
                             deadline,
-                            client.stream_line_with_image(&system_prompt, &user_prompt, jpeg),
+                            client.stream_line_with_image_with_usage(
+                                &system_prompt,
+                                prompt_for_call,
+                                jpeg,
+                                max_tokens,
+                            ),
                         )
                         .await
                         {
@@ -959,6 +1097,11 @@ impl PlannerBackend for MultiProviderPlanner {
                                 }
                             }
                             pump.flush().await;
+                            reported_usage = usage_handle
+                                .lock()
+                                .ok()
+                                .and_then(|g| *g)
+                                .map(ReportedUsage::from);
                             pump.emitted > 0
                         } else {
                             false
@@ -970,30 +1113,15 @@ impl PlannerBackend for MultiProviderPlanner {
             };
 
             if stream_ok {
-                if let Some(u) = reported_usage
-                    && (u.prompt_tokens > 0 || u.candidates_tokens > 0)
-                {
-                    crate::usage::record_llm_call(
-                        &provider_label,
-                        &cfg.model,
-                        u.prompt_tokens,
-                        false,
-                        u.candidates_tokens,
-                        u.cached_tokens,
-                    );
-                } else {
-                    let text_in = crate::usage::estimate_text_tokens(&system_prompt)
-                        .saturating_add(crate::usage::estimate_text_tokens(&user_prompt));
-                    let out_toks = crate::usage::estimate_text_tokens(&pump.raw_acc);
-                    crate::usage::record_llm_call(
-                        &provider_label,
-                        &cfg.model,
-                        text_in,
-                        included_image,
-                        out_toks,
-                        0,
-                    );
-                }
+                record_planner_usage(
+                    &provider_label,
+                    &cfg.model,
+                    &system_prompt,
+                    &user_prompt,
+                    &pump.raw_acc,
+                    included_image,
+                    reported_usage,
+                );
                 return;
             }
 
@@ -1037,22 +1165,11 @@ impl PlannerBackend for MultiProviderPlanner {
         } else {
             format!("\nHints:{dynamic_hints}")
         };
-        let user_prompt = if let Some(f) = frame {
-            let scale_note = if f.width > 1280 {
-                "\nNote: Attached JPEG is downscaled to max 1280px width; raw pixel coordinates must use the full screen dimensions above. Prefer #ID over raw pixel coords."
-            } else {
-                ""
-            };
-            format!(
-                "Goal: {goal}\nScreen: {}x{}{scale_note}{hints_block}\nContext:\n{ui_summary}",
-                f.width, f.height
-            )
-        } else {
-            format!("Goal: {goal}{hints_block}\nContext:\n{ui_summary}")
-        };
+        let user_prompt = build_user_prompt(goal, frame, ui_summary, &hints_block);
 
         let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
-        let mut reported_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
+        let max_tokens: u32 = if self.recovery { 1024 } else { 256 };
+        let mut reported_usage: Option<ReportedUsage> = None;
         let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
         let raw = match cfg.provider {
             ProviderKind::Gemini => {
@@ -1145,7 +1262,7 @@ impl PlannerBackend for MultiProviderPlanner {
                 }
 
                 if !final_text.trim().is_empty() {
-                    reported_usage = stream_usage;
+                    reported_usage = stream_usage.map(ReportedUsage::from);
                     final_text
                 } else {
                     let stream_err =
@@ -1182,24 +1299,28 @@ impl PlannerBackend for MultiProviderPlanner {
                 let client = cached_anthropic_client(key, &cfg.model, cfg.base_url.as_deref())?;
                 let mut last_err: Option<String> = None;
                 let mut out: Option<String> = None;
+                let text_only_prompt = build_user_prompt(goal, None, ui_summary, &hints_block);
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
                     let fut = async {
-                        let mut stream = if let Some(f) = frame
+                        let (mut stream, usage_handle) = if let Some(f) = frame
                             && !f.jpeg_bytes.is_empty()
                         {
                             client
-                                .stream_with_image(
+                                .stream_with_image_with_usage(
                                     Some(&system_prompt),
                                     &user_prompt,
                                     &f.jpeg_bytes,
+                                    max_tokens,
                                 )
                                 .await?
                         } else {
-                            let text_user_prompt = format!(
-                                "No screenshot available. Use only visible UI data (or emit look \"reason\" if you need a screenshot). Never guess coordinates or visual results.\n\n{user_prompt}"
-                            );
                             client
-                                .stream_with_image(Some(&system_prompt), &text_user_prompt, &[])
+                                .stream_with_image_with_usage(
+                                    Some(&system_prompt),
+                                    &text_only_prompt,
+                                    &[],
+                                    max_tokens,
+                                )
                                 .await?
                         };
                         let mut text = String::new();
@@ -1209,10 +1330,15 @@ impl PlannerBackend for MultiProviderPlanner {
                                 break;
                             }
                         }
-                        Ok::<String, zerodrag_llm::ProviderError>(text)
+                        let u = usage_handle.lock().ok().and_then(|g| *g);
+                        Ok::<
+                            (String, Option<zerodrag_llm::anthropic::AnthropicUsage>),
+                            zerodrag_llm::ProviderError,
+                        >((text, u))
                     };
                     match tokio::time::timeout(PLANNER_TIMEOUT, fut).await {
-                        Ok(Ok(text)) if !text.trim().is_empty() => {
+                        Ok(Ok((text, u))) if !text.trim().is_empty() => {
+                            reported_usage = u.map(ReportedUsage::from);
                             out = Some(text);
                             break;
                         }
@@ -1256,75 +1382,23 @@ impl PlannerBackend for MultiProviderPlanner {
                 )?;
                 let mut last_err: Option<String> = None;
                 let mut out: Option<String> = None;
+                let text_user_prompt = build_user_prompt(goal, None, ui_summary, &hints_block);
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
-                    let fut = async {
-                        let mut fell_back_from_image = false;
-                        if let Some(f) = frame
-                            && !f.jpeg_bytes.is_empty()
-                            && vision.available(std::time::Instant::now())
-                        {
-                            let stream_res = async {
-                                let mut stream = client
-                                    .stream_line_with_image(
-                                        &system_prompt,
-                                        &user_prompt,
-                                        &f.jpeg_bytes,
-                                    )
-                                    .await?;
-                                let mut text = String::new();
-                                while let Some(ev) = stream.next().await {
-                                    match ev? {
-                                        zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(
-                                            delta,
-                                        ) => {
-                                            text.push_str(&delta);
-                                            if should_stop_sse_early(&text) {
-                                                break;
-                                            }
-                                        }
-                                        zerodrag_llm::openai_compat::SseChunkEvent::Done => break,
-                                        zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(
-                                            _,
-                                        ) => {}
-                                    }
-                                }
-                                Ok::<String, zerodrag_llm::ProviderError>(text.trim().to_string())
-                            }
-                            .await;
-                            match stream_res {
-                                Err(err)
-                                    if is_image_url_rejected(
-                                        &err.to_string(),
-                                        is_local_provider,
-                                    ) =>
-                                {
-                                    fell_back_from_image = true;
-                                    let reason = err.to_string().to_ascii_lowercase();
-                                    if [
-                                        "unsupported",
-                                        "not supported",
-                                        "does not support",
-                                        "text-only",
-                                        "mmproj",
-                                        "expected string",
-                                        "must be a string",
-                                    ]
-                                    .iter()
-                                    .any(|s| reason.contains(s))
-                                    {
-                                        vision.rejected(std::time::Instant::now());
-                                    }
-                                }
-                                result => return result,
-                            }
-                        }
-                        included_image = false;
-                        let text_user_prompt = format!(
-                            "No screenshot available. Use only visible UI data (or emit look \"reason\" if you need a screenshot). Never guess coordinates or visual results.\n\nGoal: {goal}{hints_block}\nContext:\n{ui_summary}"
-                        );
-                        let res = async {
-                            let mut stream = client
-                                .stream_line_with_image(&system_prompt, &text_user_prompt, &[])
+                    let mut fell_back_from_image = false;
+                    let image_bytes = frame
+                        .filter(|f| !f.jpeg_bytes.is_empty())
+                        .filter(|_| vision.available(std::time::Instant::now()))
+                        .map(|f| f.jpeg_bytes.as_ref());
+
+                    if let Some(jpeg) = image_bytes {
+                        let image_fut = async {
+                            let (mut stream, usage_handle) = client
+                                .stream_line_with_image_with_usage(
+                                    &system_prompt,
+                                    &user_prompt,
+                                    jpeg,
+                                    max_tokens,
+                                )
                                 .await?;
                             let mut text = String::new();
                             while let Some(ev) = stream.next().await {
@@ -1343,35 +1417,116 @@ impl PlannerBackend for MultiProviderPlanner {
                                     ) => {}
                                 }
                             }
-                            Ok::<String, zerodrag_llm::ProviderError>(text.trim().to_string())
-                        }
-                        .await;
-                        // If a local server returned 500 with an image but succeeded text-only,
-                        // back off vision for 300s so we don't keep triggering 500s every turn.
-                        if fell_back_from_image && res.is_ok() {
-                            vision.rejected(std::time::Instant::now());
-                        }
-                        res
-                    };
-                    match tokio::time::timeout(PLANNER_TIMEOUT, fut).await {
-                        Ok(Ok(text)) if !text.trim().is_empty() => {
-                            out = Some(text);
-                            break;
-                        }
-                        Ok(Ok(_)) => {
-                            last_err = Some("Planner returned empty output".to_string());
-                        }
-                        Ok(Err(err)) => {
-                            let msg = err.to_string();
-                            if permanent_planner_error(&msg) {
-                                return Err(friendly_api_error(&msg));
+                            let u = usage_handle.lock().ok().and_then(|g| *g);
+                            Ok::<
+                                (String, Option<zerodrag_llm::openai_compat::OpenAiUsage>),
+                                zerodrag_llm::ProviderError,
+                            >((text.trim().to_string(), u))
+                        };
+                        match tokio::time::timeout(PLANNER_TIMEOUT, image_fut).await {
+                            Ok(Ok((text, u))) if !text.trim().is_empty() => {
+                                included_image = true;
+                                reported_usage = u.map(ReportedUsage::from);
+                                out = Some(text);
+                                break;
                             }
-                            last_err = Some(msg);
-                        }
-                        Err(_) => {
-                            last_err = Some("Planner request timed out".to_string());
+                            Ok(Ok(_)) => {
+                                last_err = Some("Planner returned empty output".to_string());
+                            }
+                            Ok(Err(err))
+                                if is_image_url_rejected(&err.to_string(), is_local_provider) =>
+                            {
+                                fell_back_from_image = true;
+                                let reason = err.to_string().to_ascii_lowercase();
+                                if [
+                                    "unsupported",
+                                    "not supported",
+                                    "does not support",
+                                    "text-only",
+                                    "mmproj",
+                                    "expected string",
+                                    "must be a string",
+                                ]
+                                .iter()
+                                .any(|s| reason.contains(s))
+                                {
+                                    vision.rejected(std::time::Instant::now());
+                                }
+                            }
+                            Ok(Err(err)) => {
+                                let msg = err.to_string();
+                                if permanent_planner_error(&msg) {
+                                    return Err(friendly_api_error(&msg));
+                                }
+                                last_err = Some(msg);
+                            }
+                            Err(_) => {
+                                last_err = Some("Planner request timed out".to_string());
+                            }
                         }
                     }
+
+                    if image_bytes.is_none() || fell_back_from_image {
+                        let text_fut = async {
+                            let (mut stream, usage_handle) = client
+                                .stream_line_with_image_with_usage(
+                                    &system_prompt,
+                                    &text_user_prompt,
+                                    &[],
+                                    max_tokens,
+                                )
+                                .await?;
+                            let mut text = String::new();
+                            while let Some(ev) = stream.next().await {
+                                match ev? {
+                                    zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(
+                                        delta,
+                                    ) => {
+                                        text.push_str(&delta);
+                                        if should_stop_sse_early(&text) {
+                                            break;
+                                        }
+                                    }
+                                    zerodrag_llm::openai_compat::SseChunkEvent::Done => break,
+                                    zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(
+                                        _,
+                                    ) => {}
+                                }
+                            }
+                            let u = usage_handle.lock().ok().and_then(|g| *g);
+                            Ok::<
+                                (String, Option<zerodrag_llm::openai_compat::OpenAiUsage>),
+                                zerodrag_llm::ProviderError,
+                            >((text.trim().to_string(), u))
+                        };
+                        match tokio::time::timeout(PLANNER_TIMEOUT, text_fut).await {
+                            Ok(Ok((text, u))) => {
+                                // If a local server returned 500 with an image but succeeded text-only,
+                                // back off vision for 300s so we don't keep triggering 500s every turn.
+                                if fell_back_from_image {
+                                    vision.rejected(std::time::Instant::now());
+                                }
+                                if !text.trim().is_empty() {
+                                    included_image = false;
+                                    reported_usage = u.map(ReportedUsage::from);
+                                    out = Some(text);
+                                    break;
+                                }
+                                last_err = Some("Planner returned empty output".to_string());
+                            }
+                            Ok(Err(err)) => {
+                                let msg = err.to_string();
+                                if permanent_planner_error(&msg) {
+                                    return Err(friendly_api_error(&msg));
+                                }
+                                last_err = Some(msg);
+                            }
+                            Err(_) => {
+                                last_err = Some("Planner request timed out".to_string());
+                            }
+                        }
+                    }
+
                     if attempt + 1 < PLANNER_MAX_ATTEMPTS {
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
@@ -1384,30 +1539,15 @@ impl PlannerBackend for MultiProviderPlanner {
             }
         };
 
-        if let Some(u) = reported_usage
-            && (u.prompt_tokens > 0 || u.candidates_tokens > 0)
-        {
-            crate::usage::record_llm_call(
-                &provider_label,
-                &cfg.model,
-                u.prompt_tokens,
-                false,
-                u.candidates_tokens,
-                u.cached_tokens,
-            );
-        } else {
-            let input_text_tokens = crate::usage::estimate_text_tokens(&system_prompt)
-                .saturating_add(crate::usage::estimate_text_tokens(&user_prompt));
-            let output_tokens = crate::usage::estimate_text_tokens(&raw);
-            crate::usage::record_llm_call(
-                &provider_label,
-                &cfg.model,
-                input_text_tokens,
-                included_image,
-                output_tokens,
-                0,
-            );
-        }
+        record_planner_usage(
+            &provider_label,
+            &cfg.model,
+            &system_prompt,
+            &user_prompt,
+            &raw,
+            included_image,
+            reported_usage,
+        );
 
         normalize_plan(&raw)
     }
@@ -1612,6 +1752,77 @@ mod tests {
         assert_eq!(
             normalize_plan(fenced_with_note).unwrap(),
             "launch \"notepad\"\nexpect_window \"Notepad\"\ndone \"Opened\""
+        );
+    }
+
+    #[test]
+    fn dynamic_hints_include_browser_guide_for_browsers_and_websites() {
+        let by_goal = build_dynamic_hints("open website and search for docs", "");
+        assert!(by_goal.contains("ctrl+l"));
+        assert!(by_goal.contains("ctrl+f"));
+        assert!(by_goal.contains("cookie"));
+
+        let by_fg = build_dynamic_hints(
+            "close this tab",
+            "<open_windows>\n- [FOREGROUND] Google Chrome - Example\n</open_windows>",
+        );
+        assert!(by_fg.contains("ctrl+w"));
+
+        let by_edge = build_dynamic_hints(
+            "find text on page",
+            "<open_windows>\n- [FOREGROUND] msedge.exe - Docs\n</open_windows>",
+        );
+        assert!(by_edge.contains("ctrl+f"));
+
+        let unrelated = build_dynamic_hints("check knowledge base in notepad", "");
+        assert!(!unrelated.contains("ctrl+l"));
+    }
+
+    #[test]
+    fn user_prompt_includes_text_first_header_only_when_frame_absent() {
+        let text_first = build_user_prompt("click save", None, "<open_windows/>", "");
+        assert!(text_first.starts_with("[SCREEN_MODE: TEXT-FIRST]"));
+        assert_eq!(text_first.lines().count(), 4);
+
+        let frame = CapturedFrame {
+            width: 1920,
+            height: 1080,
+            jpeg_bytes: bytes::Bytes::from_static(b"\xff\xd8\xff\xd9"),
+            secure_desktop_active: false,
+        };
+        let with_frame = build_user_prompt("click save", Some(&frame), "<open_windows/>", "");
+        assert!(!with_frame.contains("[SCREEN_MODE: TEXT-FIRST]"));
+        assert!(with_frame.starts_with("Goal: click save\nScreen: 1920x1080"));
+    }
+
+    #[test]
+    fn reported_usage_maps_provider_usages_accurately() {
+        let anthropic = ReportedUsage::from(zerodrag_llm::anthropic::AnthropicUsage {
+            input_tokens: 120,
+            output_tokens: 18,
+            cache_read_input_tokens: 1500,
+        });
+        assert_eq!(
+            anthropic,
+            ReportedUsage {
+                input_tokens: 1620,
+                output_tokens: 18,
+                cached_tokens: 1500,
+            }
+        );
+
+        let openai = ReportedUsage::from(zerodrag_llm::openai_compat::OpenAiUsage {
+            prompt_tokens: 310,
+            completion_tokens: 22,
+            cached_tokens: 128,
+        });
+        assert_eq!(
+            openai,
+            ReportedUsage {
+                input_tokens: 310,
+                output_tokens: 22,
+                cached_tokens: 128,
+            }
         );
     }
 }
