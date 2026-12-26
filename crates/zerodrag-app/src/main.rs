@@ -131,6 +131,31 @@ fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
     }
 }
 
+fn provider_key_url(kind: &ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Gemini => "https://aistudio.google.com/apikey",
+        ProviderKind::OpenAi => "https://platform.openai.com/api-keys",
+        ProviderKind::Anthropic => "https://console.anthropic.com/settings/keys",
+        ProviderKind::DeepSeek => "https://platform.deepseek.com/api_keys",
+        ProviderKind::Qwen => "https://dashscope.console.aliyun.com/apiKey",
+        ProviderKind::Glm => "https://open.bigmodel.cn/usercenter/apikeys",
+        ProviderKind::Kimi => "https://platform.moonshot.ai/console/api-keys",
+        ProviderKind::OpenRouter => "https://openrouter.ai/keys",
+        ProviderKind::Ollama => "https://ollama.com/download",
+        ProviderKind::LmStudio => "https://lmstudio.ai",
+        ProviderKind::Vllm => "https://docs.vllm.ai",
+        ProviderKind::OpenAiCompatible => "",
+    }
+}
+
+fn is_allowed_provider_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    !trimmed.is_empty()
+        && default_presets()
+            .iter()
+            .any(|p| provider_key_url(&p.kind) == trimmed)
+}
+
 #[derive(Serialize)]
 struct ProviderInfoDto {
     kind: String,
@@ -141,6 +166,7 @@ struct ProviderInfoDto {
     note: String,
     default_model: String,
     suggested_models: Vec<&'static str>,
+    key_url: &'static str,
 }
 
 #[derive(Serialize)]
@@ -224,6 +250,7 @@ async fn get_bootstrap_state(
                 note: p.note,
                 default_model,
                 suggested_models: suggested,
+                key_url: provider_key_url(&p.kind),
             }
         })
         .collect();
@@ -270,10 +297,10 @@ fn get_user_config() -> crate::config::UserConfig {
 }
 
 fn position_island_window(island: &tauri::WebviewWindow, position: &str, size: &str) {
-    let (logical_w, logical_h) = if size == "compact" {
-        (320.0_f64, 44.0_f64)
-    } else {
-        (420.0_f64, 56.0_f64)
+    let (logical_w, logical_h) = match size {
+        "mini" => (212.0_f64, 34.0_f64),
+        "compact" => (296.0_f64, 42.0_f64),
+        _ => (420.0_f64, 56.0_f64),
     };
     let _ = island.set_size(tauri::LogicalSize::new(logical_w, logical_h));
     let mon = island
@@ -921,6 +948,43 @@ async fn open_release_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_provider_url(url: String) -> Result<(), String> {
+    if !is_allowed_provider_url(&url) {
+        return Err("blocked unknown provider URL".to_string());
+    }
+    let injector = WinInputInjector::new(SafetyHookState::new());
+    let cmd = zerodrag_core::ActionCommand::OpenUrl { url };
+    injector.execute(&cmd).await
+}
+
+#[test]
+fn provider_key_urls_are_strict_https_allowlisted() {
+    assert!(is_allowed_provider_url(
+        "https://aistudio.google.com/apikey"
+    ));
+    assert!(is_allowed_provider_url(
+        "https://platform.openai.com/api-keys"
+    ));
+    assert!(is_allowed_provider_url(
+        "https://console.anthropic.com/settings/keys"
+    ));
+    assert!(is_allowed_provider_url("https://openrouter.ai/keys"));
+    assert!(is_allowed_provider_url("https://ollama.com/download"));
+    assert!(!is_allowed_provider_url("https://evil.example/apikey"));
+    assert!(!is_allowed_provider_url(
+        "http://aistudio.google.com/apikey"
+    ));
+    assert!(!is_allowed_provider_url(""));
+    for preset in default_presets() {
+        let url = provider_key_url(&preset.kind);
+        if !url.is_empty() {
+            assert!(url.starts_with("https://"), "non-HTTPS provider URL: {url}");
+            assert!(is_allowed_provider_url(url));
+        }
+    }
+}
+
+#[tauri::command]
 fn win_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
     window.minimize().map_err(|e| e.to_string())
 }
@@ -1153,36 +1217,59 @@ fn run_gui() {
             let mut prev = false;
             #[cfg(windows)]
             let mut async_latched = false;
+            #[cfg(windows)]
+            let mut stale_hook_ticks: u8 = 0;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(25));
                 let hook_held = ptt_safety.is_ptt_held();
                 #[cfg(windows)]
                 let held = {
                     let async_held = zerodrag_win::hooks::is_rctrl_down();
-                    if async_held && !hook_held {
-                        ptt_safety.record_ptt_key(true);
-                        async_latched = true;
-                    } else if !async_held && async_latched {
+                    if async_held {
+                        stale_hook_ticks = 0;
+                        if !hook_held {
+                            ptt_safety.record_ptt_key(true);
+                            async_latched = true;
+                        }
+                    } else if async_latched {
                         ptt_safety.record_ptt_key(false);
                         async_latched = false;
+                        stale_hook_ticks = 0;
+                    } else if hook_held {
+                        // Recover from missed WM_KEYUP (e.g. window hide/focus/elevation shift).
+                        stale_hook_ticks = stale_hook_ticks.saturating_add(1);
+                        if stale_hook_ticks >= 4 {
+                            ptt_safety.record_ptt_key(false);
+                            stale_hook_ticks = 0;
+                        }
+                    } else {
+                        stale_hook_ticks = 0;
                     }
-                    hook_held || async_held
+                    ptt_safety.is_ptt_held() || async_held
                 };
                 #[cfg(not(windows))]
                 let held = hook_held;
                 if held && !prev {
+                    ptt_safety.ptt_seen_by_audio.store(false, Ordering::SeqCst);
                     let _ = ptt_ui_tx.send(UiEvent::Status {
                         message: "PTT: listening (release Right Ctrl)...".to_string(),
                     });
-                } else if !held && prev && !ptt_has_mic {
-                    let _ = ptt_ui_tx.send(UiEvent::Status {
-                        message: if ptt_voice_enabled.load(Ordering::SeqCst) {
-                            "Listening..."
-                        } else {
-                            "Ready"
-                        }
-                        .to_string(),
-                    });
+                } else if !held && prev {
+                    // If no mic is active or the audio loop never sampled this PTT hold
+                    // (e.g. brief first-time tap or cold audio start), clear the island status
+                    // immediately so it never stays stuck on "PTT: listening...".
+                    let audio_saw_hold =
+                        ptt_has_mic && ptt_safety.ptt_seen_by_audio.swap(false, Ordering::SeqCst);
+                    if !audio_saw_hold {
+                        let _ = ptt_ui_tx.send(UiEvent::Status {
+                            message: if ptt_voice_enabled.load(Ordering::SeqCst) {
+                                "Listening..."
+                            } else {
+                                "Ready"
+                            }
+                            .to_string(),
+                        });
+                    }
                 }
                 prev = held;
             }
@@ -1247,6 +1334,7 @@ fn run_gui() {
             install_update,
             relaunch_app,
             open_release_url,
+            open_provider_url,
             win_minimize,
             win_toggle_maximize,
             win_close,

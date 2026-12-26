@@ -251,6 +251,8 @@
     );
     if (localStorage.getItem("zd.onboarded") === "1") {
       document.getElementById("onboardingCard")?.classList.add("hidden");
+    } else {
+      document.getElementById("onboardingCard")?.classList.remove("hidden");
     }
     document.getElementById("contrastToggleBtn").textContent = contrast === "high" ? "High" : "Normal";
     document.getElementById("densityToggleBtn").textContent = density === "compact" ? "Compact" : "Comfortable";
@@ -592,6 +594,34 @@
     document.getElementById("discoverModelsBtn").disabled = false;
   }
 
+  const PROVIDER_KEY_URLS = {
+    Gemini: "https://aistudio.google.com/apikey",
+    OpenAi: "https://platform.openai.com/api-keys",
+    Anthropic: "https://console.anthropic.com/settings/keys",
+    DeepSeek: "https://platform.deepseek.com/api_keys",
+    Qwen: "https://dashscope.console.aliyun.com/apiKey",
+    Glm: "https://open.bigmodel.cn/usercenter/apikeys",
+    Kimi: "https://platform.moonshot.ai/console/api-keys",
+    OpenRouter: "https://openrouter.ai/keys",
+    Ollama: "https://ollama.com/download",
+    LmStudio: "https://lmstudio.ai",
+    Vllm: "https://docs.vllm.ai",
+  };
+
+  function providerKeyLinkMeta(kind, displayName, requiresKey) {
+    const p = state.providers.find((x) => x.kind === kind);
+    const url = (p && p.key_url) || PROVIDER_KEY_URLS[kind] || "";
+    if (!url) return null;
+    if (requiresKey === false || kind === "Ollama" || kind === "LmStudio" || kind === "Vllm") {
+      if (kind === "Ollama") return { url, label: "Download Ollama ↗" };
+      if (kind === "LmStudio") return { url, label: "Get LM Studio ↗" };
+      if (kind === "Vllm") return { url, label: "vLLM docs ↗" };
+      return { url, label: "Docs ↗" };
+    }
+    const shortName = kind === "Gemini" ? "Gemini" : (displayName || kind).replace(/^Google\s+/i, "");
+    return { url, label: `Get ${shortName} key ↗` };
+  }
+
   function selectProviderCard(kind) {
     resetDiscovery();
     document.getElementById("smartModelInput").value = kind === state.activeProvider ? state.smartModel || "" : "";
@@ -600,6 +630,19 @@
     if (!p) return;
     document.getElementById("selectedProviderTitle").textContent = p.display_name;
     document.getElementById("selectedProviderNote").textContent = p.note || "";
+    const keyLinkBtn = document.getElementById("providerKeyLinkBtn");
+    if (keyLinkBtn) {
+      const meta = providerKeyLinkMeta(p.kind, p.display_name, p.requires_key);
+      if (meta) {
+        keyLinkBtn.textContent = meta.label;
+        keyLinkBtn.dataset.url = meta.url;
+        keyLinkBtn.title = meta.url;
+        keyLinkBtn.classList.remove("hidden");
+      } else {
+        keyLinkBtn.classList.add("hidden");
+        delete keyLinkBtn.dataset.url;
+      }
+    }
     const statusEl = document.getElementById("selectedProviderStatus");
     if (!p.requires_key) {
       statusEl.textContent = "Local Endpoint";
@@ -1252,6 +1295,17 @@
         target.dispatchEvent(new Event("input"));
       });
     }
+    document.getElementById("providerKeyLinkBtn")?.addEventListener("click", async (e) => {
+      const url = e.currentTarget?.dataset?.url;
+      if (!url || !invoke) return;
+      try {
+        await invoke("open_provider_url", { url });
+      } catch (err) {
+        const fb = document.getElementById("byokFeedback");
+        if (fb) fb.textContent = `Could not open link: ${err}`;
+      }
+    });
+
     // BYOK & Router actions
     document.getElementById("saveKeyBtn").addEventListener("click", async () => {
       const key = document.getElementById("apiKeyInput").value.trim();
@@ -1976,27 +2030,68 @@
     const onbKeyInput = document.getElementById("onbKeyInput");
     const onbSaveKeyBtn = document.getElementById("onbSaveKeyBtn");
     const onbKeyStatus = document.getElementById("onbKeyStatus");
+    const onbGetKeyLinkBtn = document.getElementById("onbGetKeyLinkBtn");
+    const isLocalOnbProvider = (p) => p === "Ollama" || p === "LmStudio" || p === "Vllm";
     const syncOnbProviderUi = () => {
-      const isLocal = onbProviderSelect?.value === "Ollama";
+      const provider = onbProviderSelect?.value || "Gemini";
+      const isLocal = isLocalOnbProvider(provider);
       if (onbKeyInput) onbKeyInput.classList.toggle("hidden", isLocal);
-      if (onbSaveKeyBtn) onbSaveKeyBtn.textContent = isLocal ? "Use Ollama" : "Connect";
+      if (onbSaveKeyBtn) onbSaveKeyBtn.textContent = isLocal ? `Use ${provider}` : "Connect";
+      if (onbGetKeyLinkBtn) {
+        const meta = providerKeyLinkMeta(provider, provider, !isLocal);
+        if (meta) {
+          onbGetKeyLinkBtn.textContent = meta.label;
+          onbGetKeyLinkBtn.dataset.url = meta.url;
+          onbGetKeyLinkBtn.title = meta.url;
+          onbGetKeyLinkBtn.classList.remove("hidden");
+        } else {
+          onbGetKeyLinkBtn.classList.add("hidden");
+        }
+      }
+      if (onbKeyStatus) {
+        onbKeyStatus.classList.remove("ok", "err");
+        onbKeyStatus.textContent = isLocal
+          ? "Runs locally — no API key required."
+          : "Skip key to use free local fast-paths first.";
+      }
     };
     onbProviderSelect?.addEventListener("change", syncOnbProviderUi);
     syncOnbProviderUi();
+    onbGetKeyLinkBtn?.addEventListener("click", async () => {
+      const url = onbGetKeyLinkBtn.dataset.url;
+      if (!url || !invoke) return;
+      try {
+        await invoke("open_provider_url", { url });
+      } catch (err) {
+        if (onbKeyStatus) {
+          onbKeyStatus.classList.remove("ok");
+          onbKeyStatus.classList.add("err");
+          onbKeyStatus.textContent = `Could not open link: ${err}`;
+        }
+      }
+    });
     onbSaveKeyBtn?.addEventListener("click", async () => {
       if (!invoke || !onbProviderSelect) return;
       const provider = onbProviderSelect.value;
-      const isLocal = provider === "Ollama";
+      const isLocal = isLocalOnbProvider(provider);
       const apiKey = (onbKeyInput?.value || "").trim();
       if (!isLocal && !apiKey) {
-        if (onbKeyStatus) onbKeyStatus.textContent = "Paste an API key first, or pick Ollama / click Get Started.";
+        if (onbKeyStatus) {
+          onbKeyStatus.classList.remove("ok");
+          onbKeyStatus.classList.add("err");
+          onbKeyStatus.textContent = "Paste an API key first, or pick a local provider / Get Started.";
+        }
+        onbKeyInput?.focus();
         return;
       }
       onbSaveKeyBtn.disabled = true;
-      if (onbKeyStatus) onbKeyStatus.textContent = isLocal ? "Switching to Ollama..." : "Saving encrypted key...";
+      if (onbKeyStatus) {
+        onbKeyStatus.classList.remove("ok", "err");
+        onbKeyStatus.textContent = isLocal ? `Switching to ${provider}...` : "Verifying & saving encrypted key...";
+      }
       try {
         if (!isLocal) {
-          await invoke("save_provider_key", { provider, apiKey });
+          await invoke("save_provider_key", { provider, key: apiKey });
           if (onbKeyInput) onbKeyInput.value = "";
         }
         await invoke("select_provider_model", { provider, model: "", smartFallbackModel: null, baseUrl: null });
@@ -2005,30 +2100,38 @@
         state.activeModel = boot.active_model;
         state.providers = boot.providers || [];
         syncOnboardingApiKeyState();
+        selectProviderCard(boot.active_provider);
         const modelPill = document.getElementById("activeModelPill");
         if (modelPill) {
           modelPill.classList.remove("needs-key");
           modelPill.textContent = `${boot.active_provider.toLowerCase()} · ${boot.active_model}`;
         }
         if (onbKeyStatus) {
+          onbKeyStatus.classList.remove("err");
           onbKeyStatus.classList.add("ok");
           onbKeyStatus.textContent = isLocal
-            ? "Connected to local Ollama."
+            ? `Connected to local ${provider}.`
             : `Connected ${provider} — key encrypted in system vault.`;
         }
       } catch (err) {
         if (onbKeyStatus) {
           onbKeyStatus.classList.remove("ok");
+          onbKeyStatus.classList.add("err");
           onbKeyStatus.textContent = `Could not connect: ${err}`;
         }
       } finally {
         onbSaveKeyBtn.disabled = false;
       }
     });
+    const openOnboardingModal = () => {
+      syncOnbProviderUi();
+      onboardingCard?.classList.remove("hidden");
+    };
+    document.getElementById("commandHelpBtn")?.addEventListener("click", openOnboardingModal);
     document.getElementById("showOnboardingBtn")?.addEventListener("click", () => {
       localStorage.removeItem("zd.onboarded");
       localStorage.removeItem("zd.tour.done");
-      onboardingCard?.classList.remove("hidden");
+      openOnboardingModal();
       switchPage("command");
     });
     document.querySelectorAll(".onb-mode-pick").forEach((btn) => {

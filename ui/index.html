@@ -27,7 +27,7 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.5.0</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.5.1</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
@@ -78,6 +78,14 @@
                   </svg>
                   <span class="voice-dot"></span>
                   <span id="voiceLabel">Voice</span>
+                </button>
+                <button id="commandHelpBtn" type="button" class="pill pill-help" data-tip="Setup, API keys &amp; quick tour" aria-label="Open onboarding and help">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"/>
+                    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/>
+                    <line x1="12" y1="17" x2="12.01" y2="17"/>
+                  </svg>
+                  <span>Help</span>
                 </button>
               </div>
             </div>
@@ -286,7 +294,10 @@
               </label>
 
               <label class="field-label">
-                <span>API Key (never sent back to UI after saving)</span>
+                <span class="field-label-row">
+                  <span>API Key (never sent back to UI after saving)</span>
+                  <button id="providerKeyLinkBtn" type="button" class="inline-key-link hidden">Get API key ↗</button>
+                </span>
                 <div class="key-input-row">
                   <input id="apiKeyInput" type="password" placeholder="Paste API key..." autocomplete="off" />
                   <button id="saveKeyBtn" class="btn btn-emerald">Verify & Save</button>
@@ -519,7 +530,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.5.0</div>
+                    <div id="updateStatusText" class="setting-desc">v1.5.1</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
@@ -680,11 +691,12 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">Island Size</div>
-                    <div class="setting-desc">Mirror your active theme and accent in standard or compact pill form.</div>
+                    <div class="setting-desc">Mirror your active theme and accent in standard, compact, or ultra-small mini pill form.</div>
                   </div>
                   <div id="islandSizeGroup" class="scale-group" role="group" aria-label="Dynamic Island size">
                     <button type="button" class="btn btn-xs btn-ghost island-size-btn active" data-island-size="standard">Standard</button>
                     <button type="button" class="btn btn-xs btn-ghost island-size-btn" data-island-size="compact">Compact</button>
+                    <button type="button" class="btn btn-xs btn-ghost island-size-btn" data-island-size="mini">Mini</button>
                   </div>
                 </div>
               </div>
@@ -986,12 +998,21 @@
             <option value="OpenAi">OpenAI</option>
             <option value="Anthropic">Anthropic</option>
             <option value="OpenRouter">OpenRouter</option>
+            <option value="DeepSeek">DeepSeek</option>
+            <option value="Qwen">Qwen (DashScope)</option>
+            <option value="Glm">GLM (Zhipu AI)</option>
+            <option value="Kimi">Kimi (Moonshot)</option>
             <option value="Ollama">Ollama (Local — No key)</option>
+            <option value="LmStudio">LM Studio (Local — No key)</option>
+            <option value="Vllm">vLLM (Local — No key)</option>
           </select>
           <input id="onbKeyInput" class="welcome-input" type="password" placeholder="Paste API key (optional)..." autocomplete="off" />
           <button id="onbSaveKeyBtn" type="button" class="btn btn-xs btn-emerald">Connect</button>
         </div>
-        <div id="onbKeyStatus" class="welcome-setup-status">Skip key to use free local fast-paths first.</div>
+        <div class="welcome-setup-meta">
+          <div id="onbKeyStatus" class="welcome-setup-status">Skip key to use free local fast-paths first.</div>
+          <button id="onbGetKeyLinkBtn" type="button" class="inline-key-link">Get Gemini key ↗</button>
+        </div>
       </div>
       <button id="dismissOnboardingBtn" type="button" class="btn btn-primary welcome-cta">Get Started</button>
       <div class="welcome-links">

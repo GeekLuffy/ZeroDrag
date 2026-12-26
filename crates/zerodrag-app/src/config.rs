@@ -25,7 +25,7 @@ pub struct UserConfig {
     /// Dynamic Island anchor position (`top_center` | `top_right` | `bottom_center` | `off`).
     #[serde(default = "default_island_position")]
     pub island_position: String,
-    /// Dynamic Island pill size (`standard` | `compact`).
+    /// Dynamic Island pill size (`standard` | `compact` | `mini`).
     #[serde(default = "default_island_size")]
     pub island_size: String,
     pub custom_aliases: BTreeMap<String, String>,
@@ -287,6 +287,7 @@ fn normalize(mut cfg: UserConfig) -> UserConfig {
     };
     cfg.island_size = match cfg.island_size.trim().to_ascii_lowercase().as_str() {
         "compact" => "compact".to_string(),
+        "mini" => "mini".to_string(),
         _ => default_island_size(),
     };
     cfg.post_action_cooldown_ms = cfg.post_action_cooldown_ms.min(10000);
@@ -673,9 +674,11 @@ mod tests {
 
         let off = normalize(UserConfig {
             island_position: "off".into(),
+            island_size: "MINI".into(),
             ..UserConfig::default()
         });
         assert_eq!(off.island_position, "off");
+        assert_eq!(off.island_size, "mini");
 
         let invalid = normalize(UserConfig {
             island_position: "floating_left".into(),

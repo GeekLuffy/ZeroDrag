@@ -18,7 +18,8 @@
     const skin = cfg.skin || theme;
     root.setAttribute("data-theme", theme);
     root.setAttribute("data-skin", skin);
-    root.setAttribute("data-size", cfg.size === "compact" ? "compact" : "standard");
+    const size = cfg.size === "mini" || cfg.size === "compact" ? cfg.size : "standard";
+    root.setAttribute("data-size", size);
     root.setAttribute("data-font", cfg.font || "system");
     root.setAttribute("data-radius", cfg.radius || "rounded");
     root.setAttribute("data-motion", cfg.motion === "reduced" ? "reduced" : "full");

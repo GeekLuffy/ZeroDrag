@@ -861,6 +861,7 @@ pub fn spawn_runtime_workers(
                         let mut pending_utterance: Option<Vec<i16>> = None;
 
                         if ptt_held {
+                            voice_safety.ptt_seen_by_audio.store(true, Ordering::SeqCst);
                             if !ptt_active {
                                 ptt_active = true;
                                 in_speech = false;
@@ -882,6 +883,7 @@ pub fn spawn_runtime_workers(
                             continue;
                         } else if ptt_active {
                             ptt_active = false;
+                            voice_safety.ptt_seen_by_audio.store(false, Ordering::SeqCst);
                             let utterance = std::mem::take(&mut ptt_buf);
                             if utterance.len() < MIN_PTT_SAMPLES {
                                 let _ = voice_ui_tx.send(UiEvent::Status {

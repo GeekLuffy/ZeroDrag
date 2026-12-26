@@ -4046,10 +4046,72 @@ html[data-theme="light"][data-accent="teal"] {
   font-size: 11px;
   color: var(--text-muted);
   text-align: left;
+  flex: 1;
+  min-width: 0;
 }
 
 .welcome-setup-status.ok {
   color: var(--accent-emerald);
+}
+
+.welcome-setup-status.err {
+  color: var(--accent-danger);
+}
+
+.welcome-setup-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inline-key-link {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--accent-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent-primary) 40%, transparent);
+  text-underline-offset: 2px;
+  transition: opacity 0.14s ease, text-decoration-color 0.14s ease;
+}
+
+.inline-key-link:hover {
+  text-decoration-color: var(--accent-primary);
+  opacity: 0.92;
+}
+
+.inline-key-link.hidden {
+  display: none;
+}
+
+.pill-help {
+  gap: 5px;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.pill-help:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 10%, var(--bg-elevated));
 }
 
 [data-theme="light"] .welcome-setup {
