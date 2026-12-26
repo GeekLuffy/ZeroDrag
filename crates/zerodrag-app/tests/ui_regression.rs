@@ -385,3 +385,19 @@ fn theme_studio_accents_typography_and_island_sync_are_wired() {
     assert!(island_html.contains("[data-size=\"compact\"]"));
     assert!(island_js.contains("zerodrag://island-appearance"));
 }
+
+#[test]
+fn onboarding_api_key_help_button_and_provider_links_are_wired() {
+    let html = read_repo_file("ui/index.html");
+    let app_js = read_repo_file("ui/app.js");
+
+    assert!(
+        !app_js.contains("save_provider_key\", { provider, apiKey }"),
+        "onboarding must pass `key` (not `apiKey`) to save_provider_key"
+    );
+    assert!(app_js.contains("invoke(\"save_provider_key\", { provider, key: apiKey })"));
+    assert!(html.contains("id=\"commandHelpBtn\""));
+    assert!(html.contains("id=\"providerKeyLinkBtn\""));
+    assert!(html.contains("id=\"onbGetKeyLinkBtn\""));
+    assert!(app_js.contains("invoke(\"open_provider_url\", { url })"));
+}

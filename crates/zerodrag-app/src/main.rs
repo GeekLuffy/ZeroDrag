@@ -131,6 +131,31 @@ fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
     }
 }
 
+fn provider_key_url(kind: &ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Gemini => "https://aistudio.google.com/apikey",
+        ProviderKind::OpenAi => "https://platform.openai.com/api-keys",
+        ProviderKind::Anthropic => "https://console.anthropic.com/settings/keys",
+        ProviderKind::DeepSeek => "https://platform.deepseek.com/api_keys",
+        ProviderKind::Qwen => "https://dashscope.console.aliyun.com/apiKey",
+        ProviderKind::Glm => "https://open.bigmodel.cn/usercenter/apikeys",
+        ProviderKind::Kimi => "https://platform.moonshot.ai/console/api-keys",
+        ProviderKind::OpenRouter => "https://openrouter.ai/keys",
+        ProviderKind::Ollama => "https://ollama.com/download",
+        ProviderKind::LmStudio => "https://lmstudio.ai",
+        ProviderKind::Vllm => "https://docs.vllm.ai",
+        ProviderKind::OpenAiCompatible => "",
+    }
+}
+
+fn is_allowed_provider_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    !trimmed.is_empty()
+        && default_presets()
+            .iter()
+            .any(|p| provider_key_url(&p.kind) == trimmed)
+}
+
 #[derive(Serialize)]
 struct ProviderInfoDto {
     kind: String,
@@ -141,6 +166,7 @@ struct ProviderInfoDto {
     note: String,
     default_model: String,
     suggested_models: Vec<&'static str>,
+    key_url: &'static str,
 }
 
 #[derive(Serialize)]
@@ -224,6 +250,7 @@ async fn get_bootstrap_state(
                 note: p.note,
                 default_model,
                 suggested_models: suggested,
+                key_url: provider_key_url(&p.kind),
             }
         })
         .collect();
@@ -921,6 +948,43 @@ async fn open_release_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn open_provider_url(url: String) -> Result<(), String> {
+    if !is_allowed_provider_url(&url) {
+        return Err("blocked unknown provider URL".to_string());
+    }
+    let injector = WinInputInjector::new(SafetyHookState::new());
+    let cmd = zerodrag_core::ActionCommand::OpenUrl { url };
+    injector.execute(&cmd).await
+}
+
+#[test]
+fn provider_key_urls_are_strict_https_allowlisted() {
+    assert!(is_allowed_provider_url(
+        "https://aistudio.google.com/apikey"
+    ));
+    assert!(is_allowed_provider_url(
+        "https://platform.openai.com/api-keys"
+    ));
+    assert!(is_allowed_provider_url(
+        "https://console.anthropic.com/settings/keys"
+    ));
+    assert!(is_allowed_provider_url("https://openrouter.ai/keys"));
+    assert!(is_allowed_provider_url("https://ollama.com/download"));
+    assert!(!is_allowed_provider_url("https://evil.example/apikey"));
+    assert!(!is_allowed_provider_url(
+        "http://aistudio.google.com/apikey"
+    ));
+    assert!(!is_allowed_provider_url(""));
+    for preset in default_presets() {
+        let url = provider_key_url(&preset.kind);
+        if !url.is_empty() {
+            assert!(url.starts_with("https://"), "non-HTTPS provider URL: {url}");
+            assert!(is_allowed_provider_url(url));
+        }
+    }
+}
+
+#[tauri::command]
 fn win_minimize(window: tauri::WebviewWindow) -> Result<(), String> {
     window.minimize().map_err(|e| e.to_string())
 }
@@ -1270,6 +1334,7 @@ fn run_gui() {
             install_update,
             relaunch_app,
             open_release_url,
+            open_provider_url,
             win_minimize,
             win_toggle_maximize,
             win_close,
