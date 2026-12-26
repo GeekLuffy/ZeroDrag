@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -8,38 +9,63 @@ use crate::{
     UiaProvider, parse_action_line, uia_diff,
 };
 
+fn is_primary_control(control_type: &str) -> bool {
+    matches!(
+        control_type,
+        "Hyperlink"
+            | "Button"
+            | "Edit"
+            | "ListItem"
+            | "MenuItem"
+            | "CheckBox"
+            | "RadioButton"
+            | "ComboBox"
+            | "TabItem"
+            | "Slider"
+            | "TreeItem"
+    )
+}
+
 // The planner uses only the first 64 controls. Keep stable snapshot IDs
 // within each priority and stop once the highest priority fills the budget.
 fn ranked_controls(elements: &[UiElement]) -> impl Iterator<Item = (usize, &UiElement)> {
+    ranked_controls_with_prev(elements, &HashSet::new())
+        .into_iter()
+        .map(|(idx, e, _)| (idx, e))
+}
+
+fn ranked_controls_with_prev<'a>(
+    elements: &'a [UiElement],
+    prev_keys: &HashSet<(&str, &str)>,
+) -> Vec<(usize, &'a UiElement, bool)> {
     const LIMIT: usize = 64;
-    let mut groups: [Vec<_>; 4] = std::array::from_fn(|_| Vec::new());
+    let track_new = !prev_keys.is_empty();
+    let highest = if track_new { 0 } else { 2 };
+    let mut groups: [Vec<(usize, &'a UiElement, bool)>; 7] = std::array::from_fn(|_| Vec::new());
     for (idx, e) in elements.iter().enumerate() {
         if e.name.trim().is_empty() && e.control_type != "Edit" {
             continue;
         }
-        let primary = matches!(
-            e.control_type.as_str(),
-            "Hyperlink"
-                | "Button"
-                | "Edit"
-                | "ListItem"
-                | "MenuItem"
-                | "CheckBox"
-                | "RadioButton"
-                | "ComboBox"
-                | "TabItem"
-                | "Slider"
-                | "TreeItem"
-        );
-        let priority = 2 * usize::from(e.bounds[1] < 120) + usize::from(!primary);
+        let primary = is_primary_control(e.control_type.as_str());
+        let is_new = track_new && !prev_keys.contains(&(e.control_type.as_str(), e.name.as_str()));
+        let top = e.bounds[1] < 120;
+        let priority = match (is_new, primary, top) {
+            (true, true, false) => 0,
+            (true, true, true) => 1,
+            (false, true, false) => 2,
+            (true, false, _) => 3,
+            (false, false, false) => 4,
+            (false, true, true) => 5,
+            (false, false, true) => 6,
+        };
         if groups[priority].len() < LIMIT {
-            groups[priority].push((idx, e));
-            if priority == 0 && groups[0].len() == LIMIT {
+            groups[priority].push((idx, e, is_new));
+            if priority == highest && groups[highest].len() == LIMIT {
                 break;
             }
         }
     }
-    groups.into_iter().flatten().take(LIMIT)
+    groups.into_iter().flatten().take(LIMIT).collect()
 }
 
 /// Per-step phase durations captured during [`AgentLoop::run_step`].
@@ -74,6 +100,23 @@ pub trait PlannerBackend: Send + Sync {
     fn has_smart_fallback(&self) -> bool {
         false
     }
+    /// When `true`, `AgentLoop` may skip screen capture on turns where the
+    /// foreground UIA tree already has rich interactive controls and the goal
+    /// is non-visual; the planner can emit `look` anytime to request a frame.
+    fn supports_text_first(&self) -> bool {
+        false
+    }
+    /// Optional live line-streaming entry point. When implemented and returning `Some(rx)`,
+    /// `AgentLoop` executes safe action lines as soon as each `\n` arrives over SSE while
+    /// the model continues generating. Dropping `rx` cancels the upstream HTTP stream.
+    fn start_plan_stream(
+        &self,
+        _goal: &str,
+        _frame: Option<&CapturedFrame>,
+        _ui_summary: &str,
+    ) -> Option<mpsc::Receiver<Result<String, String>>> {
+        None
+    }
 
     async fn plan_next_line(
         &self,
@@ -83,16 +126,78 @@ pub trait PlannerBackend: Send + Sync {
     ) -> Result<String, String>;
 }
 
+fn is_independent_batch_cmd(cmd: &crate::ActionCommand) -> bool {
+    use crate::ActionCommand::*;
+    let independent = match cmd {
+        LaunchApp { target } => !target.contains(['/', '\\', ':']),
+        OpenUrl { .. } | MediaKey { .. } | SetVolume { .. } | ToggleMute => true,
+        _ => false,
+    };
+    independent && SafetyGate.evaluate(AgentMode::Drive, cmd) == SafetyDecision::Allow
+}
+
+fn is_expect_command(cmd: &crate::ActionCommand) -> bool {
+    matches!(
+        cmd,
+        crate::ActionCommand::ExpectWindow { .. }
+            | crate::ActionCommand::ExpectText { .. }
+            | crate::ActionCommand::ExpectGone { .. }
+            | crate::ActionCommand::ExpectChange { .. }
+    )
+}
+
 // Preflight the entire response before accepting any tail actions. A command
 // requiring fresh focus, a higher risk tier or malformed output ends batching.
 fn parse_plan(output: &str, remaining: usize) -> Result<Vec<(&str, crate::ActionCommand)>, String> {
     use crate::ActionCommand::*;
-    let mut lines = output.trim().lines().map(str::trim);
+    let mut lines = output
+        .trim()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty());
     let first = lines.next().unwrap_or_default();
     let mut actions = vec![(first, parse_action_line(first).map_err(|e| e.to_string())?)];
     if remaining <= 1 || lines.clone().next().is_none() {
         return Ok(actions);
     }
+    // Allow any single action to be followed by 1-2 local `expect_*` assertions
+    // and an optional trailing `done` (verified locally without an extra LLM turn).
+    let tail_lines: Vec<&str> = lines.clone().collect();
+    if tail_lines.len() <= 3
+        && tail_lines
+            .first()
+            .and_then(|l| parse_action_line(l).ok())
+            .is_some_and(|c| is_expect_command(&c))
+    {
+        let mut valid_tail = Vec::new();
+        let mut saw_done = false;
+        let mut ok = true;
+        for l in &tail_lines {
+            let Ok(cmd) = parse_action_line(l) else {
+                ok = false;
+                break;
+            };
+            if saw_done {
+                ok = false;
+                break;
+            }
+            if is_expect_command(&cmd) {
+                valid_tail.push((*l, cmd));
+            } else if matches!(cmd, Done { .. }) {
+                saw_done = true;
+                valid_tail.push((*l, cmd));
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && !valid_tail.is_empty() {
+            actions.extend(valid_tail);
+            actions.truncate(remaining.max(2));
+            return Ok(actions);
+        }
+    }
+
     let eligible = |cmd: &crate::ActionCommand| {
         let independent = match cmd {
             LaunchApp { target } => !target.contains(['/', '\\', ':']),
@@ -149,6 +254,7 @@ where
     pub excluded_rects: Vec<[i32; 4]>,
     pub last_fg_hwnd: Option<isize>,
     pub last_step_timing: Option<StepTiming>,
+    pub vision_requested: bool,
 }
 
 impl<S, U, P, I> AgentLoop<S, U, P, I>
@@ -210,6 +316,35 @@ where
             return entry;
         }
         rest.split_once("] ").map(|(_, line)| line).unwrap_or(entry)
+    }
+
+    fn goal_requires_vision(goal: &str) -> bool {
+        let lower = goal.to_ascii_lowercase();
+        [
+            "describe",
+            "what's on",
+            "what is on",
+            "screenshot",
+            "image",
+            "picture",
+            "photo",
+            "video",
+            "chart",
+            "graph",
+            "canvas",
+            "draw",
+            "color",
+            "colour",
+            "map",
+            "icon",
+            "look at",
+            "see what",
+            "read this",
+            "summarize",
+            "summarise",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
     }
 
     fn is_mutating_command(cmd: &crate::ActionCommand) -> bool {
@@ -387,7 +522,7 @@ where
         remaining: usize,
         context: impl FnOnce(&str) -> Option<String> + Send,
     ) -> Result<bool, String> {
-        self.cached_elements.clear();
+        let prev_elements = std::mem::take(&mut self.cached_elements);
         if self.stop_if_aborted().await || remaining == 0 {
             return Ok(false);
         }
@@ -423,6 +558,10 @@ where
             el.name = "[REDACTED]".into();
         }
         let before = strict.then(|| self.protected_layout(&windows));
+        let fg_snapshot = windows
+            .iter()
+            .find(|w| w.is_foreground)
+            .map(|w| (w.hwnd, w.process_name.clone(), w.title.trim().to_string()));
         windows.retain(|w| {
             !w.title.is_empty()
                 && !self.excludes(w)
@@ -431,9 +570,25 @@ where
         self.screen.set_excluded_rects(masks.clone());
         self.screen.set_password_rects(passwords);
         let mut uia_ms = start.elapsed().as_millis() as u64;
+        let uia_rich = ranked_controls(&fresh).count() >= 4;
+        let need_frame = !self.planner.supports_text_first()
+            || self.vision_requested
+            || Self::goal_requires_vision(goal)
+            || !uia_rich
+            || self.stalled_actions > 0
+            || self.consecutive_errors > 0
+            || self.repeat_streak > 0
+            || self.last_mutating_no_change;
         let start = Instant::now();
-        let frame = self.screen.next_frame().await?;
+        let frame = if need_frame {
+            self.screen.next_frame().await?
+        } else {
+            None
+        };
         let capture_ms = start.elapsed().as_millis() as u64;
+        if frame.is_some() {
+            self.vision_requested = false;
+        }
 
         if let Some(ref f) = frame
             && f.secure_desktop_active
@@ -452,10 +607,10 @@ where
             return Ok(true);
         }
 
-        let fg_win = windows.iter().find(|w| w.is_foreground);
-        let cur_hwnd = fg_win.map(|w| w.hwnd).filter(|&h| h != 0);
-        let fg_proc = fg_win
-            .map(|w| w.process_name.as_str())
+        let cur_hwnd = fg_snapshot.as_ref().map(|(h, _, _)| *h).filter(|&h| h != 0);
+        let fg_proc = fg_snapshot
+            .as_ref()
+            .map(|(_, p, _)| p.as_str())
             .filter(|p| !p.trim().is_empty())
             .unwrap_or("desktop");
 
@@ -464,7 +619,9 @@ where
             self.last_fg_hwnd = cur_hwnd;
         }
 
-        if let Some(before) = before {
+        if let Some(before) = before
+            && frame.is_some()
+        {
             let check = Instant::now();
             let after = self.uia.list_windows().await?;
             uia_ms += check.elapsed().as_millis() as u64;
@@ -472,7 +629,12 @@ where
                 return Err("Protected window layout changed during capture".into());
             }
         }
-        let note = context(fg_win.map(|w| w.title.trim()).unwrap_or_default());
+        let note = context(
+            fg_snapshot
+                .as_ref()
+                .map(|(_, _, t)| t.as_str())
+                .unwrap_or_default(),
+        );
         let contextual = note.map(|note| format!("{goal}\n\n{note}"));
         let goal = contextual.as_deref().unwrap_or(goal);
         let elements = &fresh;
@@ -482,6 +644,8 @@ where
                 elements,
                 f.jpeg_bytes.len(),
             ));
+        } else if !need_frame {
+            self.last_frame_hash = Some(Self::pack_frame_signature(cur_hwnd, elements, 0));
         }
         let signature_changed = self
             .prev_frame_hash
@@ -517,10 +681,27 @@ where
 
         // Always send ranked <foreground_elements> on stateless turns so unchanged #IDs remain visible.
         // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
-        // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
+        // prioritizing newly-appeared and content-area interactive elements.
         let ui_section = {
-            let ui_list = ranked_controls(elements)
-                .map(|(idx, e)| uia_diff::format_element_line(idx + 1, e))
+            let prev_keys: HashSet<(&str, &str)> = if !window_changed && !prev_elements.is_empty() {
+                prev_elements
+                    .iter()
+                    .filter(|e| !e.name.trim().is_empty() || e.control_type == "Edit")
+                    .map(|e| (e.control_type.as_str(), e.name.as_str()))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            let ui_list = ranked_controls_with_prev(elements, &prev_keys)
+                .into_iter()
+                .map(|(idx, e, is_new)| {
+                    let line = uia_diff::format_element_line(idx + 1, e);
+                    if is_new {
+                        format!("[NEW] {line}")
+                    } else {
+                        line
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
 
@@ -584,6 +765,26 @@ where
             self.stalled_actions >= 2 || self.consecutive_errors >= 2 || self.repeat_streak >= 2,
         );
         let llm_start = Instant::now();
+        if let Some(rx) = self
+            .planner
+            .start_plan_stream(goal, frame.as_ref(), &ui_summary)
+        {
+            self.cached_elements = fresh;
+            return self
+                .run_streaming_plan_lines(
+                    rx,
+                    goal,
+                    frame.as_ref(),
+                    &ui_summary,
+                    remaining,
+                    fg_proc,
+                    &masks,
+                    capture_ms,
+                    uia_ms,
+                    llm_start,
+                )
+                .await;
+        }
         let Some(mut line) = self
             .plan_with_abort(goal, frame.as_ref(), &ui_summary)
             .await?
@@ -799,6 +1000,58 @@ where
                             .await;
                         return Ok(false);
                     }
+                    if let crate::ActionCommand::Look { reason } = &cmd {
+                        if frame.is_some() {
+                            self.push_feedback(
+                                "Screenshot already attached; emit an action or done.",
+                            );
+                        } else {
+                            self.vision_requested = true;
+                            let status = if reason.is_empty() {
+                                "Look: capturing screenshot".to_string()
+                            } else {
+                                format!("Look: {reason}")
+                            };
+                            let _ = self.events.send(AgentEvent::Status(status)).await;
+                        }
+                        return Ok(true);
+                    }
+                    if is_expect_command(&cmd) {
+                        let exec_start = Instant::now();
+                        let check_res = self.verify_expect_command(&cmd).await;
+                        total_exec += exec_start.elapsed();
+                        let exec_ms = total_exec.as_millis() as u64;
+                        self.last_step_timing = Some(StepTiming {
+                            capture_ms,
+                            uia_ms,
+                            llm_ms,
+                            exec_ms,
+                        });
+                        match check_res {
+                            Ok(()) => {
+                                self.consecutive_errors = 0;
+                                self.last_mutating_no_change = false;
+                                let step_num = self.step_history.len() + 1;
+                                self.step_history
+                                    .push(format!("{step_num}. [{fg_proc}] {line}"));
+                                let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
+                                continue;
+                            }
+                            Err(reason) => {
+                                if Self::is_fatal_exec_error(&reason)
+                                    || self.abort_flag.load(Ordering::SeqCst)
+                                {
+                                    return Err(reason);
+                                }
+                                self.push_feedback(format!("Assertion failed: {reason}"));
+                                let _ = self
+                                    .events
+                                    .send(AgentEvent::Status(format!("Check failed: {reason}")))
+                                    .await;
+                                return Ok(true);
+                            }
+                        }
+                    }
                     if self.stop_if_aborted().await {
                         return Ok(false);
                     }
@@ -893,26 +1146,567 @@ where
         })
     }
 
-    async fn verify_foreground_not_changed(&self) -> Result<(), String> {
-        let Some(expected_hwnd) = self.last_fg_hwnd else {
-            return Ok(());
+    #[allow(clippy::too_many_arguments)]
+    async fn run_streaming_plan_lines(
+        &mut self,
+        mut rx: mpsc::Receiver<Result<String, String>>,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        ui_summary: &str,
+        remaining: usize,
+        fg_proc: &str,
+        masks: &[[i32; 4]],
+        capture_ms: u64,
+        uia_ms: u64,
+        llm_start: Instant,
+    ) -> Result<bool, String> {
+        let mut executed = 0usize;
+        let mut seen_cmds: Vec<crate::ActionCommand> = Vec::new();
+        let mut first_was_independent = false;
+        let mut saw_expect_passed = false;
+        let mut changed_context = false;
+        let mut total_exec = std::time::Duration::ZERO;
+        let mut llm_ms = 0u64;
+
+        loop {
+            let next_item = loop {
+                if self.abort_flag.load(Ordering::SeqCst) {
+                    let _ = self.injector.release_all_modifiers().await;
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Aborted("Aborted during planning".into()))
+                        .await;
+                    return Ok(false);
+                }
+                tokio::select! {
+                    biased;
+                    maybe = rx.recv() => break maybe,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {}
+                }
+            };
+
+            let Some(item) = next_item else {
+                if executed == 0 {
+                    return Err("planner returned empty output".into());
+                }
+                return Ok(true);
+            };
+            let line = match item {
+                Ok(l) => l,
+                Err(err) => {
+                    if executed == 0 {
+                        return Err(err);
+                    }
+                    return Ok(true);
+                }
+            };
+
+            if executed == 0 {
+                llm_ms = llm_start.elapsed().as_millis() as u64;
+                self.last_step_timing = Some(StepTiming {
+                    capture_ms,
+                    uia_ms,
+                    llm_ms,
+                    exec_ms: 0,
+                });
+            }
+
+            let cmd = match parse_action_line(&line) {
+                Ok(c) => c,
+                Err(parse_err) => {
+                    if executed > 0 {
+                        return Ok(true);
+                    }
+                    drop(rx);
+                    let retry_summary = format!(
+                        "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line.]"
+                    );
+                    let Some(mut retry_line) =
+                        self.plan_with_abort(goal, frame, &retry_summary).await?
+                    else {
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Aborted("Aborted during planning".into()))
+                            .await;
+                        return Ok(false);
+                    };
+                    if parse_action_line(&retry_line).is_err() && self.planner.has_smart_fallback()
+                    {
+                        self.planner.set_recovery(true);
+                        let Some(fb) = self.plan_with_abort(goal, frame, &retry_summary).await?
+                        else {
+                            let _ = self
+                                .events
+                                .send(AgentEvent::Aborted("Aborted during planning".into()))
+                                .await;
+                            return Ok(false);
+                        };
+                        retry_line = fb;
+                    }
+                    let retry_cmd = parse_action_line(&retry_line).map_err(|e| e.to_string())?;
+                    return self
+                        .execute_single_streamed_cmd(
+                            goal,
+                            frame,
+                            retry_line,
+                            retry_cmd,
+                            fg_proc,
+                            masks,
+                            capture_ms,
+                            uia_ms,
+                            llm_start.elapsed().as_millis() as u64,
+                            &mut total_exec,
+                            &mut changed_context,
+                            false,
+                        )
+                        .await;
+                }
+            };
+
+            if executed > 0 {
+                let allowed_tail = executed < remaining.min(4)
+                    && !seen_cmds.contains(&cmd)
+                    && (is_expect_command(&cmd)
+                        || (saw_expect_passed && matches!(cmd, crate::ActionCommand::Done { .. }))
+                        || (first_was_independent
+                            && executed < 3
+                            && is_independent_batch_cmd(&cmd)));
+                if !allowed_tail {
+                    return Ok(true);
+                }
+            } else {
+                first_was_independent = is_independent_batch_cmd(&cmd);
+            }
+
+            let was_expect = is_expect_command(&cmd);
+            seen_cmds.push(cmd.clone());
+            let cont = self
+                .execute_single_streamed_cmd(
+                    goal,
+                    frame,
+                    line,
+                    cmd,
+                    fg_proc,
+                    masks,
+                    capture_ms,
+                    uia_ms,
+                    llm_ms,
+                    &mut total_exec,
+                    &mut changed_context,
+                    executed > 0,
+                )
+                .await?;
+            executed += 1;
+            if !cont {
+                return Ok(false);
+            }
+            if was_expect {
+                saw_expect_passed = true;
+            }
+            if executed >= remaining {
+                return Ok(true);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_single_streamed_cmd(
+        &mut self,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        line: String,
+        cmd: crate::ActionCommand,
+        fg_proc: &str,
+        masks: &[[i32; 4]],
+        capture_ms: u64,
+        uia_ms: u64,
+        llm_ms: u64,
+        total_exec: &mut std::time::Duration,
+        changed_context: &mut bool,
+        batching: bool,
+    ) -> Result<bool, String> {
+        if self.stop_if_aborted().await {
+            return Ok(false);
+        }
+        let is_exact_repeat = self
+            .step_history
+            .last()
+            .is_some_and(|prev| Self::raw_step_line(prev) == line);
+        let is_alternating = self.step_history.len() >= 2
+            && Self::raw_step_line(&self.step_history[self.step_history.len() - 2]) == line
+            && !is_exact_repeat;
+        if is_alternating
+            && self.last_mutating_no_change
+            && !matches!(
+                cmd,
+                crate::ActionCommand::Done { .. } | crate::ActionCommand::AskUser { .. }
+            )
+        {
+            self.push_feedback(
+                "Dead-end oscillation detected without visible change. Try a different approach or ask the user.",
+            );
+            let _ = self
+                .events
+                .send(AgentEvent::Status(
+                    "Paused: alternating actions produced no progress.".into(),
+                ))
+                .await;
+            return Ok(false);
+        }
+        if self.failed_attempts.iter().any(|prev| prev == &line) {
+            self.push_feedback(format!(
+                "Already failed: `{line}`. Choose a different approach."
+            ));
+            let _ = self
+                .events
+                .send(AgentEvent::Status(format!("Skipped failed repeat: {line}")))
+                .await;
+            return Ok(true);
+        }
+        let allow_repeat_when_changed = matches!(
+            cmd,
+            crate::ActionCommand::Scroll { .. }
+                | crate::ActionCommand::Wait { .. }
+                | crate::ActionCommand::SetVolume { .. }
+        );
+        if is_exact_repeat && (!allow_repeat_when_changed || self.last_mutating_no_change) {
+            self.repeat_streak += 1;
+            if self.repeat_streak >= 2 {
+                self.push_feedback(format!(
+                    "Repeated `{line}` without progress. Choose a different action or ask the user."
+                ));
+                let _ = self
+                    .events
+                    .send(AgentEvent::Status(format!(
+                        "Paused: repeated `{line}` without progress."
+                    )))
+                    .await;
+                return Ok(false);
+            }
+        } else {
+            self.repeat_streak = 0;
+        }
+
+        let mut decision = self.gate.evaluate_with_permission(
+            self.mode,
+            crate::safety::active_permission_mode(),
+            &cmd,
+        );
+        if decision == SafetyDecision::Allow {
+            let matched_el = match &cmd {
+                crate::ActionCommand::ClickElement { id } => {
+                    id.checked_sub(1).and_then(|i| self.cached_elements.get(i))
+                }
+                crate::ActionCommand::Click { x, y }
+                | crate::ActionCommand::DoubleClick { x, y } => {
+                    self.cached_elements.iter().find(|el| {
+                        *x >= el.bounds[0]
+                            && *x <= el.bounds[2]
+                            && *y >= el.bounds[1]
+                            && *y <= el.bounds[3]
+                            && matches!(
+                                el.control_type.to_ascii_lowercase().as_str(),
+                                "button" | "hyperlink" | "menuitem" | "splitbutton"
+                            )
+                            && crate::safety::is_irreversible_control(&el.name)
+                    })
+                }
+                _ => None,
+            };
+            if let Some(el) = matched_el
+                && matches!(
+                    el.control_type.to_ascii_lowercase().as_str(),
+                    "button" | "hyperlink" | "menuitem" | "splitbutton"
+                )
+                && crate::safety::is_irreversible_control(&el.name)
+            {
+                decision = SafetyDecision::RequireConfirm {
+                    tier: crate::RiskTier::Tier3Critical,
+                    reason: format!("Irreversible action control: {}", el.name),
+                };
+            }
+        }
+
+        let _ = self
+            .events
+            .send(AgentEvent::PlannedAction {
+                line: line.clone(),
+                decision: decision.clone(),
+            })
+            .await;
+
+        match decision {
+            SafetyDecision::Allow => {
+                if let crate::ActionCommand::Done { summary } = &cmd {
+                    if !self.verify_goal_done(goal) {
+                        self.push_feedback("Completion unverified. Perform the requested action or ask for clarification.");
+                        let _ = self.events.send(AgentEvent::Status("Deferred done: no successful action since the last error or request".into())).await;
+                        return Ok(true);
+                    }
+                    if self.last_mutating_no_change && !self.done_rejected_once {
+                        self.done_rejected_once = true;
+                        self.push_feedback(
+                            "Last action produced no visible change. Verify the screen before finishing.",
+                        );
+                        let _ = self
+                            .events
+                            .send(AgentEvent::Status(
+                                "Deferred done: last action produced no visible change".into(),
+                            ))
+                            .await;
+                        return Ok(true);
+                    }
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!("Done: {summary}")))
+                        .await;
+                    return Ok(false);
+                }
+                if let crate::ActionCommand::AskUser { question } = &cmd {
+                    let _ = self
+                        .events
+                        .send(AgentEvent::Status(format!("Ask: {question}")))
+                        .await;
+                    return Ok(false);
+                }
+                if let crate::ActionCommand::Look { reason } = &cmd {
+                    if frame.is_some() {
+                        self.push_feedback("Screenshot already attached; emit an action or done.");
+                    } else {
+                        self.vision_requested = true;
+                        let status = if reason.is_empty() {
+                            "Look: capturing screenshot".to_string()
+                        } else {
+                            format!("Look: {reason}")
+                        };
+                        let _ = self.events.send(AgentEvent::Status(status)).await;
+                    }
+                    return Ok(true);
+                }
+                if is_expect_command(&cmd) {
+                    let exec_start = Instant::now();
+                    let check_res = self.verify_expect_command(&cmd).await;
+                    *total_exec += exec_start.elapsed();
+                    self.last_step_timing = Some(StepTiming {
+                        capture_ms,
+                        uia_ms,
+                        llm_ms,
+                        exec_ms: total_exec.as_millis() as u64,
+                    });
+                    return match check_res {
+                        Ok(()) => {
+                            self.consecutive_errors = 0;
+                            self.last_mutating_no_change = false;
+                            let step_num = self.step_history.len() + 1;
+                            self.step_history
+                                .push(format!("{step_num}. [{fg_proc}] {line}"));
+                            let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
+                            Ok(true)
+                        }
+                        Err(reason) => {
+                            if Self::is_fatal_exec_error(&reason)
+                                || self.abort_flag.load(Ordering::SeqCst)
+                            {
+                                return Err(reason);
+                            }
+                            self.push_feedback(format!("Assertion failed: {reason}"));
+                            let _ = self
+                                .events
+                                .send(AgentEvent::Status(format!("Check failed: {reason}")))
+                                .await;
+                            Ok(true)
+                        }
+                    };
+                }
+                if self.stop_if_aborted().await {
+                    return Ok(false);
+                }
+                let mutating = Self::is_mutating_command(&cmd);
+                let hash_before_exec = self.last_frame_hash;
+                let exec_start = Instant::now();
+                let exec_res = self
+                    .execute_command(&cmd, &self.cached_elements, masks)
+                    .await;
+                *total_exec += exec_start.elapsed();
+                self.last_step_timing = Some(StepTiming {
+                    capture_ms,
+                    uia_ms,
+                    llm_ms,
+                    exec_ms: total_exec.as_millis() as u64,
+                });
+                if let Err(e) = exec_res {
+                    if Self::is_fatal_exec_error(&e) || self.abort_flag.load(Ordering::SeqCst) {
+                        return Err(e);
+                    }
+                    self.remember_failure(&line);
+                    self.consecutive_errors += 1;
+                    if self.consecutive_errors >= 3 {
+                        return Err(e);
+                    }
+                    self.push_feedback(format!("Previous command failed: {e}"));
+                    let _ = self.events.send(AgentEvent::Error(e)).await;
+                    return Ok(true);
+                }
+                if mutating {
+                    use crate::ActionCommand::*;
+                    let bounds = match &cmd {
+                        ClickElement { id } | TypeElement { id, .. } => id
+                            .checked_sub(1)
+                            .and_then(|i| self.cached_elements.get(i))
+                            .map(|e| e.bounds),
+                        Click { x, y } | DoubleClick { x, y } | RightClick { x, y } => Some([
+                            x.saturating_sub(32),
+                            y.saturating_sub(32),
+                            x.saturating_add(32),
+                            y.saturating_add(32),
+                        ]),
+                        _ => None,
+                    };
+                    self.screen.watch_progress(bounds);
+                }
+                self.consecutive_errors = 0;
+                let fg_proc = if *changed_context { "system" } else { fg_proc };
+                *changed_context |= mutating;
+                self.prev_frame_hash = if *changed_context {
+                    hash_before_exec
+                } else {
+                    None
+                };
+                if batching && mutating {
+                    self.cached_elements.clear();
+                }
+                let step_num = self.step_history.len() + 1;
+                self.step_history
+                    .push(format!("{step_num}. [{fg_proc}] {line}"));
+                let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
+                Ok(true)
+            }
+            SafetyDecision::Block { reason } => {
+                let _ = self.events.send(AgentEvent::Status(reason)).await;
+                Ok(false)
+            }
+            SafetyDecision::RequireConfirm { .. } => Ok(false),
+        }
+    }
+
+    async fn verify_expect_command(&mut self, cmd: &crate::ActionCommand) -> Result<(), String> {
+        let timeout_ms = match cmd {
+            crate::ActionCommand::ExpectWindow { timeout_ms, .. }
+            | crate::ActionCommand::ExpectText { timeout_ms, .. }
+            | crate::ActionCommand::ExpectGone { timeout_ms, .. }
+            | crate::ActionCommand::ExpectChange { timeout_ms } => *timeout_ms,
+            _ => return Ok(()),
         };
-        let Ok(windows) = self.uia.list_windows().await else {
+        let deadline = Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        loop {
+            if self.abort_flag.load(Ordering::SeqCst) {
+                return Err("aborted during assertion check".into());
+            }
+            let matched = match cmd {
+                crate::ActionCommand::ExpectWindow { title, .. } => {
+                    let needle = title.to_ascii_lowercase();
+                    self.uia.list_windows().await.is_ok_and(|wins| {
+                        wins.iter().any(|w| {
+                            !self.excludes(w)
+                                && (w.title.to_ascii_lowercase().contains(&needle)
+                                    || w.process_name.to_ascii_lowercase().contains(&needle))
+                        })
+                    })
+                }
+                crate::ActionCommand::ExpectText { text, .. } => {
+                    let needle = text.to_ascii_lowercase();
+                    self.uia.snapshot_foreground().await.is_ok_and(|els| {
+                        els.iter().any(|e| {
+                            !e.is_password && e.name.to_ascii_lowercase().contains(&needle)
+                        })
+                    })
+                }
+                crate::ActionCommand::ExpectGone { text, .. } => {
+                    let needle = text.to_ascii_lowercase();
+                    self.uia.snapshot_foreground().await.is_ok_and(|els| {
+                        !els.iter().any(|e| {
+                            !e.is_password && e.name.to_ascii_lowercase().contains(&needle)
+                        })
+                    })
+                }
+                crate::ActionCommand::ExpectChange { .. } => {
+                    let uia_changed = if let (Ok(wins), Ok(els)) = (
+                        self.uia.list_windows().await,
+                        self.uia.snapshot_foreground().await,
+                    ) {
+                        let fg_hwnd = wins
+                            .iter()
+                            .find(|w| w.is_foreground)
+                            .map(|w| w.hwnd)
+                            .filter(|&h| h != 0);
+                        let sig = Self::pack_frame_signature(fg_hwnd, &els, 0);
+                        self.last_frame_hash
+                            .is_some_and(|prev| (prev >> 32) != (sig >> 32))
+                    } else {
+                        false
+                    };
+                    if uia_changed {
+                        true
+                    } else {
+                        let _ = self.screen.next_frame().await;
+                        self.screen.take_progress() == Some(true)
+                    }
+                }
+                _ => true,
+            };
+            if matched {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(match cmd {
+                    crate::ActionCommand::ExpectWindow { title, .. } => {
+                        format!("window \"{title}\" did not appear within {timeout_ms}ms")
+                    }
+                    crate::ActionCommand::ExpectText { text, .. } => {
+                        format!("text \"{text}\" not visible within {timeout_ms}ms")
+                    }
+                    crate::ActionCommand::ExpectGone { text, .. } => {
+                        format!("text \"{text}\" still visible after {timeout_ms}ms")
+                    }
+                    crate::ActionCommand::ExpectChange { .. } => {
+                        format!("no visible ROI or UI change within {timeout_ms}ms")
+                    }
+                    _ => "assertion failed".into(),
+                });
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+    }
+
+    async fn verify_foreground_not_changed(&self) -> Result<(), String> {
+        let has_exclusions =
+            !self.screen.excluded_apps().is_empty() || !self.excluded_rects.is_empty();
+        if self.last_fg_hwnd.is_none() && !has_exclusions {
             return Ok(());
+        }
+        let windows = match self.uia.list_windows().await {
+            Ok(windows) => windows,
+            Err(err) => {
+                if has_exclusions {
+                    return Err(format!(
+                        "aborted: cannot verify foreground window against exclusions: {err}"
+                    ));
+                }
+                return Ok(());
+            }
         };
         let Some(fg) = windows.into_iter().find(|w| w.is_foreground) else {
+            if has_exclusions && self.screen.requires_privacy_preflight() {
+                return Err("aborted: cannot verify foreground window".to_string());
+            }
             return Ok(());
         };
-        let excluded = self.screen.excluded_apps();
-        if excluded.iter().any(|app| {
-            let needle = app.trim().to_ascii_lowercase();
-            !needle.is_empty()
-                && (fg.process_name.to_ascii_lowercase().contains(&needle)
-                    || fg.title.to_ascii_lowercase().contains(&needle))
-        }) {
+        if self.excludes(&fg) {
             return Err("aborted: an excluded app moved to the foreground".to_string());
         }
-        if fg.hwnd != expected_hwnd {
+        if let Some(expected_hwnd) = self.last_fg_hwnd
+            && fg.hwnd != expected_hwnd
+        {
             return Err("aborted: foreground window changed during planning".to_string());
         }
         Ok(())
@@ -927,7 +1721,8 @@ where
         match cmd {
             crate::ActionCommand::Click { x, y }
             | crate::ActionCommand::DoubleClick { x, y }
-            | crate::ActionCommand::RightClick { x, y } => {
+            | crate::ActionCommand::RightClick { x, y }
+            | crate::ActionCommand::Move { x, y } => {
                 if Self::point_in_rects(*x, *y, excluded_rects) {
                     return Err("aborted: target coordinate is inside an excluded window".into());
                 }
@@ -936,6 +1731,8 @@ where
             }
             crate::ActionCommand::Type { .. }
             | crate::ActionCommand::Press { .. }
+            | crate::ActionCommand::Scroll { .. }
+            | crate::ActionCommand::WindowSnap { .. }
             | crate::ActionCommand::InvokeElement { .. } => {
                 self.verify_foreground_not_changed().await?;
                 self.injector.execute(cmd).await
@@ -968,6 +1765,7 @@ where
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
                     .await?;
+                self.verify_foreground_not_changed().await?;
                 self.injector
                     .execute(&crate::ActionCommand::Type { text: text.clone() })
                     .await
@@ -1168,6 +1966,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         (agent, rx)
@@ -1581,6 +2380,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("save file").await.unwrap());
@@ -1668,6 +2468,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("open docs").await.unwrap());
@@ -1736,6 +2537,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
         let err_none = agent_none
             .resolve_verified_center(1, &snapshot)
@@ -1770,6 +2572,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
         let err_disc = agent_err
             .resolve_verified_center(1, &snapshot)
@@ -1837,6 +2640,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("oscillate").await.unwrap());
@@ -1916,6 +2720,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("click target").await.unwrap());
@@ -1987,6 +2792,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("scroll down").await.unwrap());
@@ -2038,6 +2844,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("click button").await.unwrap());
@@ -2133,6 +2940,7 @@ mod tests {
             excluded_rects: Vec::new(),
             last_fg_hwnd: None,
             last_step_timing: None,
+            vision_requested: false,
         };
 
         assert!(agent.run_step("submit form").await.unwrap());
@@ -2291,5 +3099,463 @@ mod tests {
             }
         }
         assert!(saw_confirm, "expected Tier3Critical RequireConfirm event");
+    }
+
+    #[tokio::test]
+    async fn text_first_skips_capture_and_look_triggers_frame_next_step() {
+        struct CountingScreen(Arc<std::sync::atomic::AtomicUsize>);
+        #[async_trait::async_trait]
+        impl ScreenSource for CountingScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(CapturedFrame {
+                    width: 1280,
+                    height: 720,
+                    jpeg_bytes: bytes::Bytes::from_static(b"fake-jpeg"),
+                    secure_desktop_active: false,
+                }))
+            }
+        }
+        struct RichUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for RichUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok((0..5)
+                    .map(|i| UiElement {
+                        name: format!("Item {i}"),
+                        control_type: "Button".into(),
+                        bounds: [10, 150 + i * 30, 120, 175 + i * 30],
+                        is_enabled: true,
+                        is_password: false,
+                    })
+                    .collect())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 7,
+                    title: "App".into(),
+                    process_name: "app.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+        }
+        struct LookThenDonePlanner(std::sync::atomic::AtomicUsize);
+        #[async_trait::async_trait]
+        impl PlannerBackend for LookThenDonePlanner {
+            fn supports_text_first(&self) -> bool {
+                true
+            }
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    assert!(frame.is_none(), "first text-first step should skip capture");
+                    Ok("look \"need visual check\"".into())
+                } else {
+                    assert!(frame.is_some(), "step after look must attach screenshot");
+                    Ok("done \"checked\"".into())
+                }
+            }
+        }
+        let captures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (mut agent, _rx) = test_agent(
+            CountingScreen(Arc::clone(&captures)),
+            RichUia,
+            LookThenDonePlanner(std::sync::atomic::AtomicUsize::new(0)),
+            mock_injector(),
+        );
+        assert!(agent.run_step("check status").await.unwrap());
+        assert_eq!(captures.load(Ordering::SeqCst), 0);
+        assert!(!agent.run_step("check status").await.unwrap());
+        assert_eq!(captures.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn expect_text_verifies_locally_and_never_matches_password_fields() {
+        struct SecretUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for SecretUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(vec![
+                    UiElement {
+                        name: "super-secret-pin".into(),
+                        control_type: "Edit".into(),
+                        bounds: [10, 150, 120, 180],
+                        is_enabled: true,
+                        is_password: true,
+                    },
+                    UiElement {
+                        name: "Saved".into(),
+                        control_type: "Text".into(),
+                        bounds: [10, 200, 120, 225],
+                        is_enabled: true,
+                        is_password: false,
+                    },
+                ])
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 1,
+                    title: "Editor".into(),
+                    process_name: "editor.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+        }
+        let (mut agent, _rx) =
+            test_agent(MockScreen, SecretUia, MockPlanner("done"), mock_injector());
+        assert!(
+            agent
+                .verify_expect_command(&crate::ActionCommand::ExpectText {
+                    text: "Saved".into(),
+                    timeout_ms: 150,
+                })
+                .await
+                .is_ok()
+        );
+        assert!(
+            agent
+                .verify_expect_command(&crate::ActionCommand::ExpectText {
+                    text: "super-secret-pin".into(),
+                    timeout_ms: 120,
+                })
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_planner_executes_line_one_before_line_two_arrives() {
+        let line1_executed = Arc::new(tokio::sync::Notify::new());
+        let line1_exec_clone = Arc::clone(&line1_executed);
+
+        struct BarrierInjector {
+            executed: Mutex<Vec<ActionCommand>>,
+            on_exec: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait::async_trait]
+        impl InputInjector for BarrierInjector {
+            async fn execute(&self, cmd: &ActionCommand) -> Result<(), String> {
+                self.executed.lock().unwrap().push(cmd.clone());
+                self.on_exec.notify_one();
+                Ok(())
+            }
+            async fn release_all_modifiers(&self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        struct LiveStreamPlanner(Arc<tokio::sync::Notify>);
+        #[async_trait::async_trait]
+        impl PlannerBackend for LiveStreamPlanner {
+            fn start_plan_stream(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Option<mpsc::Receiver<Result<String, String>>> {
+                let (tx, rx) = mpsc::channel(4);
+                let notify = Arc::clone(&self.0);
+                tokio::spawn(async move {
+                    tx.send(Ok("mute".into())).await.unwrap();
+                    // Wait until line 1 has ALREADY executed before emitting line 2!
+                    notify.notified().await;
+                    tx.send(Ok("set_volume 40".into())).await.unwrap();
+                });
+                Some(rx)
+            }
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                unreachable!("start_plan_stream must be called")
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            MockUia,
+            LiveStreamPlanner(Arc::clone(&line1_executed)),
+            BarrierInjector {
+                executed: Mutex::new(Vec::new()),
+                on_exec: line1_exec_clone,
+            },
+        );
+        let cont = agent
+            .run_step_with_budget("mute and set volume 40", 3)
+            .await
+            .unwrap();
+        assert!(cont);
+        let cmds = agent.injector.executed.lock().unwrap();
+        assert_eq!(
+            *cmds,
+            vec![
+                ActionCommand::ToggleMute,
+                ActionCommand::SetVolume { percent: 40 },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn surfaces_newly_appeared_controls_first_with_new_prefix_on_same_window() {
+        use std::collections::VecDeque;
+
+        struct DynamicUia {
+            windows: Mutex<VecDeque<Vec<crate::WindowInfo>>>,
+            snapshots: Mutex<VecDeque<Vec<UiElement>>>,
+        }
+        #[async_trait::async_trait]
+        impl UiaProvider for DynamicUia {
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(self.windows.lock().unwrap().pop_front().unwrap_or_default())
+            }
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(self
+                    .snapshots
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_default())
+            }
+        }
+
+        struct CapturingPlanner {
+            summaries: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl PlannerBackend for CapturingPlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                ui_summary: &str,
+            ) -> Result<String, String> {
+                self.summaries.lock().unwrap().push(ui_summary.to_string());
+                Ok("wait 10".to_string())
+            }
+        }
+
+        let win_a = vec![crate::WindowInfo {
+            hwnd: 10,
+            title: "Browser".into(),
+            process_name: "chrome.exe".into(),
+            bounds: [0, 0, 1280, 720],
+            is_foreground: true,
+        }];
+        let win_b = vec![crate::WindowInfo {
+            hwnd: 20,
+            title: "Other App".into(),
+            process_name: "other.exe".into(),
+            bounds: [0, 0, 1280, 720],
+            is_foreground: true,
+        }];
+        let old_btn = UiElement {
+            name: "Existing Action".into(),
+            control_type: "Button".into(),
+            bounds: [10, 180, 140, 210],
+            is_enabled: true,
+            is_password: false,
+        };
+        let popup_item = UiElement {
+            name: "Popup Menu Item".into(),
+            control_type: "MenuItem".into(),
+            bounds: [10, 80, 150, 105],
+            is_enabled: true,
+            is_password: false,
+        };
+        let dialog_btn = UiElement {
+            name: "Dialog Confirm".into(),
+            control_type: "Button".into(),
+            bounds: [10, 260, 150, 290],
+            is_enabled: true,
+            is_password: false,
+        };
+        let other_btn = UiElement {
+            name: "Other Window Button".into(),
+            control_type: "Button".into(),
+            bounds: [10, 180, 160, 210],
+            is_enabled: true,
+            is_password: false,
+        };
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            DynamicUia {
+                windows: Mutex::new(VecDeque::from([win_a.clone(), win_a, win_b])),
+                snapshots: Mutex::new(VecDeque::from([
+                    vec![old_btn.clone()],
+                    vec![old_btn, popup_item, dialog_btn],
+                    vec![other_btn],
+                ])),
+            },
+            CapturingPlanner {
+                summaries: Mutex::new(Vec::new()),
+            },
+            mock_injector(),
+        );
+
+        assert!(agent.run_step("open menu").await.unwrap());
+        assert!(agent.run_step("open menu").await.unwrap());
+        assert!(agent.run_step("open menu").await.unwrap());
+
+        let summaries = agent.planner.summaries.lock().unwrap();
+        assert_eq!(summaries.len(), 3);
+        assert!(!summaries[0].contains("[NEW]"));
+
+        let s1 = &summaries[1];
+        let dialog_pos = s1.find("[NEW] #3 [Button] \"Dialog Confirm\"").unwrap();
+        let popup_pos = s1.find("[NEW] #2 [MenuItem] \"Popup Menu Item\"").unwrap();
+        let existing_pos = s1.find("#1 [Button] \"Existing Action\"").unwrap();
+        assert!(dialog_pos < existing_pos);
+        assert!(popup_pos < existing_pos);
+        assert!(!s1.contains("[NEW] #1"));
+
+        // Switching foreground windows resets [NEW] tracking.
+        assert!(!summaries[2].contains("[NEW]"));
+    }
+
+    #[tokio::test]
+    async fn verify_foreground_not_changed_fails_closed_on_list_error_and_excluded_rect() {
+        struct ExcludedScreen(Vec<String>);
+        #[async_trait::async_trait]
+        impl ScreenSource for ExcludedScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(None)
+            }
+            fn excluded_apps(&self) -> &[String] {
+                &self.0
+            }
+        }
+
+        struct FailingListUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for FailingListUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Err("uia enumerator unavailable".into())
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            ExcludedScreen(vec!["1Password".into()]),
+            FailingListUia,
+            MockPlanner("done"),
+            mock_injector(),
+        );
+        agent.last_fg_hwnd = Some(10);
+        let err = agent
+            .verify_foreground_not_changed()
+            .await
+            .expect_err("must fail closed when list_windows errors with exclusions active");
+        assert!(err.contains("cannot verify foreground window"));
+
+        struct RectWindowUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for RectWindowUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 10,
+                    title: "Private".into(),
+                    process_name: "app.exe".into(),
+                    bounds: [100, 100, 500, 500],
+                    is_foreground: true,
+                }])
+            }
+        }
+
+        let (mut agent_rect, _rx2) = test_agent(
+            MockScreen,
+            RectWindowUia,
+            MockPlanner("done"),
+            mock_injector(),
+        );
+        agent_rect.last_fg_hwnd = Some(10);
+        agent_rect.set_excluded_rects(vec![[100, 100, 500, 500]]);
+        let rect_err = agent_rect
+            .verify_foreground_not_changed()
+            .await
+            .expect_err("excluded_rects match must abort");
+        assert!(rect_err.contains("excluded"));
+    }
+
+    #[tokio::test]
+    async fn type_element_rechecks_foreground_between_click_and_type() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct FocusStealUia {
+            calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl UiaProvider for FocusStealUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let hwnd = if n == 0 { 10 } else { 99 };
+                Ok(vec![crate::WindowInfo {
+                    hwnd,
+                    title: if n == 0 { "Editor" } else { "Stealer" }.into(),
+                    process_name: "app.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+            async fn verify_element_bounds(
+                &self,
+                _name: &str,
+                _control_type: &str,
+                expected_bounds: Option<[i32; 4]>,
+            ) -> Result<Option<[i32; 4]>, String> {
+                Ok(expected_bounds)
+            }
+        }
+
+        let snapshot = vec![UiElement {
+            name: "Search".into(),
+            control_type: "Edit".into(),
+            bounds: [10, 150, 210, 180],
+            is_enabled: true,
+            is_password: false,
+        }];
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            FocusStealUia {
+                calls: AtomicUsize::new(0),
+            },
+            MockPlanner("done"),
+            mock_injector(),
+        );
+        agent.last_fg_hwnd = Some(10);
+
+        let err = agent
+            .execute_command(
+                &ActionCommand::TypeElement {
+                    id: 1,
+                    text: "sensitive".into(),
+                },
+                &snapshot,
+                &[],
+            )
+            .await
+            .expect_err("focus steal between click and type must abort");
+        assert!(err.contains("foreground window changed"));
+
+        let executed = agent.injector.executed.lock().unwrap();
+        assert_eq!(executed.len(), 1);
+        assert!(matches!(executed[0], ActionCommand::Click { .. }));
     }
 }

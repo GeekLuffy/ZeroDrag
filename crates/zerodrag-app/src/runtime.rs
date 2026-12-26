@@ -467,7 +467,186 @@ pub fn build_live_agent(
         excluded_rects: Vec::new(),
         last_fg_hwnd: None,
         last_step_timing: None,
+        vision_requested: false,
     })
+}
+
+struct PendingConfirm {
+    line: String,
+    tier: String,
+    reason: String,
+}
+
+struct StepEventSink<'a> {
+    agent_mode: AgentMode,
+    last_action_ms: &'a AtomicU64,
+    last_context: &'a mut Option<(String, std::time::Instant)>,
+    succeeded: &'a mut bool,
+    ui_tx: &'a std::sync::mpsc::Sender<UiEvent>,
+    pending_confirms: Vec<PendingConfirm>,
+    pending_executed_lines: Vec<String>,
+}
+
+impl<'a> StepEventSink<'a> {
+    fn new(
+        agent_mode: AgentMode,
+        last_action_ms: &'a AtomicU64,
+        last_context: &'a mut Option<(String, std::time::Instant)>,
+        succeeded: &'a mut bool,
+        ui_tx: &'a std::sync::mpsc::Sender<UiEvent>,
+    ) -> Self {
+        Self {
+            agent_mode,
+            last_action_ms,
+            last_context,
+            succeeded,
+            ui_tx,
+            pending_confirms: Vec::new(),
+            pending_executed_lines: Vec::new(),
+        }
+    }
+
+    fn handle_live(&mut self, ev: AgentEvent) {
+        match ev {
+            AgentEvent::PlannedAction { line, decision } => {
+                append_log("PLAN", &format!("{line} ({decision:?})"));
+                if let SafetyDecision::RequireConfirm { tier, reason } = decision {
+                    self.pending_confirms.push(PendingConfirm {
+                        line,
+                        tier: format!("{tier:?}"),
+                        reason,
+                    });
+                }
+            }
+            AgentEvent::ExecutedAction { line } => {
+                let lower_line = line.to_ascii_lowercase();
+                let is_meta_step = lower_line == "look"
+                    || lower_line.starts_with("look ")
+                    || lower_line.starts_with("expect_");
+                if !is_meta_step {
+                    self.pending_executed_lines.push(line.clone());
+                }
+                let stateless = is_meta_step
+                    || lower_line.starts_with("media ")
+                    || lower_line.starts_with("set_volume ")
+                    || lower_line == "mute"
+                    || lower_line.contains("volume_up")
+                    || lower_line.contains("volume_down")
+                    || lower_line.contains("volume_mute");
+                if stateless {
+                    *self.last_context = None;
+                } else {
+                    *self.last_context = Some((line.clone(), std::time::Instant::now()));
+                }
+                if self.agent_mode == AgentMode::Drive {
+                    self.last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
+                }
+                append_log("EXEC", &line);
+                let _ = self.ui_tx.send(UiEvent::Executed { line });
+            }
+            AgentEvent::Status(s) => {
+                if s.starts_with("Done: ") {
+                    *self.succeeded = true;
+                }
+                append_log("INFO", &s);
+                let _ = self.ui_tx.send(UiEvent::Status { message: s });
+            }
+            AgentEvent::Error(s) => {
+                append_log("ERR", &s);
+                let _ = self.ui_tx.send(UiEvent::Error { message: s });
+            }
+            AgentEvent::Aborted(s) => {
+                append_log("ABORT", &s);
+                let _ = self.ui_tx.send(UiEvent::Aborted { message: s });
+            }
+            AgentEvent::ModeChanged(_) => {}
+        }
+    }
+
+    fn flush(
+        mut self,
+        cached_elements: &[zerodrag_core::UiElement],
+        last_fg_hwnd: Option<isize>,
+        routine_recorder: &mut Option<zerodrag_core::RoutineRecorder>,
+    ) {
+        if let Some(recorder) = routine_recorder.as_mut() {
+            for line in self.pending_executed_lines.drain(..) {
+                if let Ok(cmd) = zerodrag_core::parse_action_line(&line) {
+                    let hit = match &cmd {
+                        zerodrag_core::ActionCommand::ClickElement { id }
+                        | zerodrag_core::ActionCommand::TypeElement { id, .. } => {
+                            id.checked_sub(1).and_then(|idx| cached_elements.get(idx))
+                        }
+                        zerodrag_core::ActionCommand::InvokeElement { name } => {
+                            cached_elements.iter().find(|el| el.name == *name)
+                        }
+                        _ => None,
+                    };
+                    recorder.record(&cmd, hit);
+                }
+            }
+        } else {
+            self.pending_executed_lines.clear();
+        }
+
+        for pending in self.pending_confirms.drain(..) {
+            let target = resolve_confirm_target(&pending.line, cached_elements, last_fg_hwnd);
+            let _ = self.ui_tx.send(UiEvent::Confirm {
+                line: pending.line,
+                reason: pending.reason,
+                tier: pending.tier,
+                target,
+            });
+        }
+    }
+}
+
+fn resolve_confirm_target(
+    line: &str,
+    cached_elements: &[zerodrag_core::UiElement],
+    last_fg_hwnd: Option<isize>,
+) -> Option<ConfirmTarget> {
+    match zerodrag_core::parse_action_line(line) {
+        Ok(
+            zerodrag_core::ActionCommand::ClickElement { id }
+            | zerodrag_core::ActionCommand::TypeElement { id, .. },
+        ) => id
+            .checked_sub(1)
+            .and_then(|idx| cached_elements.get(idx))
+            .map(|el| ConfirmTarget {
+                name: el.name.clone(),
+                control_type: el.control_type.clone(),
+                bounds: el.bounds,
+                hwnd: last_fg_hwnd,
+            }),
+        _ => None,
+    }
+}
+
+async fn drive_step_with_live_events<F, T>(
+    step_fut: F,
+    event_rx: &mut mpsc::Receiver<AgentEvent>,
+    sink: &mut StepEventSink<'_>,
+) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::pin!(step_fut);
+    let mut rx_open = true;
+    let res = loop {
+        tokio::select! {
+            biased;
+            ev = event_rx.recv(), if rx_open => match ev {
+                Some(ev) => sink.handle_live(ev),
+                None => rx_open = false,
+            },
+            res = &mut step_fut => break res,
+        }
+    };
+    while let Ok(ev) = event_rx.try_recv() {
+        sink.handle_live(ev);
+    }
+    res
 }
 
 /// Spawns the background Tokio runtime that executes typed or spoken goals via `AgentLoop`,
@@ -1060,7 +1239,7 @@ pub fn spawn_runtime_workers(
                         message: format!("Planning ({mode_label}): {goal}..."),
                     });
 
-                    let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(32);
+                    let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(128);
                     let mut agent = match build_live_agent(
                         mode,
                         Arc::clone(&planner_config),
@@ -1094,30 +1273,47 @@ pub fn spawn_runtime_workers(
                         agent
                             .abort_flag
                             .store(worker_safety.is_aborted(), Ordering::SeqCst);
+                        agent.last_step_timing = None;
+                        let agent_mode = agent.mode;
                         let step_t0 = std::time::Instant::now();
                         let before = agent.step_history.len();
-                        let step_res = agent.run_step_with_context(
-                            &base_goal,
-                            max_agent_steps - step,
-                            |title| {
-                                let target = if title.is_empty() { "desktop" } else { title };
-                                routine_recorder.get_or_insert_with(|| {
-                                    zerodrag_core::RoutineRecorder::new(&goal, target)
-                                });
-                                if title.is_empty() {
-                                    None
-                                } else {
-                                    crate::config::format_app_note_context(&live_cfg.app_notes, title)
-                                }
-                            },
-                        ).await;
+                        let mut sink = StepEventSink::new(
+                            agent_mode,
+                            &last_action_ms,
+                            &mut last_context,
+                            &mut succeeded,
+                            &ui_tx,
+                        );
+                        let step_res = drive_step_with_live_events(
+                            agent.run_step_with_context(
+                                &base_goal,
+                                max_agent_steps - step,
+                                |title| {
+                                    let target = if title.is_empty() { "desktop" } else { title };
+                                    routine_recorder.get_or_insert_with(|| {
+                                        zerodrag_core::RoutineRecorder::new(&goal, target)
+                                    });
+                                    if title.is_empty() {
+                                        None
+                                    } else {
+                                        crate::config::format_app_note_context(
+                                            &live_cfg.app_notes,
+                                            title,
+                                        )
+                                    }
+                                },
+                            ),
+                            &mut event_rx,
+                            &mut sink,
+                        )
+                        .await;
+                        let total_ms = step_t0.elapsed().as_millis();
                         let actions = agent.step_history.len().saturating_sub(before);
                         consumed = consumed.saturating_add(actions.max(1));
                         if actions > 1 {
                             append_log("BATCH", &format!("step={step} actions={actions}"));
                         }
-                        let total_ms = step_t0.elapsed().as_millis();
-                        if let Some(t) = agent.last_step_timing {
+                        if let Some(t) = agent.last_step_timing.take() {
                             append_log(
                                 "TIMING",
                                 &format!(
@@ -1128,96 +1324,11 @@ pub fn spawn_runtime_workers(
                         } else {
                             append_log("TIMING", &format!("step={} total_ms={}", step, total_ms));
                         }
-                        while let Ok(ev) = event_rx.try_recv() {
-                            match ev {
-                                AgentEvent::PlannedAction { line, decision } => {
-                                    append_log("PLAN", &format!("{line} ({decision:?})"));
-                                    if let SafetyDecision::RequireConfirm { tier, reason } = decision {
-                                        let target = match zerodrag_core::parse_action_line(&line) {
-                                            Ok(
-                                                zerodrag_core::ActionCommand::ClickElement { id }
-                                                | zerodrag_core::ActionCommand::TypeElement {
-                                                    id,
-                                                    ..
-                                                },
-                                            ) => id
-                                                .checked_sub(1)
-                                                .and_then(|idx| agent.cached_elements.get(idx))
-                                                .map(|el| ConfirmTarget {
-                                                    name: el.name.clone(),
-                                                    control_type: el.control_type.clone(),
-                                                    bounds: el.bounds,
-                                                    hwnd: agent.last_fg_hwnd,
-                                                }),
-                                            _ => None,
-                                        };
-                                        let _ = ui_tx.send(UiEvent::Confirm {
-                                            line,
-                                            reason,
-                                            tier: format!("{tier:?}"),
-                                            target,
-                                        });
-                                    }
-                                }
-                                AgentEvent::ExecutedAction { line } => {
-                                    if let Ok(cmd) = zerodrag_core::parse_action_line(&line) {
-                                        let hit = match &cmd {
-                                            zerodrag_core::ActionCommand::ClickElement { id }
-                                            | zerodrag_core::ActionCommand::TypeElement {
-                                                id,
-                                                ..
-                                            } => id
-                                                .checked_sub(1)
-                                                .and_then(|idx| agent.cached_elements.get(idx)),
-                                            zerodrag_core::ActionCommand::InvokeElement {
-                                                name,
-                                            } => agent
-                                                .cached_elements
-                                                .iter()
-                                                .find(|el| el.name == *name),
-                                            _ => None,
-                                        };
-                                        if let Some(recorder) = &mut routine_recorder {
-                                            recorder.record(&cmd, hit);
-                                        }
-                                    }
-                                    let lower_line = line.to_ascii_lowercase();
-                                    let stateless = lower_line.starts_with("media ")
-                                        || lower_line.starts_with("set_volume ")
-                                        || lower_line == "mute"
-                                        || lower_line.contains("volume_up")
-                                        || lower_line.contains("volume_down")
-                                        || lower_line.contains("volume_mute");
-                                    if stateless {
-                                        last_context = None;
-                                    } else {
-                                        last_context =
-                                            Some((line.clone(), std::time::Instant::now()));
-                                    }
-                                    if agent.mode == AgentMode::Drive {
-                                        last_action_ms.store(now_epoch_ms(), Ordering::SeqCst);
-                                    }
-                                    append_log("EXEC", &line);
-                                    let _ = ui_tx.send(UiEvent::Executed { line });
-                                }
-                                AgentEvent::Status(s) => {
-                                    if s.starts_with("Done: ") {
-                                        succeeded = true;
-                                    }
-                                    append_log("INFO", &s);
-                                    let _ = ui_tx.send(UiEvent::Status { message: s });
-                                }
-                                AgentEvent::Error(s) => {
-                                    append_log("ERR", &s);
-                                    let _ = ui_tx.send(UiEvent::Error { message: s });
-                                }
-                                AgentEvent::Aborted(s) => {
-                                    append_log("ABORT", &s);
-                                    let _ = ui_tx.send(UiEvent::Aborted { message: s });
-                                }
-                                AgentEvent::ModeChanged(_) => {}
-                            }
-                        }
+                        sink.flush(
+                            &agent.cached_elements,
+                            agent.last_fg_hwnd,
+                            &mut routine_recorder,
+                        );
                         match step_res {
                             Ok(true) => {
                                 if consumed >= max_agent_steps {
@@ -1234,16 +1345,28 @@ pub fn spawn_runtime_workers(
                                             .unwrap_or(entry)
                                             .to_ascii_lowercase();
                                         raw.starts_with("wait ")
+                                            || raw == "look"
+                                            || raw.starts_with("look ")
+                                            || raw.starts_with("expect_")
                                             || raw.starts_with("media ")
                                             || raw.starts_with("set_volume ")
                                             || raw == "mute"
                                             || raw.starts_with("clipboard_")
                                     });
                                 if step_delay_ms > 0 && !skip_delay {
-                                    tokio::time::sleep(std::time::Duration::from_millis(
-                                        step_delay_ms,
-                                    ))
-                                    .await;
+                                    let deadline = std::time::Instant::now()
+                                        + std::time::Duration::from_millis(step_delay_ms);
+                                    while std::time::Instant::now() < deadline {
+                                        if worker_safety.abort_gen() != start_gen
+                                            || worker_safety.is_aborted()
+                                        {
+                                            break;
+                                        }
+                                        let rem = deadline
+                                            .saturating_duration_since(std::time::Instant::now())
+                                            .min(std::time::Duration::from_millis(20));
+                                        tokio::time::sleep(rem).await;
+                                    }
                                 }
                             }
                             Ok(false) => break,
@@ -1693,8 +1816,10 @@ pub(crate) fn check_fast_step_excluded(
             | zerodrag_core::ActionCommand::RightClick { .. }
             | zerodrag_core::ActionCommand::InvokeElement { .. }
     );
-    let windows = if needs_fg_check {
-        zerodrag_win::uia::enumerate_visible_windows()
+    let windows: Vec<_> = if needs_fg_check {
+        zerodrag_win::uia::foreground_window_info()
+            .into_iter()
+            .collect()
     } else {
         Vec::new()
     };
@@ -1909,5 +2034,202 @@ mod tests {
         assert_eq!(try_local_math_reply("10 / 0"), None);
         assert_eq!(try_local_math_reply("42"), None);
         assert_eq!(try_local_math_reply("open calculator"), None);
+    }
+
+    #[test]
+    fn live_step_events_stream_mid_step_and_buffer_confirm_targets() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        rt.block_on(async {
+            let (event_tx, mut event_rx) = mpsc::channel::<AgentEvent>(16);
+            let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
+            let last_action_ms = AtomicU64::new(0);
+            let mut last_context = None;
+            let mut succeeded = false;
+            let mut sink = StepEventSink::new(
+                AgentMode::Drive,
+                &last_action_ms,
+                &mut last_context,
+                &mut succeeded,
+                &ui_tx,
+            );
+
+            let step_res = drive_step_with_live_events(
+                async {
+                    event_tx
+                        .send(AgentEvent::Status("Streaming line 1".into()))
+                        .await
+                        .unwrap();
+                    event_tx
+                        .send(AgentEvent::ExecutedAction {
+                            line: "click #1".into(),
+                        })
+                        .await
+                        .unwrap();
+                    event_tx
+                        .send(AgentEvent::ExecutedAction {
+                            line: "look".into(),
+                        })
+                        .await
+                        .unwrap();
+                    event_tx
+                        .send(AgentEvent::ExecutedAction {
+                            line: "expect_text \"Saved\" 500".into(),
+                        })
+                        .await
+                        .unwrap();
+                    event_tx
+                        .send(AgentEvent::PlannedAction {
+                            line: "click #2".into(),
+                            decision: SafetyDecision::RequireConfirm {
+                                tier: zerodrag_core::RiskTier::Tier3Critical,
+                                reason: "Irreversible action".into(),
+                            },
+                        })
+                        .await
+                        .unwrap();
+
+                    // Yield once while the step is still in flight so select! drains live events.
+                    tokio::task::yield_now().await;
+
+                    // Live events arrive before step_fut completes; RequireConfirm stays buffered.
+                    let mid_step: Vec<UiEvent> = ui_rx.try_iter().collect();
+                    assert_eq!(mid_step.len(), 4);
+                    assert!(matches!(
+                        &mid_step[0],
+                        UiEvent::Status { message } if message == "Streaming line 1"
+                    ));
+                    assert!(matches!(
+                        &mid_step[1],
+                        UiEvent::Executed { line } if line == "click #1"
+                    ));
+                    assert!(matches!(
+                        &mid_step[2],
+                        UiEvent::Executed { line } if line == "look"
+                    ));
+                    assert!(matches!(
+                        &mid_step[3],
+                        UiEvent::Executed { line } if line == "expect_text \"Saved\" 500"
+                    ));
+
+                    // Emit a final event right before resolving (no yield) to verify post-step drain.
+                    event_tx
+                        .send(AgentEvent::Status("Done: all set".into()))
+                        .await
+                        .unwrap();
+                    Ok::<bool, String>(false)
+                },
+                &mut event_rx,
+                &mut sink,
+            )
+            .await;
+
+            assert_eq!(step_res, Ok(false));
+
+            let post_drain: Vec<UiEvent> = ui_rx.try_iter().collect();
+            assert_eq!(post_drain.len(), 1);
+            assert!(matches!(
+                &post_drain[0],
+                UiEvent::Status { message } if message == "Done: all set"
+            ));
+
+            let elements = vec![
+                zerodrag_core::UiElement {
+                    name: "Open".into(),
+                    control_type: "Button".into(),
+                    bounds: [0, 0, 100, 30],
+                    is_enabled: true,
+                    is_password: false,
+                },
+                zerodrag_core::UiElement {
+                    name: "Delete".into(),
+                    control_type: "Button".into(),
+                    bounds: [10, 20, 30, 40],
+                    is_enabled: true,
+                    is_password: false,
+                },
+            ];
+            let mut recorder = Some(zerodrag_core::RoutineRecorder::new("open item", "Explorer"));
+            sink.flush(&elements, Some(77), &mut recorder);
+
+            assert!(succeeded);
+            assert!(last_action_ms.load(Ordering::SeqCst) > 0);
+            assert!(last_context.is_none());
+
+            let flushed: Vec<UiEvent> = ui_rx.try_iter().collect();
+            assert_eq!(flushed.len(), 1);
+            match &flushed[0] {
+                UiEvent::Confirm {
+                    line,
+                    reason,
+                    tier,
+                    target,
+                } => {
+                    assert_eq!(line, "click #2");
+                    assert_eq!(reason, "Irreversible action");
+                    assert_eq!(tier, "Tier3Critical");
+                    let target = target.as_ref().expect("resolved ConfirmTarget");
+                    assert_eq!(target.name, "Delete");
+                    assert_eq!(target.control_type, "Button");
+                    assert_eq!(target.bounds, [10, 20, 30, 40]);
+                    assert_eq!(target.hwnd, Some(77));
+                }
+                other => panic!("expected UiEvent::Confirm, got {other:?}"),
+            }
+
+            let routine = recorder
+                .expect("recorder")
+                .finish(true)
+                .expect("recorded routine");
+            assert_eq!(routine.steps.len(), 1);
+            assert_eq!(routine.steps[0].action, zerodrag_core::RoutineAction::Click);
+            assert_eq!(routine.steps[0].name, "Open");
+        });
+    }
+
+    #[test]
+    fn step_event_sink_updates_context_and_forwards_error_and_abort() {
+        let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
+        let last_action_ms = AtomicU64::new(0);
+        let mut last_context = None;
+        let mut succeeded = false;
+        let mut sink = StepEventSink::new(
+            AgentMode::Guide,
+            &last_action_ms,
+            &mut last_context,
+            &mut succeeded,
+            &ui_tx,
+        );
+
+        sink.handle_live(AgentEvent::ExecutedAction {
+            line: "open_url \"https://example.com\"".into(),
+        });
+        sink.handle_live(AgentEvent::Error("click failed".into()));
+        sink.handle_live(AgentEvent::Aborted("Emergency stop".into()));
+        drop(sink);
+
+        assert_eq!(
+            last_context.as_ref().map(|(l, _)| l.as_str()),
+            Some("open_url \"https://example.com\"")
+        );
+        assert_eq!(last_action_ms.load(Ordering::SeqCst), 0);
+        assert!(!succeeded);
+
+        let events: Vec<UiEvent> = ui_rx.try_iter().collect();
+        assert_eq!(events.len(), 3);
+        assert!(matches!(
+            &events[0],
+            UiEvent::Executed { line } if line == "open_url \"https://example.com\""
+        ));
+        assert!(matches!(
+            &events[1],
+            UiEvent::Error { message } if message == "click failed"
+        ));
+        assert!(matches!(
+            &events[2],
+            UiEvent::Aborted { message } if message == "Emergency stop"
+        ));
     }
 }

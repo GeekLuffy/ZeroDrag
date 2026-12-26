@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-density="comfortable" data-contrast="normal" data-motion="full">
+<html lang="en" data-theme="dark" data-skin="dark" data-density="comfortable" data-contrast="normal" data-motion="full" data-font="system" data-radius="rounded" data-dock="floating">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -27,7 +27,7 @@
             <span class="brand-menu-kbd">Ctrl+H</span>
           </button>
           <div class="brand-menu-sep" role="separator"></div>
-          <div id="menuVersionText" class="brand-menu-meta">Version 1.4.1</div>
+          <div id="menuVersionText" class="brand-menu-meta">Version 1.5.0</div>
           <button id="menuCheckUpdatesBtn" class="brand-menu-item" type="button" role="menuitem">
             <span>Check for Updates</span>
           </button>
@@ -463,6 +463,14 @@
                   </div>
                   <input id="cfgMaxAgentSteps" class="setting-num" type="number" min="1" max="100" step="1" />
                 </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">LLM timeout (seconds)</div>
+                    <div class="setting-desc">Idle wait for model response (0 = auto: 30s cloud, 180s local). Resets automatically while tokens stream.</div>
+                  </div>
+                  <input id="cfgLlmTimeoutSecs" class="setting-num" type="number" min="0" max="3600" step="10" />
+                </div>
               </div>
 
               <div class="setting-section-title">Local Permissions</div>
@@ -511,7 +519,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">GitHub Releases</div>
-                    <div id="updateStatusText" class="setting-desc">v1.4.1</div>
+                    <div id="updateStatusText" class="setting-desc">v1.5.0</div>
                   </div>
                   <div class="row-actions">
                     <button id="checkUpdateBtn" class="btn btn-xs btn-ghost">Check</button>
@@ -533,15 +541,40 @@
             <div class="settings-pane" data-settings-pane="appearance">
               <div class="settings-header">
                 <h2>Appearance</h2>
-                <p>Customize ZeroDrag's visual theme, contrast, density, and motion.</p>
+                <p>Customize ZeroDrag's visual theme, accent color, typography, surfaces, dock, and Dynamic Island.</p>
               </div>
-              <div class="theme-picker" role="group" aria-label="Color theme">
+              <div id="themePicker" class="theme-picker" role="group" aria-label="Color theme">
+                <button type="button" data-skin="system"><span></span>System</button>
                 <button type="button" data-skin="dark"><span></span>Midnight</button>
                 <button type="button" data-skin="light"><span></span>Porcelain</button>
+                <button type="button" data-skin="oled"><span></span>OLED Black</button>
+                <button type="button" data-skin="slate"><span></span>Slate</button>
+                <button type="button" data-skin="paper"><span></span>Warm Paper</button>
               </div>
 
-              <div class="setting-section-title">Display</div>
+              <div class="setting-section-title">Display &amp; Accent</div>
               <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Accent Color</div>
+                    <div class="setting-desc">Pick a preset swatch or any custom hex color with automatic contrast ink.</div>
+                  </div>
+                  <div id="accentGroup" class="accent-group" role="group" aria-label="Accent color">
+                    <button type="button" class="accent-swatch active" data-accent="default" title="Default" aria-label="Default"></button>
+                    <button type="button" class="accent-swatch" data-accent="blue" title="Blue" aria-label="Blue"></button>
+                    <button type="button" class="accent-swatch" data-accent="amber" title="Amber" aria-label="Amber"></button>
+                    <button type="button" class="accent-swatch" data-accent="emerald" title="Emerald" aria-label="Emerald"></button>
+                    <button type="button" class="accent-swatch" data-accent="violet" title="Violet" aria-label="Violet"></button>
+                    <button type="button" class="accent-swatch" data-accent="rose" title="Rose" aria-label="Rose"></button>
+                    <button type="button" class="accent-swatch" data-accent="cyan" title="Cyan" aria-label="Cyan"></button>
+                    <button type="button" class="accent-swatch" data-accent="teal" title="Teal" aria-label="Teal"></button>
+                    <label class="accent-custom-wrap" title="Custom hex accent color">
+                      <input id="customAccentInput" type="color" value="#6366f1" aria-label="Custom accent color" />
+                      <span id="customAccentHex" class="accent-custom-hex">#6366f1</span>
+                    </label>
+                  </div>
+                </div>
+
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">High-Contrast Labels</div>
@@ -561,7 +594,7 @@
                 <div class="setting-row">
                   <div class="setting-meta">
                     <div class="setting-title">Reduced Motion</div>
-                    <div class="setting-desc">Disable dock magnification and UI transitions.</div>
+                    <div class="setting-desc">Disable dock magnification, island shimmer, and UI transitions.</div>
                   </div>
                   <button id="motionToggleBtn" class="btn btn-xs btn-ghost">Full</button>
                 </div>
@@ -588,18 +621,70 @@
                     <button type="button" class="btn btn-xs btn-ghost scale-btn" data-scale="110">110%</button>
                   </div>
                 </div>
+              </div>
+
+              <div class="setting-section-title">Typography &amp; Surface Style</div>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Font Preset</div>
+                    <div class="setting-desc">Switch between native system UI, clean geometric sans, or developer monospace.</div>
+                  </div>
+                  <div id="fontGroup" class="scale-group" role="group" aria-label="Font preset">
+                    <button type="button" class="btn btn-xs btn-ghost font-btn active" data-font="system">System</button>
+                    <button type="button" class="btn btn-xs btn-ghost font-btn" data-font="sans">Clean Sans</button>
+                    <button type="button" class="btn btn-xs btn-ghost font-btn" data-font="mono">Mono</button>
+                  </div>
+                </div>
 
                 <div class="setting-row">
                   <div class="setting-meta">
-                    <div class="setting-title">Accent Color</div>
-                    <div class="setting-desc">Personalize active buttons, focus rings, and highlights.</div>
+                    <div class="setting-title">Corner Radius</div>
+                    <div class="setting-desc">Choose standard rounded cards, crisp Linear-style sharp edges, or soft glass curves.</div>
                   </div>
-                  <div id="accentGroup" class="accent-group" role="group" aria-label="Accent color">
-                    <button type="button" class="accent-swatch active" data-accent="default" title="Default" aria-label="Default"></button>
-                    <button type="button" class="accent-swatch" data-accent="blue" title="Blue" aria-label="Blue"></button>
-                    <button type="button" class="accent-swatch" data-accent="amber" title="Amber" aria-label="Amber"></button>
-                    <button type="button" class="accent-swatch" data-accent="emerald" title="Emerald" aria-label="Emerald"></button>
-                    <button type="button" class="accent-swatch" data-accent="violet" title="Violet" aria-label="Violet"></button>
+                  <div id="radiusGroup" class="scale-group" role="group" aria-label="Corner radius">
+                    <button type="button" class="btn btn-xs btn-ghost radius-btn active" data-radius="rounded">Rounded</button>
+                    <button type="button" class="btn btn-xs btn-ghost radius-btn" data-radius="sharp">Sharp</button>
+                    <button type="button" class="btn btn-xs btn-ghost radius-btn" data-radius="soft">Soft</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Dock Style</div>
+                    <div class="setting-desc">Use the floating dock, a slim compact pill, or hide it for keyboard-only navigation (Ctrl+1–5).</div>
+                  </div>
+                  <div id="dockStyleGroup" class="scale-group" role="group" aria-label="Dock style">
+                    <button type="button" class="btn btn-xs btn-ghost dock-style-btn active" data-dock="floating">Floating</button>
+                    <button type="button" class="btn btn-xs btn-ghost dock-style-btn" data-dock="compact">Compact Pill</button>
+                    <button type="button" class="btn btn-xs btn-ghost dock-style-btn" data-dock="hidden">Hidden</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-section-title">Dynamic Island</div>
+              <div class="setting-group">
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Island Position</div>
+                    <div class="setting-desc">Anchor the floating live status pill to top center, top right, bottom center, or turn it off.</div>
+                  </div>
+                  <div id="islandPosGroup" class="scale-group" role="group" aria-label="Dynamic Island position">
+                    <button type="button" class="btn btn-xs btn-ghost island-pos-btn active" data-island-pos="top_center">Top Center</button>
+                    <button type="button" class="btn btn-xs btn-ghost island-pos-btn" data-island-pos="top_right">Top Right</button>
+                    <button type="button" class="btn btn-xs btn-ghost island-pos-btn" data-island-pos="bottom_center">Bottom</button>
+                    <button type="button" class="btn btn-xs btn-ghost island-pos-btn" data-island-pos="off">Off</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">Island Size</div>
+                    <div class="setting-desc">Mirror your active theme and accent in standard or compact pill form.</div>
+                  </div>
+                  <div id="islandSizeGroup" class="scale-group" role="group" aria-label="Dynamic Island size">
+                    <button type="button" class="btn btn-xs btn-ghost island-size-btn active" data-island-size="standard">Standard</button>
+                    <button type="button" class="btn btn-xs btn-ghost island-size-btn" data-island-size="compact">Compact</button>
                   </div>
                 </div>
               </div>

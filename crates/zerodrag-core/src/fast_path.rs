@@ -1345,6 +1345,17 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
         ),
         ActionCommand::RunPowershellSafe { script } => format!("run_ps \"{script}\""),
         ActionCommand::Wait { ms } => format!("wait {ms}"),
+        ActionCommand::Look { reason } => {
+            if reason.is_empty() {
+                "look".into()
+            } else {
+                format!("look \"{reason}\"")
+            }
+        }
+        ActionCommand::ExpectWindow { title, .. } => format!("expect_window \"{title}\""),
+        ActionCommand::ExpectText { text, .. } => format!("expect_text \"{text}\""),
+        ActionCommand::ExpectGone { text, .. } => format!("expect_gone \"{text}\""),
+        ActionCommand::ExpectChange { .. } => "expect_change".into(),
         ActionCommand::AskUser { question } => format!("ask \"{question}\""),
         ActionCommand::Done { summary } => format!("done \"{summary}\""),
     }

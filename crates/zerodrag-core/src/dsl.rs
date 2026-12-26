@@ -94,6 +94,24 @@ pub enum ActionCommand {
     Wait {
         ms: u64,
     },
+    Look {
+        reason: String,
+    },
+    ExpectWindow {
+        title: String,
+        timeout_ms: u64,
+    },
+    ExpectText {
+        text: String,
+        timeout_ms: u64,
+    },
+    ExpectGone {
+        text: String,
+        timeout_ms: u64,
+    },
+    ExpectChange {
+        timeout_ms: u64,
+    },
     AskUser {
         question: String,
     },
@@ -162,6 +180,12 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
                     id,
                     text: unquote(tail),
                 });
+            }
+            if try_parse_element_id(rest).is_some() {
+                return Err(DslError::InvalidArgs(
+                    "type".into(),
+                    "missing text for element".into(),
+                ));
             }
             let text = unquote(rest);
             if text.eq_ignore_ascii_case("{ENTER}") {
@@ -310,8 +334,36 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         "wait" => {
             let ms = rest
                 .parse::<u64>()
-                .map_err(|_| DslError::InvalidArgs("wait".into(), rest.to_string()))?;
+                .map_err(|_| DslError::InvalidArgs("wait".into(), rest.to_string()))?
+                .min(30_000);
             Ok(ActionCommand::Wait { ms })
+        }
+        "look" => Ok(ActionCommand::Look {
+            reason: unquote(rest),
+        }),
+        "expect_window" => {
+            let (title, timeout_ms) = parse_expect_args("expect_window", rest)?;
+            Ok(ActionCommand::ExpectWindow { title, timeout_ms })
+        }
+        "expect_text" => {
+            let (text, timeout_ms) = parse_expect_args("expect_text", rest)?;
+            Ok(ActionCommand::ExpectText { text, timeout_ms })
+        }
+        "expect_gone" => {
+            let (text, timeout_ms) = parse_expect_args("expect_gone", rest)?;
+            Ok(ActionCommand::ExpectGone { text, timeout_ms })
+        }
+        "expect_change" => {
+            let trimmed = rest.trim();
+            let timeout_ms = if trimmed.is_empty() {
+                1200
+            } else {
+                trimmed
+                    .parse::<u64>()
+                    .map_err(|_| DslError::InvalidArgs("expect_change".into(), rest.to_string()))?
+                    .clamp(100, 5000)
+            };
+            Ok(ActionCommand::ExpectChange { timeout_ms })
         }
         "ask" => Ok(ActionCommand::AskUser {
             question: unquote(rest),
@@ -321,6 +373,56 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         }),
         _ => Err(DslError::UnknownCommand(verb)),
     }
+}
+
+fn parse_expect_args(verb: &str, rest: &str) -> Result<(String, u64), DslError> {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return Err(DslError::InvalidArgs(
+            verb.into(),
+            "missing expected target".into(),
+        ));
+    }
+    let (target_raw, timeout_ms) = if let Some(after_open) = trimmed.strip_prefix('"') {
+        let mut escaped = false;
+        let mut end_idx = None;
+        for (i, ch) in after_open.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                end_idx = Some(i);
+                break;
+            }
+        }
+        if let Some(end) = end_idx {
+            let quoted = &trimmed[..end + 2];
+            let tail = trimmed[end + 2..].trim();
+            let ms = if tail.is_empty() {
+                1500
+            } else {
+                tail.parse::<u64>()
+                    .map_err(|_| DslError::InvalidArgs(verb.into(), rest.to_string()))?
+                    .clamp(100, 5000)
+            };
+            (quoted, ms)
+        } else {
+            (trimmed, 1500)
+        }
+    } else {
+        (trimmed, 1500)
+    };
+    let target = unquote(target_raw);
+    if target.is_empty() {
+        return Err(DslError::InvalidArgs(
+            verb.into(),
+            "empty expected target".into(),
+        ));
+    }
+    Ok((target, timeout_ms))
 }
 
 fn strip_trailing_markup(token: &str) -> &str {
@@ -341,7 +443,8 @@ fn try_parse_element_id(token: &str) -> Option<usize> {
 }
 
 fn parse_xy(verb: &str, rest: &str) -> Result<(i32, i32), DslError> {
-    let coords: Vec<&str> = rest.split_whitespace().collect();
+    let cleaned = strip_trailing_markup(rest);
+    let coords: Vec<&str> = cleaned.split_whitespace().collect();
     if coords.len() != 2 {
         return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
     }
@@ -574,6 +677,87 @@ mod tests {
             ActionCommand::Press {
                 combo: "enter".into()
             }
+        );
+    }
+
+    #[test]
+    fn parses_look_and_expect_commands_with_clamped_timeouts() {
+        assert_eq!(
+            parse_action_line("look").unwrap(),
+            ActionCommand::Look {
+                reason: String::new()
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"look "check chart""#).unwrap(),
+            ActionCommand::Look {
+                reason: "check chart".into()
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"expect_window "Notepad""#).unwrap(),
+            ActionCommand::ExpectWindow {
+                title: "Notepad".into(),
+                timeout_ms: 1500
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"expect_text "Saved" 99999"#).unwrap(),
+            ActionCommand::ExpectText {
+                text: "Saved".into(),
+                timeout_ms: 5000
+            }
+        );
+        assert_eq!(
+            parse_action_line(r#"expect_gone "Loading" 10"#).unwrap(),
+            ActionCommand::ExpectGone {
+                text: "Loading".into(),
+                timeout_ms: 100
+            }
+        );
+        assert_eq!(
+            parse_action_line("expect_change").unwrap(),
+            ActionCommand::ExpectChange { timeout_ms: 1200 }
+        );
+        assert_eq!(
+            parse_action_line("expect_change 2500").unwrap(),
+            ActionCommand::ExpectChange { timeout_ms: 2500 }
+        );
+        assert_eq!(
+            parse_action_line("wait 999999").unwrap(),
+            ActionCommand::Wait { ms: 30_000 }
+        );
+    }
+
+    #[test]
+    fn strips_trailing_closing_tag_from_xy_commands() {
+        assert_eq!(
+            parse_action_line("click 10 20[/command]").unwrap(),
+            ActionCommand::Click { x: 10, y: 20 }
+        );
+        assert_eq!(
+            parse_action_line("double_click 100 200[/action]").unwrap(),
+            ActionCommand::DoubleClick { x: 100, y: 200 }
+        );
+        assert_eq!(
+            parse_action_line("scroll 0 -360[/command]").unwrap(),
+            ActionCommand::Scroll { dx: 0, dy: -360 }
+        );
+    }
+
+    #[test]
+    fn rejects_bare_type_element_without_text() {
+        assert!(matches!(
+            parse_action_line("type #2"),
+            Err(DslError::InvalidArgs(ref cmd, _)) if cmd == "type"
+        ));
+        assert!(matches!(
+            parse_action_line("type #2[/command]"),
+            Err(DslError::InvalidArgs(ref cmd, _)) if cmd == "type"
+        ));
+        assert_eq!(
+            parse_action_line(r##"type "#2""##).unwrap(),
+            ActionCommand::Type { text: "#2".into() }
         );
     }
 }

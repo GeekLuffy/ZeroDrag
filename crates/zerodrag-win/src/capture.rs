@@ -132,27 +132,39 @@ pub fn should_emit_frame(
     dirty_rects.iter().any(|r| r[2] > r[0] && r[3] > r[1])
 }
 
+/// Converts a BGRA8888 buffer into tightly packed BGR888 for WIC JPEG encoding,
+/// reusing `out`'s heap capacity.
+#[cfg(windows)]
+fn bgra_to_bgr_into(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
+    let pixel_count = (width as usize) * (height as usize);
+    out.clear();
+    out.reserve(pixel_count * 3);
+    for px in bgra.as_chunks::<4>().0.iter().take(pixel_count) {
+        out.push(px[0]);
+        out.push(px[1]);
+        out.push(px[2]);
+    }
+}
+
 /// Converts a BGRA8888 buffer into tightly packed BGR888 for WIC JPEG encoding.
 #[cfg(windows)]
+#[allow(dead_code)]
 fn bgra_to_bgr(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let pixel_count = (width as usize) * (height as usize);
-    let mut bgr = Vec::with_capacity(pixel_count * 3);
-    for px in bgra.as_chunks::<4>().0.iter().take(pixel_count) {
-        bgr.push(px[0]);
-        bgr.push(px[1]);
-        bgr.push(px[2]);
-    }
+    let mut bgr = Vec::new();
+    bgra_to_bgr_into(bgra, width, height, &mut bgr);
     bgr
 }
 
-/// Downscales a BGRA8888 frame buffer using bilinear interpolation so its width
-/// does not exceed `max_width`, preserving aspect ratio.
-pub fn downscale_bgra_bilinear(
+/// Downscales a BGRA8888 frame buffer into `out` using bilinear interpolation so
+/// its width does not exceed `max_width`, preserving aspect ratio. Returns `None`
+/// without modifying `out` when no scaling is needed.
+fn downscale_bgra_bilinear_into(
     bgra: &[u8],
     width: u32,
     height: u32,
     max_width: u32,
-) -> (Vec<u8>, u32, u32) {
+    out: &mut Vec<u8>,
+) -> Option<(u32, u32)> {
     let expected_len = (width as usize)
         .saturating_mul(height as usize)
         .saturating_mul(4);
@@ -162,14 +174,14 @@ pub fn downscale_bgra_bilinear(
         || max_width == 0
         || bgra.len() < expected_len
     {
-        return (bgra.to_vec(), width, height);
+        return None;
     }
 
     let dst_w = max_width;
     let dst_h = ((height as u64 * dst_w as u64) / width as u64).max(1) as u32;
     let src_stride = (width as usize) * 4;
     let dst_stride = (dst_w as usize) * 4;
-    let mut out = vec![0u8; dst_stride * (dst_h as usize)];
+    out.resize(dst_stride * (dst_h as usize), 0);
 
     const FP_SHIFT: u32 = 8;
     const FP_ONE: u64 = 1 << FP_SHIFT;
@@ -225,7 +237,22 @@ pub fn downscale_bgra_bilinear(
         }
     }
 
-    (out, dst_w, dst_h)
+    Some((dst_w, dst_h))
+}
+
+/// Downscales a BGRA8888 frame buffer using bilinear interpolation so its width
+/// does not exceed `max_width`, preserving aspect ratio.
+pub fn downscale_bgra_bilinear(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    max_width: u32,
+) -> (Vec<u8>, u32, u32) {
+    let mut out = Vec::new();
+    match downscale_bgra_bilinear_into(bgra, width, height, max_width, &mut out) {
+        Some((dst_w, dst_h)) => (out, dst_w, dst_h),
+        None => (bgra.to_vec(), width, height),
+    }
 }
 
 // Keep only a sparse redacted RGB grid. A watched region is consumed once,
@@ -292,6 +319,39 @@ fn progress_is_scoped_to_the_clicked_area() {
 }
 
 /// Windows DXGI Desktop Duplication screen capture with password-box redaction
+/// Applies `WDA_EXCLUDEFROMCAPTURE` to `hwnd_raw` and reads back `GetWindowDisplayAffinity`
+/// to verify the display driver actually honors capture exclusion (virtual/RDP adapters
+/// can silently ignore affinity requests). Returns `true` only when read-back confirms
+/// `WDA_EXCLUDEFROMCAPTURE` is active.
+pub fn apply_and_verify_capture_exclusion(hwnd_raw: isize) -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        };
+        if hwnd_raw == 0 {
+            return false;
+        }
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        unsafe {
+            if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                return false;
+            }
+            let mut actual = 0u32;
+            if GetWindowDisplayAffinity(hwnd, &mut actual).is_err() {
+                return false;
+            }
+            actual == WDA_EXCLUDEFROMCAPTURE.0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+        false
+    }
+}
+
 /// and WIC JPEG encoding.
 pub struct DxgiScreenCapture {
     output_index: u32,
@@ -307,6 +367,13 @@ pub struct DxgiScreenCapture {
 }
 
 #[cfg(windows)]
+enum CaptureOutcome {
+    Frame(CapturedFrame),
+    Unchanged,
+    PointerOnly,
+}
+
+#[cfg(windows)]
 struct DxgiState {
     origin: [i32; 2],
     device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
@@ -318,6 +385,9 @@ struct DxgiState {
     move_buf: Vec<windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_MOVE_RECT>,
     dirty_buf: Vec<windows::Win32::Foundation::RECT>,
     dirty_rects_raw: Vec<[i32; 4]>,
+    bgra_buf: Vec<u8>,
+    scaled_buf: Vec<u8>,
+    bgr_buf: Vec<u8>,
 }
 
 #[cfg(windows)]
@@ -332,6 +402,30 @@ fn output_rect([l, t, r, b]: [i32; 4], [x, y]: [i32; 2]) -> [i32; 4] {
         r.saturating_sub(x),
         b.saturating_sub(y),
     ]
+}
+
+#[cfg(any(windows, test))]
+fn apply_redactions(
+    bgra: &mut [u8],
+    width: u32,
+    height: u32,
+    origin: [i32; 2],
+    password_rects: &[[i32; 4]],
+    excluded_rects: &[[i32; 4]],
+) -> Result<(), String> {
+    for &rect in password_rects {
+        if rect[0] >= rect[2] || rect[1] >= rect[3] {
+            return Err("Invalid redaction bounds".into());
+        }
+        redact_password_rects(bgra, width, height, &[output_rect(rect, origin)]);
+    }
+    for &rect in excluded_rects {
+        if rect[0] >= rect[2] || rect[1] >= rect[3] {
+            continue;
+        }
+        redact_password_rects(bgra, width, height, &[output_rect(rect, origin)]);
+    }
+    Ok(())
 }
 
 impl DxgiScreenCapture {
@@ -468,6 +562,9 @@ impl DxgiScreenCapture {
                 move_buf: Vec::new(),
                 dirty_buf: Vec::new(),
                 dirty_rects_raw: Vec::new(),
+                bgra_buf: Vec::new(),
+                scaled_buf: Vec::new(),
+                bgr_buf: Vec::new(),
             });
             self.force_next_frame = true;
             Ok(())
@@ -475,7 +572,7 @@ impl DxgiScreenCapture {
     }
 
     #[cfg(windows)]
-    fn capture_once(&mut self) -> Result<Option<CapturedFrame>, String> {
+    fn capture_once(&mut self) -> Result<CaptureOutcome, String> {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Direct3D11::{
             D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
@@ -511,13 +608,13 @@ impl DxgiScreenCapture {
         if let Err(err) = acquire_res {
             let code = err.code();
             if code == DXGI_ERROR_WAIT_TIMEOUT {
-                return Ok(None);
+                return Ok(CaptureOutcome::Unchanged);
             }
             if code == DXGI_ERROR_ACCESS_LOST {
                 // Secure desktop (UAC/lock screen) or display mode change.
                 self.state = None;
                 self.force_next_frame = true;
-                return Ok(Some(CapturedFrame {
+                return Ok(CaptureOutcome::Frame(CapturedFrame {
                     width: 0,
                     height: 0,
                     jpeg_bytes: Bytes::new(),
@@ -528,8 +625,12 @@ impl DxgiScreenCapture {
         }
 
         // Ensure ReleaseFrame is always called once AcquireNextFrame succeeds.
-        let result = (|| -> Result<Option<CapturedFrame>, String> {
+        let result = (|| -> Result<CaptureOutcome, String> {
             let meta_bytes = frame_info.TotalMetadataBufferSize as usize;
+            if meta_bytes == 0 && frame_info.AccumulatedFrames == 0 && !self.force_next_frame {
+                return Ok(CaptureOutcome::PointerOnly);
+            }
+
             state.dirty_rects_raw.clear();
             let mut move_rect_count = 0usize;
 
@@ -580,7 +681,7 @@ impl DxgiScreenCapture {
                 move_rect_count,
                 self.force_next_frame,
             ) {
-                return Ok(None);
+                return Ok(CaptureOutcome::Unchanged);
             }
 
             let resource = desktop_resource
@@ -638,7 +739,9 @@ impl DxgiScreenCapture {
             .map_err(|e| format!("Map staging texture failed: {e}"))?;
 
             let row_bytes = (width as usize) * 4;
-            let mut bgra = vec![0u8; row_bytes * (height as usize)];
+            let total_bytes = row_bytes * (height as usize);
+            state.bgra_buf.resize(total_bytes, 0);
+            let bgra = &mut state.bgra_buf;
             unsafe {
                 let src_base = mapped.pData as *const u8;
                 let pitch = mapped.RowPitch as usize;
@@ -653,31 +756,34 @@ impl DxgiScreenCapture {
             if self.private_capture {
                 let keep =
                     foreground_window_rect().ok_or("Private capture requires foreground bounds")?;
-                mask_outside_rect(&mut bgra, width, height, output_rect(keep, state.origin));
+                mask_outside_rect(bgra, width, height, output_rect(keep, state.origin));
             }
             {
                 let passwords = self
                     .password_rects
                     .read()
                     .map_err(|_| "Password masks unavailable")?;
-                for &rect in passwords.iter().chain(&self.excluded_rects) {
-                    if rect[0] >= rect[2] || rect[1] >= rect[3] {
-                        return Err("Invalid redaction bounds".into());
-                    }
-                    redact_password_rects(
-                        &mut bgra,
-                        width,
-                        height,
-                        &[output_rect(rect, state.origin)],
-                    );
-                }
+                apply_redactions(
+                    bgra,
+                    width,
+                    height,
+                    state.origin,
+                    &passwords,
+                    &self.excluded_rects,
+                )?;
             }
 
-            self.watch.update(&bgra, width, height);
-            let jpeg_bytes = encode_bgra_jpeg_wic(&bgra, width, height)?;
+            self.watch.update(bgra, width, height);
+            let jpeg_bytes = encode_bgra_jpeg_wic(
+                &state.bgra_buf,
+                width,
+                height,
+                &mut state.scaled_buf,
+                &mut state.bgr_buf,
+            )?;
             self.force_next_frame = false;
 
-            Ok(Some(CapturedFrame {
+            Ok(CaptureOutcome::Frame(CapturedFrame {
                 width,
                 height,
                 jpeg_bytes: Bytes::from(jpeg_bytes),
@@ -722,7 +828,13 @@ fn wic_imaging_factory() -> Result<windows::Win32::Graphics::Imaging::IWICImagin
 }
 
 #[cfg(windows)]
-fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+fn encode_bgra_jpeg_wic(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    scaled_buf: &mut Vec<u8>,
+    bgr_buf: &mut Vec<u8>,
+) -> Result<Vec<u8>, String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::Graphics::Imaging::{
         GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR, IWICBitmapEncoder,
@@ -767,14 +879,13 @@ fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>,
             let _ = bag.Write(1, &prop, &val);
         }
 
-        let (scaled, out_w, out_h): (std::borrow::Cow<'_, [u8]>, u32, u32) =
-            if width <= MAX_CAPTURE_WIDTH_PX || width == 0 || height == 0 {
-                (std::borrow::Cow::Borrowed(bgra), width, height)
-            } else {
-                let (buf, w, h) =
-                    downscale_bgra_bilinear(bgra, width, height, MAX_CAPTURE_WIDTH_PX);
-                (std::borrow::Cow::Owned(buf), w, h)
-            };
+        let (scaled, out_w, out_h): (&[u8], u32, u32) = if let Some((w, h)) =
+            downscale_bgra_bilinear_into(bgra, width, height, MAX_CAPTURE_WIDTH_PX, scaled_buf)
+        {
+            (scaled_buf.as_slice(), w, h)
+        } else {
+            (bgra, width, height)
+        };
 
         frame_encode
             .Initialize(prop_bag.as_ref())
@@ -788,10 +899,10 @@ fn encode_bgra_jpeg_wic(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>,
             .SetPixelFormat(&mut pixel_format)
             .map_err(|e| format!("WIC SetPixelFormat failed: {e}"))?;
 
-        let bgr = bgra_to_bgr(&scaled, out_w, out_h);
+        bgra_to_bgr_into(scaled, out_w, out_h, bgr_buf);
         let stride = out_w * 3;
         frame_encode
-            .WritePixels(out_h, stride, &bgr)
+            .WritePixels(out_h, stride, bgr_buf.as_slice())
             .map_err(|e| format!("WIC WritePixels failed: {e}"))?;
 
         frame_encode
@@ -866,14 +977,19 @@ impl ScreenSource for DxgiScreenCapture {
     async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
         #[cfg(windows)]
         {
-            let frame = self.capture_once()?;
-            if frame.is_none() {
-                self.watch.unchanged();
+            match self.capture_once()? {
+                CaptureOutcome::Frame(frame) => {
+                    if frame.secure_desktop_active {
+                        self.watch = PixelWatch::default();
+                    }
+                    Ok(Some(frame))
+                }
+                CaptureOutcome::Unchanged => {
+                    self.watch.unchanged();
+                    Ok(None)
+                }
+                CaptureOutcome::PointerOnly => Ok(None),
             }
-            if frame.as_ref().is_some_and(|f| f.secure_desktop_active) {
-                self.watch = PixelWatch::default();
-            }
-            Ok(frame)
         }
         #[cfg(not(windows))]
         {
@@ -1001,5 +1117,61 @@ mod tests {
         assert_eq!(out_h, 720);
         assert_eq!(out.len(), 1280 * 720 * 4);
         assert!(out.iter().all(|&b| b == 0x7F));
+    }
+
+    #[test]
+    fn downscale_bgra_bilinear_into_reuses_scratch_buffer() {
+        let bgra = vec![0x55u8; 1920 * 1080 * 4];
+        let mut scratch = Vec::new();
+        assert_eq!(
+            downscale_bgra_bilinear_into(&bgra, 1920, 1080, 1280, &mut scratch),
+            Some((1280, 720))
+        );
+        let ptr = scratch.as_ptr();
+        let cap = scratch.capacity();
+        assert_eq!(
+            downscale_bgra_bilinear_into(&bgra, 1920, 1080, 1280, &mut scratch),
+            Some((1280, 720))
+        );
+        assert_eq!(scratch.as_ptr(), ptr);
+        assert_eq!(scratch.capacity(), cap);
+        assert_eq!(
+            downscale_bgra_bilinear_into(&bgra[..800 * 600 * 4], 800, 600, 1280, &mut scratch),
+            None
+        );
+    }
+
+    #[test]
+    fn apply_redactions_skips_degenerate_excluded_but_fails_closed_on_passwords() {
+        let mut bgra = vec![0xFFu8; 20 * 20 * 4];
+        let res = apply_redactions(
+            &mut bgra,
+            20,
+            20,
+            [0, 0],
+            &[],
+            &[[10, 10, 10, 20], [15, 5, 10, 15], [8, 8, 12, 12]],
+        );
+        assert!(res.is_ok());
+        let idx = ((10 * 20 + 10) * 4) as usize;
+        assert_eq!(&bgra[idx..idx + 4], &[0, 0, 0, 255]);
+
+        let err = apply_redactions(&mut bgra, 20, 20, [0, 0], &[[10, 10, 10, 20]], &[]);
+        assert_eq!(err.unwrap_err(), "Invalid redaction bounds");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bgra_to_bgr_into_matches_pure_and_reuses_buffer() {
+        let bgra = [10u8, 20, 30, 255, 40, 50, 60, 128];
+        let mut scratch = Vec::new();
+        bgra_to_bgr_into(&bgra, 2, 1, &mut scratch);
+        assert_eq!(scratch, bgra_to_bgr(&bgra, 2, 1));
+        assert_eq!(scratch, vec![10, 20, 30, 40, 50, 60]);
+        let ptr = scratch.as_ptr();
+        let cap = scratch.capacity();
+        bgra_to_bgr_into(&bgra, 2, 1, &mut scratch);
+        assert_eq!(scratch.as_ptr(), ptr);
+        assert_eq!(scratch.capacity(), cap);
     }
 }

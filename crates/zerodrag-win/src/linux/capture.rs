@@ -3,6 +3,10 @@ use bytes::Bytes;
 use std::sync::Mutex;
 use zerodrag_core::{CapturedFrame, ScreenSource};
 
+pub fn apply_and_verify_capture_exclusion(_hwnd_raw: isize) -> bool {
+    false
+}
+
 /// Capture the virtual desktop in the same coordinate system as accessibility.
 #[derive(Default)]
 pub struct DxgiScreenCapture {

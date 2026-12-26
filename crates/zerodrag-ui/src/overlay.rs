@@ -190,7 +190,7 @@ mod win32 {
     };
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+        GetClientRect, GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
     use windows_core::Interface;
 
@@ -198,12 +198,16 @@ mod win32 {
         move |source| OverlayError::Win32 { operation, source }
     }
 
-    /// Excludes `hwnd` from screen capture (`WDA_EXCLUDEFROMCAPTURE`) so VLM screenshots
-    /// never see the ZeroDrag overlay itself.
-    pub fn exclude_from_capture(hwnd: HWND) -> Result<(), OverlayError> {
+    /// Excludes `hwnd` from screen capture (`WDA_EXCLUDEFROMCAPTURE`) and reads back
+    /// `GetWindowDisplayAffinity` so virtual adapters that silently ignore affinity are caught.
+    pub fn exclude_from_capture(hwnd: HWND) -> Result<bool, OverlayError> {
         // SAFETY: `hwnd` is a valid window handle and `WDA_EXCLUDEFROMCAPTURE` is a valid affinity flag.
         unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) }
-            .map_err(map_err("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)"))
+            .map_err(map_err("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)"))?;
+        let mut actual = 0u32;
+        unsafe { GetWindowDisplayAffinity(hwnd, &mut actual) }
+            .map_err(map_err("GetWindowDisplayAffinity"))?;
+        Ok(actual == WDA_EXCLUDEFROMCAPTURE.0)
     }
 
     /// Handles `WM_NCHITTEST` for an overlay window by converting screen coordinates in `lparam`

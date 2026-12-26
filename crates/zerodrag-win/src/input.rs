@@ -166,6 +166,9 @@ pub struct WinInputInjector {
     smooth_cursor: bool,
     background_mode: bool,
     pinned: Option<isize>,
+    /// Tracks `(button_mask, press_x, press_y)` while ZeroDrag holds a mouse button
+    /// so `release_all_modifiers()` can release-where-pressed on abort/takeover.
+    active_mouse_press: std::sync::Mutex<Option<(u8, i32, i32)>>,
 }
 
 impl WinInputInjector {
@@ -175,6 +178,22 @@ impl WinInputInjector {
             smooth_cursor: true,
             background_mode: false,
             pinned: None,
+            active_mouse_press: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Records the start of a ZeroDrag-initiated mouse press/drag so aborting releases
+    /// at the press origin rather than dropping at an arbitrary midpoint.
+    pub fn record_mouse_press(&self, button_mask: u8, x: i32, y: i32) {
+        if let Ok(mut g) = self.active_mouse_press.lock() {
+            *g = Some((button_mask, x, y));
+        }
+    }
+
+    /// Clears tracked mouse press state after normal completion.
+    pub fn clear_mouse_press(&self) {
+        if let Ok(mut g) = self.active_mouse_press.lock() {
+            *g = None;
         }
     }
 
@@ -695,7 +714,18 @@ impl InputInjector for WinInputInjector {
                         _ => {}
                     }
 
+                    let btn_mask = match cmd {
+                        ActionCommand::Click { .. } | ActionCommand::DoubleClick { .. } => 1u8,
+                        ActionCommand::RightClick { .. } => 2u8,
+                        _ => 0u8,
+                    };
+                    if btn_mask != 0 {
+                        self.record_mouse_press(btn_mask, *x, *y);
+                    }
                     let sent = unsafe { SendInput(&seq, std::mem::size_of::<INPUT>() as i32) };
+                    if btn_mask != 0 {
+                        self.clear_mouse_press();
+                    }
                     if sent == 0 {
                         return Err("SendInput mouse action blocked (UIPI/elevation)".into());
                     }
@@ -916,6 +946,84 @@ impl InputInjector for WinInputInjector {
 
             unsafe {
                 let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+            }
+
+            // Release-where-pressed if an abort interrupted an active mouse press/drag.
+            if let Some((btn_mask, px, py)) = self
+                .active_mouse_press
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+            {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{
+                    INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE,
+                    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+                };
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                    SM_YVIRTUALSCREEN,
+                };
+                let (vx, vy, vw, vh) = unsafe {
+                    (
+                        GetSystemMetrics(SM_XVIRTUALSCREEN),
+                        GetSystemMetrics(SM_YVIRTUALSCREEN),
+                        GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                        GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+                    )
+                };
+                let (nx, ny) = normalize_virtual_coord(px, py, vx, vy, vw, vh);
+                let mut mouse_up = vec![INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 {
+                        mi: MOUSEINPUT {
+                            dx: nx,
+                            dy: ny,
+                            mouseData: 0,
+                            dwFlags: MOUSEEVENTF_MOVE
+                                | MOUSEEVENTF_ABSOLUTE
+                                | MOUSEEVENTF_VIRTUALDESK,
+                            time: 0,
+                            dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                        },
+                    },
+                }];
+                if (btn_mask & 1) != 0 {
+                    mouse_up.push(INPUT {
+                        r#type: INPUT_MOUSE,
+                        Anonymous: INPUT_0 {
+                            mi: MOUSEINPUT {
+                                dx: nx,
+                                dy: ny,
+                                mouseData: 0,
+                                dwFlags: MOUSEEVENTF_LEFTUP
+                                    | MOUSEEVENTF_ABSOLUTE
+                                    | MOUSEEVENTF_VIRTUALDESK,
+                                time: 0,
+                                dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                            },
+                        },
+                    });
+                }
+                if (btn_mask & 2) != 0 {
+                    mouse_up.push(INPUT {
+                        r#type: INPUT_MOUSE,
+                        Anonymous: INPUT_0 {
+                            mi: MOUSEINPUT {
+                                dx: nx,
+                                dy: ny,
+                                mouseData: 0,
+                                dwFlags: MOUSEEVENTF_RIGHTUP
+                                    | MOUSEEVENTF_ABSOLUTE
+                                    | MOUSEEVENTF_VIRTUALDESK,
+                                time: 0,
+                                dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                            },
+                        },
+                    });
+                }
+                unsafe {
+                    let _ = SendInput(&mouse_up, std::mem::size_of::<INPUT>() as i32);
+                }
             }
         }
         Ok(())

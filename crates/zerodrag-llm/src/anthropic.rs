@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -165,6 +166,15 @@ pub struct ImageSource {
     pub data: String,
 }
 
+pub type TextStream = Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AnthropicUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_input_tokens: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AnthropicSseEvent {
     TextDelta(String),
@@ -177,7 +187,52 @@ struct StreamEventPayload {
     #[serde(rename = "type")]
     event_type: String,
     delta: Option<StreamDelta>,
+    message: Option<StreamMessageStart>,
+    usage: Option<StreamUsagePayload>,
     error: Option<StreamErrorDetail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamMessageStart {
+    usage: Option<StreamUsagePayload>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamUsagePayload {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct AnthropicUsageUpdate {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+}
+
+fn merge_anthropic_usage(slot: &Arc<Mutex<Option<AnthropicUsage>>>, update: AnthropicUsageUpdate) {
+    if update.input_tokens.is_none()
+        && update.output_tokens.is_none()
+        && update.cache_read_input_tokens.is_none()
+    {
+        return;
+    }
+    if let Ok(mut guard) = slot.lock() {
+        let entry = guard.get_or_insert_with(AnthropicUsage::default);
+        if let Some(v) = update.input_tokens {
+            entry.input_tokens = v;
+        }
+        if let Some(v) = update.output_tokens {
+            entry.output_tokens = v;
+        }
+        if let Some(v) = update.cache_read_input_tokens {
+            entry.cache_read_input_tokens = v;
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -192,6 +247,29 @@ struct StreamErrorDetail {
     message: Option<String>,
 }
 
+fn is_loopback_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+}
+
+fn build_anthropic_http(
+    base_url: &str,
+    api_key: &str,
+    read_timeout: Duration,
+) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(read_timeout);
+    if is_loopback_url(base_url) {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))
+}
+
 /// Anthropic Claude Messages + Computer Use REST SSE client.
 #[derive(Debug, Clone)]
 pub struct AnthropicClient {
@@ -200,6 +278,7 @@ pub struct AnthropicClient {
     base_url: String,
     model: String,
     anthropic_beta: Option<String>,
+    read_timeout: Duration,
 }
 
 impl AnthropicClient {
@@ -212,11 +291,8 @@ impl AnthropicClient {
             return Err(ProviderError::MissingKey("Anthropic".to_string()));
         }
 
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+        let read_timeout = Duration::from_secs(60);
+        let http = build_anthropic_http(DEFAULT_ANTHROPIC_BASE_URL, &api_key, read_timeout)?;
 
         Ok(Self {
             http,
@@ -224,11 +300,27 @@ impl AnthropicClient {
             base_url: DEFAULT_ANTHROPIC_BASE_URL.to_string(),
             model: model.into(),
             anthropic_beta: None,
+            read_timeout,
         })
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
+        if is_loopback_url(&self.base_url)
+            && let Ok(http) = build_anthropic_http(&self.base_url, &self.api_key, self.read_timeout)
+        {
+            self.http = http;
+        }
+        self
+    }
+
+    /// Sets the idle read timeout (resets whenever response bytes arrive).
+    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
+        let timeout = timeout.max(Duration::from_secs(1));
+        self.read_timeout = timeout;
+        if let Ok(http) = build_anthropic_http(&self.base_url, &self.api_key, timeout) {
+            self.http = http;
+        }
         self
     }
 
@@ -293,11 +385,11 @@ impl AnthropicClient {
         self.build_json_request(payload)
     }
 
-    async fn stream_json_messages<T: Serialize + ?Sized>(
+    async fn stream_json_messages_with_usage<T: Serialize + ?Sized>(
         &self,
         payload: &T,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
-    {
+    ) -> Result<(TextStream, Arc<Mutex<Option<AnthropicUsage>>>), ProviderError> {
+        let usage = Arc::new(Mutex::new(None));
         let request = self.build_json_request(payload)?;
         let api_key = self.api_key.clone();
 
@@ -320,15 +412,23 @@ impl AnthropicClient {
         }
 
         let byte_stream = response.bytes_stream();
-        let text_stream = SseLineStream::new(byte_stream, api_key);
-        Ok(Box::pin(text_stream))
+        let text_stream = SseLineStream::new(byte_stream, api_key, Arc::clone(&usage));
+        Ok((Box::pin(text_stream), usage))
+    }
+
+    async fn stream_json_messages<T: Serialize + ?Sized>(
+        &self,
+        payload: &T,
+    ) -> Result<TextStream, ProviderError> {
+        self.stream_json_messages_with_usage(payload)
+            .await
+            .map(|(stream, _)| stream)
     }
 
     pub async fn stream_messages(
         &self,
         payload: &MessagesRequest,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>>, ProviderError>
-    {
+    ) -> Result<TextStream, ProviderError> {
         let mut streaming_payload = payload.clone();
         streaming_payload.stream = true;
         self.stream_json_messages(&streaming_payload).await
@@ -339,6 +439,7 @@ impl AnthropicClient {
         system: Option<&str>,
         prompt: &str,
         jpeg_bytes: &[u8],
+        max_tokens: u32,
     ) -> serde_json::Value {
         let mut content = vec![serde_json::json!({ "type": "text", "text": prompt })];
         if !jpeg_bytes.is_empty() {
@@ -353,7 +454,7 @@ impl AnthropicClient {
         }
         let mut body = serde_json::json!({
             "model": self.model,
-            "max_tokens": 256,
+            "max_tokens": max_tokens,
             "messages": [{ "role": "user", "content": content }],
             "stream": true,
             "temperature": 0.0,
@@ -368,14 +469,35 @@ impl AnthropicClient {
         body
     }
 
+    pub async fn stream_with_image_with_usage(
+        &self,
+        system: Option<&str>,
+        prompt: &str,
+        jpeg_bytes: &[u8],
+        max_tokens: u32,
+    ) -> Result<(TextStream, Arc<Mutex<Option<AnthropicUsage>>>), ProviderError> {
+        let payload = self.build_planner_payload(system, prompt, jpeg_bytes, max_tokens);
+        self.stream_json_messages_with_usage(&payload).await
+    }
+
+    pub async fn stream_with_image(
+        &self,
+        system: Option<&str>,
+        prompt: &str,
+        jpeg_bytes: &[u8],
+    ) -> Result<TextStream, ProviderError> {
+        self.stream_with_image_with_usage(system, prompt, jpeg_bytes, 256)
+            .await
+            .map(|(stream, _)| stream)
+    }
+
     pub async fn complete_with_image(
         &self,
         system: Option<&str>,
         prompt: &str,
         jpeg_bytes: &[u8],
     ) -> Result<String, ProviderError> {
-        let payload = self.build_planner_payload(system, prompt, jpeg_bytes);
-        let mut stream = self.stream_json_messages(&payload).await?;
+        let mut stream = self.stream_with_image(system, prompt, jpeg_bytes).await?;
         let mut out = String::new();
         while let Some(chunk) = stream.next().await {
             out.push_str(&chunk?);
@@ -410,38 +532,57 @@ impl ModelProvider for AnthropicClient {
     }
 }
 
-pub fn parse_anthropic_sse_line(
+fn parse_anthropic_sse_line_with_usage(
     line: &str,
     api_key: &str,
-) -> Result<Option<AnthropicSseEvent>, ProviderError> {
+) -> Result<(Option<AnthropicSseEvent>, Option<AnthropicUsageUpdate>), ProviderError> {
     let trimmed = line.trim();
     if trimmed.is_empty() || trimmed.starts_with(':') || trimmed.starts_with("event:") {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let Some(raw_data) = trimmed.strip_prefix("data:") else {
-        return Ok(None);
+        return Ok((None, None));
     };
 
     let data = raw_data.trim();
     if data.is_empty() {
-        return Ok(None);
+        return Ok((None, None));
     }
 
     let parsed: StreamEventPayload = serde_json::from_str(data)
         .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))?;
 
     match parsed.event_type.as_str() {
+        "message_start" => {
+            let update = parsed
+                .message
+                .and_then(|m| m.usage)
+                .map(|u| AnthropicUsageUpdate {
+                    input_tokens: u.input_tokens,
+                    output_tokens: None,
+                    cache_read_input_tokens: u.cache_read_input_tokens,
+                });
+            Ok((Some(AnthropicSseEvent::Ignore), update))
+        }
+        "message_delta" => {
+            let update = parsed.usage.map(|u| AnthropicUsageUpdate {
+                input_tokens: None,
+                output_tokens: u.output_tokens,
+                cache_read_input_tokens: None,
+            });
+            Ok((Some(AnthropicSseEvent::Ignore), update))
+        }
         "content_block_delta" => {
             if let Some(delta) = parsed.delta
                 && delta.delta_type.as_deref() == Some("text_delta")
                 && let Some(text) = delta.text
             {
-                return Ok(Some(AnthropicSseEvent::TextDelta(text)));
+                return Ok((Some(AnthropicSseEvent::TextDelta(text)), None));
             }
-            Ok(Some(AnthropicSseEvent::Ignore))
+            Ok((Some(AnthropicSseEvent::Ignore), None))
         }
-        "message_stop" => Ok(Some(AnthropicSseEvent::MessageStop)),
+        "message_stop" => Ok((Some(AnthropicSseEvent::MessageStop), None)),
         "error" => {
             let msg = parsed
                 .error
@@ -449,45 +590,65 @@ pub fn parse_anthropic_sse_line(
                 .unwrap_or_else(|| "Anthropic stream error".to_string());
             Err(ProviderError::Transport(sanitize_error(&msg, api_key)))
         }
-        _ => Ok(Some(AnthropicSseEvent::Ignore)),
+        _ => Ok((Some(AnthropicSseEvent::Ignore), None)),
     }
+}
+
+pub fn parse_anthropic_sse_line(
+    line: &str,
+    api_key: &str,
+) -> Result<Option<AnthropicSseEvent>, ProviderError> {
+    parse_anthropic_sse_line_with_usage(line, api_key).map(|(event, _)| event)
 }
 
 struct SseLineStream<S> {
     inner: S,
     buffer: Vec<u8>,
     api_key: String,
+    usage: Arc<Mutex<Option<AnthropicUsage>>>,
     pending: VecDeque<Result<String, ProviderError>>,
     finished: bool,
 }
 
 impl<S> SseLineStream<S> {
-    fn new(inner: S, api_key: String) -> Self {
+    fn new(inner: S, api_key: String, usage: Arc<Mutex<Option<AnthropicUsage>>>) -> Self {
         Self {
             inner,
             buffer: Vec::new(),
             api_key,
+            usage,
             pending: VecDeque::new(),
             finished: false,
+        }
+    }
+
+    fn process_line(&mut self, line: &str) {
+        match parse_anthropic_sse_line_with_usage(line, &self.api_key) {
+            Ok((event, usage_update)) => {
+                if let Some(update) = usage_update {
+                    merge_anthropic_usage(&self.usage, update);
+                }
+                match event {
+                    Some(AnthropicSseEvent::TextDelta(text)) if !text.is_empty() => {
+                        self.pending.push_back(Ok(text));
+                    }
+                    Some(AnthropicSseEvent::MessageStop) => {
+                        self.finished = true;
+                    }
+                    _ => {}
+                }
+            }
+            Err(e) => {
+                self.pending.push_back(Err(e));
+                self.finished = true;
+            }
         }
     }
 
     fn feed_chunk(&mut self, chunk: &[u8]) {
         let mut tail = std::mem::take(&mut self.buffer);
         crate::feed_lines(&mut tail, chunk, |line| {
-            match parse_anthropic_sse_line(line, &self.api_key) {
-                Ok(Some(AnthropicSseEvent::TextDelta(text))) if !text.is_empty() => {
-                    self.pending.push_back(Ok(text));
-                }
-                Ok(Some(AnthropicSseEvent::MessageStop)) => {
-                    self.finished = true;
-                    return false;
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    self.pending.push_back(Err(e));
-                }
-            }
+            self.process_line(line);
             !self.finished
         });
         self.buffer = tail;
@@ -524,19 +685,9 @@ where
                         if tail.last() == Some(&b'\r') {
                             tail.pop();
                         }
-                        let line = String::from_utf8_lossy(&tail);
+                        let line = String::from_utf8_lossy(&tail).into_owned();
                         if !line.trim().is_empty() {
-                            match parse_anthropic_sse_line(&line, &self.api_key) {
-                                Ok(Some(AnthropicSseEvent::TextDelta(text)))
-                                    if !text.is_empty() =>
-                                {
-                                    self.pending.push_back(Ok(text));
-                                }
-                                Ok(_) => {}
-                                Err(e) => {
-                                    self.pending.push_back(Err(e));
-                                }
-                            }
+                            self.process_line(&line);
                         }
                     }
                     self.finished = true;
@@ -677,5 +828,44 @@ mod tests {
         assert!(!sanitized.contains("sk-ant-other-key_999"));
         assert!(!sanitized.contains("sk-ant-"));
         assert!(sanitized.contains("x-api-key: [REDACTED]"));
+    }
+
+    #[tokio::test]
+    async fn sse_stream_captures_message_start_and_message_delta_usage() {
+        let chunks: Vec<Result<Bytes, reqwest::Error>> = vec![
+            Ok(Bytes::from_static(
+                b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":420,\"cache_read_input_tokens\":1280,\"output_tokens\":1}}}\n\n",
+            )),
+            Ok(Bytes::from_static(
+                b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"click #4\"}}\n\n",
+            )),
+            Ok(Bytes::from_static(
+                b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":18}}\n\n",
+            )),
+            Ok(Bytes::from_static(
+                b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            )),
+        ];
+
+        let usage = Arc::new(Mutex::new(None));
+        let mut sse = SseLineStream::new(
+            futures_util::stream::iter(chunks),
+            "sk-ant-secret".to_string(),
+            Arc::clone(&usage),
+        );
+        let mut collected = Vec::new();
+        while let Some(item) = sse.next().await {
+            collected.push(item.expect("sse item"));
+        }
+
+        assert_eq!(collected, vec!["click #4".to_string()]);
+        assert_eq!(
+            *usage.lock().unwrap(),
+            Some(AnthropicUsage {
+                input_tokens: 420,
+                output_tokens: 18,
+                cache_read_input_tokens: 1280,
+            })
+        );
     }
 }

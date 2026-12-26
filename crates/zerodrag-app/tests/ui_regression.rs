@@ -333,3 +333,55 @@ fn pending_action_ids_are_tracked_across_rust_and_ui() {
         );
     }
 }
+
+#[test]
+fn theme_studio_accents_typography_and_island_sync_are_wired() {
+    let html = read_repo_file("ui/index.html");
+    let css = read_repo_file("ui/styles.css");
+    let app_js = read_repo_file("ui/app.js");
+    let island_html = read_repo_file("ui/island.html");
+    let island_js = read_repo_file("ui/island.js");
+
+    for skin in ["system", "dark", "light", "oled", "slate", "paper"] {
+        assert!(
+            html.contains(&format!("data-skin=\"{skin}\"")),
+            "ui/index.html missing theme skin {skin}"
+        );
+    }
+    for accent in [
+        "default", "blue", "amber", "emerald", "violet", "rose", "cyan", "teal",
+    ] {
+        assert!(
+            html.contains(&format!("data-accent=\"{accent}\"")),
+            "ui/index.html missing accent swatch {accent}"
+        );
+    }
+    assert!(html.contains("id=\"customAccentInput\""));
+    assert!(html.contains("id=\"customAccentHex\""));
+    for group in [
+        "fontGroup",
+        "radiusGroup",
+        "dockStyleGroup",
+        "islandPosGroup",
+        "islandSizeGroup",
+    ] {
+        assert!(
+            html.contains(&format!("id=\"{group}\"")),
+            "ui/index.html missing control group {group}"
+        );
+    }
+    for selector in [
+        "[data-skin=\"oled\"]",
+        "[data-skin=\"slate\"]",
+        "[data-skin=\"paper\"]",
+        "[data-font=\"mono\"]",
+        "[data-radius=\"sharp\"]",
+        "[data-dock=\"hidden\"]",
+    ] {
+        assert!(css.contains(selector), "ui/styles.css missing {selector}");
+    }
+    assert!(app_js.contains("sync_island_appearance"));
+    assert!(island_html.contains("borderShimmer"));
+    assert!(island_html.contains("[data-size=\"compact\"]"));
+    assert!(island_js.contains("zerodrag://island-appearance"));
+}

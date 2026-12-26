@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-skin="dark" data-size="standard" data-font="system" data-radius="rounded" data-motion="full">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -8,12 +8,83 @@
     :root {
       --bg: rgba(15, 16, 20, 0.94);
       --border: rgba(255, 255, 255, 0.12);
+      --inset-rim: rgba(255, 255, 255, 0.10);
+      --shadow-drop: rgba(0, 0, 0, 0.52);
       --text: #eceef2;
       --muted: #9aa0ab;
       --accent: #e8b892;
       --mint: #34d399;
       --danger: #f87171;
+      --deny-bg: rgba(255, 255, 255, 0.06);
+      --deny-bg-hover: rgba(255, 255, 255, 0.14);
+      --deny-border: rgba(255, 255, 255, 0.14);
       --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      --island-radius: 999px;
+    }
+
+    [data-skin="oled"] {
+      --bg: rgba(0, 0, 0, 0.96);
+      --border: rgba(255, 255, 255, 0.16);
+      --inset-rim: rgba(255, 255, 255, 0.12);
+      --shadow-drop: rgba(0, 0, 0, 0.72);
+      --text: #f8fafc;
+    }
+
+    [data-skin="slate"] {
+      --bg: rgba(17, 24, 36, 0.94);
+      --border: rgba(186, 210, 240, 0.18);
+      --inset-rim: rgba(186, 210, 240, 0.12);
+      --text: #eef4fc;
+      --accent: #7dd3fc;
+    }
+
+    [data-theme="light"] {
+      --bg: rgba(252, 253, 255, 0.95);
+      --border: rgba(15, 23, 42, 0.14);
+      --inset-rim: rgba(255, 255, 255, 0.85);
+      --shadow-drop: rgba(15, 23, 42, 0.18);
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --mint: #059669;
+      --danger: #dc2626;
+      --deny-bg: rgba(15, 23, 42, 0.05);
+      --deny-bg-hover: rgba(15, 23, 42, 0.11);
+      --deny-border: rgba(15, 23, 42, 0.16);
+    }
+
+    [data-skin="paper"] {
+      --bg: rgba(250, 246, 238, 0.96);
+      --border: rgba(41, 37, 36, 0.16);
+      --inset-rim: rgba(255, 255, 255, 0.72);
+      --shadow-drop: rgba(41, 37, 36, 0.18);
+      --text: #1c1917;
+      --muted: #57534e;
+      --accent: #b45309;
+    }
+
+    [data-accent="blue"] { --accent: #2563eb; }
+    [data-accent="amber"] { --accent: #f59e0b; }
+    [data-accent="emerald"] { --accent: #10b981; }
+    [data-accent="violet"] { --accent: #7c3aed; }
+    [data-accent="rose"] { --accent: #f43f5e; }
+    [data-accent="cyan"] { --accent: #22d3ee; }
+    [data-accent="teal"] { --accent: #2dd4bf; }
+    [data-theme="light"][data-accent="amber"] { --accent: #b45309; }
+    [data-theme="light"][data-accent="emerald"] { --accent: #047857; }
+    [data-theme="light"][data-accent="rose"] { --accent: #be123c; }
+    [data-theme="light"][data-accent="cyan"] { --accent: #0e7490; }
+    [data-theme="light"][data-accent="teal"] { --accent: #0f766e; }
+    [data-accent="custom"] { --accent: var(--custom-accent, #6366f1); }
+
+    [data-font="sans"] { --font-ui: "Inter", "Aptos", "Segoe UI Variable", system-ui, sans-serif; }
+    [data-font="mono"] { --font-ui: "Cascadia Code", "JetBrains Mono", "Consolas", ui-monospace, monospace; }
+    [data-radius="sharp"] { --island-radius: 9px; }
+
+    [data-motion="reduced"] *,
+    [data-motion="reduced"] *::before {
+      animation: none !important;
+      transition: none !important;
     }
 
     * {
@@ -38,12 +109,12 @@
       position: relative;
       width: calc(100% - 10px);
       height: 44px;
-      border-radius: 999px;
+      border-radius: var(--island-radius);
       background: var(--bg);
       border: 1px solid var(--border);
       box-shadow:
-        0 12px 30px rgba(0, 0, 0, 0.52),
-        inset 0 1px 0 rgba(255, 255, 255, 0.10);
+        0 12px 30px var(--shadow-drop),
+        inset 0 1px 0 var(--inset-rim);
       padding: 0 10px 0 13px;
       display: flex;
       align-items: center;
@@ -57,7 +128,61 @@
         transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
         opacity 150ms ease,
         border-color 180ms ease,
-        box-shadow 180ms ease;
+        box-shadow 180ms ease,
+        background 180ms ease;
+    }
+
+    [data-size="compact"] .island {
+      height: 34px;
+      padding: 0 8px 0 10px;
+      gap: 7px;
+    }
+
+    [data-size="compact"] .logo {
+      width: 15px;
+      height: 15px;
+    }
+
+    [data-size="compact"] .label {
+      font-size: 11.5px;
+    }
+
+    [data-size="compact"] .stop-btn,
+    [data-size="compact"] .pill-btn {
+      padding: 3px 8px;
+      font-size: 10.5px;
+    }
+
+    /* Animated top-rim thinking shimmer while active */
+    .island::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      padding: 1px;
+      background: linear-gradient(
+        100deg,
+        transparent 15%,
+        color-mix(in srgb, var(--accent) 82%, transparent) 50%,
+        transparent 85%
+      );
+      background-size: 220% 100%;
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease;
+    }
+
+    .island.state-active::before {
+      opacity: 1;
+      animation: borderShimmer 1.6s linear infinite;
+    }
+
+    @keyframes borderShimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
     }
 
     .island.enter {
@@ -71,27 +196,27 @@
     }
 
     .island.state-active {
-      border-color: rgba(232, 184, 146, 0.42);
+      border-color: color-mix(in srgb, var(--accent) 48%, transparent);
       box-shadow:
-        0 12px 30px rgba(0, 0, 0, 0.56),
-        0 0 18px rgba(232, 184, 146, 0.14),
-        inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        0 12px 30px var(--shadow-drop),
+        0 0 18px color-mix(in srgb, var(--accent) 22%, transparent),
+        inset 0 1px 0 var(--inset-rim);
     }
 
     .island.state-done {
-      border-color: rgba(52, 211, 153, 0.42);
+      border-color: color-mix(in srgb, var(--mint) 48%, transparent);
       box-shadow:
-        0 12px 30px rgba(0, 0, 0, 0.52),
-        0 0 16px rgba(52, 211, 153, 0.14),
-        inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        0 12px 30px var(--shadow-drop),
+        0 0 16px color-mix(in srgb, var(--mint) 18%, transparent),
+        inset 0 1px 0 var(--inset-rim);
     }
 
     .island.state-error {
-      border-color: rgba(248, 113, 113, 0.44);
+      border-color: color-mix(in srgb, var(--danger) 48%, transparent);
       box-shadow:
-        0 12px 30px rgba(0, 0, 0, 0.52),
-        0 0 16px rgba(248, 113, 113, 0.16),
-        inset 0 1px 0 rgba(255, 255, 255, 0.12);
+        0 12px 30px var(--shadow-drop),
+        0 0 16px color-mix(in srgb, var(--danger) 18%, transparent),
+        inset 0 1px 0 var(--inset-rim);
     }
 
     @keyframes islandPop {
@@ -176,8 +301,8 @@
 
     .stop-btn {
       -webkit-app-region: no-drag;
-      border: 1px solid rgba(248, 113, 113, 0.34);
-      background: rgba(248, 113, 113, 0.14);
+      border: 1px solid color-mix(in srgb, var(--danger) 36%, transparent);
+      background: color-mix(in srgb, var(--danger) 14%, transparent);
       color: var(--danger);
       border-radius: 999px;
       padding: 4px 10px;
@@ -189,7 +314,7 @@
     }
 
     .stop-btn:hover {
-      background: rgba(248, 113, 113, 0.24);
+      background: color-mix(in srgb, var(--danger) 24%, transparent);
     }
 
     .stop-btn:active,
@@ -209,23 +334,23 @@
     }
 
     .allow-btn {
-      border: 1px solid rgba(52, 211, 153, 0.42);
-      background: rgba(52, 211, 153, 0.16);
+      border: 1px solid color-mix(in srgb, var(--mint) 42%, transparent);
+      background: color-mix(in srgb, var(--mint) 16%, transparent);
       color: var(--mint);
     }
 
     .allow-btn:hover {
-      background: rgba(52, 211, 153, 0.28);
+      background: color-mix(in srgb, var(--mint) 28%, transparent);
     }
 
     .deny-btn {
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--deny-border);
+      background: var(--deny-bg);
       color: var(--text);
     }
 
     .deny-btn:hover {
-      background: rgba(255, 255, 255, 0.14);
+      background: var(--deny-bg-hover);
     }
 
     .hidden {

@@ -116,6 +116,16 @@ impl WinUiaProvider {
 #[async_trait]
 impl UiaProvider for WinUiaProvider {
     async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+        #[cfg(windows)]
+        if SUPERVISED_UIA_ENABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            let elements = tokio::task::spawn_blocking(|| {
+                supervised_snapshot_foreground(std::time::Duration::from_millis(1100))
+            })
+            .await
+            .map_err(|_| "Supervised UIA join failed".to_string())??;
+            return Ok(sanitize_ui_elements(elements));
+        }
+
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(UiaCommand::SnapshotForeground(reply_tx))
@@ -273,6 +283,78 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
     #[cfg(not(windows))]
     {
         Vec::new()
+    }
+}
+
+/// Fast single-window lookup for the active foreground window (avoids enumerating all desktop windows).
+pub fn foreground_window_info() -> Option<WindowInfo> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId,
+        };
+        use windows::core::PWSTR;
+
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.is_invalid() {
+                return None;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            let title = if len > 0 {
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = GetWindowTextW(hwnd, &mut buf);
+                if copied > 0 {
+                    String::from_utf16_lossy(&buf[..copied as usize])
+                        .trim()
+                        .to_string()
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut rect);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut process_name = String::new();
+            if pid != 0
+                && let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            {
+                let mut pbuf = [0u16; 260];
+                let mut plen = pbuf.len() as u32;
+                if QueryFullProcessImageNameW(
+                    proc_handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(pbuf.as_mut_ptr()),
+                    &mut plen,
+                )
+                .is_ok()
+                {
+                    let full = String::from_utf16_lossy(&pbuf[..plen as usize]);
+                    process_name = full.rsplit('\\').next().unwrap_or(&full).to_string();
+                }
+                let _ = windows::Win32::Foundation::CloseHandle(proc_handle);
+            }
+            Some(WindowInfo {
+                hwnd: hwnd.0 as isize,
+                title,
+                process_name,
+                bounds: [rect.left, rect.top, rect.right, rect.bottom],
+                is_foreground: true,
+            })
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 
@@ -485,7 +567,7 @@ fn invoke_foreground_element_by_name(
     }
 
     unsafe fn search_subtree(element: &IUIAutomationElement, depth: usize, state: &mut MatchState) {
-        if depth > MAX_UIA_DEPTH || state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+        if depth > MAX_UIA_DEPTH || state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS * 8 {
             return;
         }
         state.visited += 1;
@@ -518,7 +600,7 @@ fn invoke_foreground_element_by_name(
         if let Ok(children) = unsafe { element.GetCachedChildren() } {
             let len = unsafe { children.Length() }.unwrap_or(0);
             for i in 0..len {
-                if state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS {
+                if state.exact.is_some() || state.visited >= MAX_UIA_ELEMENTS * 8 {
                     break;
                 }
                 if let Ok(child) = unsafe { children.GetElement(i) } {
@@ -552,6 +634,239 @@ fn invoke_foreground_element_by_name(
     Ok(matched_name)
 }
 
+static SUPERVISED_UIA_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Enables the out-of-process supervised UIA worker (`zerodrag.exe --uia-worker`)
+/// attached to a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) so buggy
+/// third-party COM/UIA trees can be killed and restarted without deadlocking ZeroDrag.
+pub fn enable_supervised_uia_worker() {
+    SUPERVISED_UIA_ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Entry point for the out-of-process UIA worker (`zerodrag.exe --uia-worker`).
+/// Reads 1-line commands from stdin and writes 1-line JSON `Result<Vec<UiElement>, String>`
+/// responses to stdout. Exits cleanly on stdin EOF.
+pub fn run_uia_worker_stdio() -> ! {
+    #[cfg(windows)]
+    {
+        use std::io::{BufRead, Write};
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize,
+        };
+        use windows::Win32::UI::Accessibility::{
+            CUIAutomation, IUIAutomation, TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
+            UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
+            UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+        };
+
+        unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                std::process::exit(2);
+            }
+            let Ok(automation) =
+                CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            else {
+                CoUninitialize();
+                std::process::exit(3);
+            };
+            let Ok(cache_req) = automation.CreateCacheRequest() else {
+                CoUninitialize();
+                std::process::exit(4);
+            };
+            let setup_ok = (|| -> windows::core::Result<()> {
+                cache_req.AddProperty(UIA_NamePropertyId)?;
+                cache_req.AddProperty(UIA_ControlTypePropertyId)?;
+                cache_req.AddProperty(UIA_BoundingRectanglePropertyId)?;
+                cache_req.AddProperty(UIA_IsEnabledPropertyId)?;
+                cache_req.AddProperty(UIA_IsOffscreenPropertyId)?;
+                cache_req.AddProperty(UIA_IsPasswordPropertyId)?;
+                cache_req.SetTreeScope(TreeScope_Subtree)?;
+                Ok(())
+            })()
+            .is_ok();
+            if !setup_ok {
+                CoUninitialize();
+                std::process::exit(5);
+            }
+
+            let stdin = std::io::stdin();
+            let mut stdout = std::io::stdout().lock();
+            for line in stdin.lock().lines() {
+                let Ok(cmd) = line else {
+                    break;
+                };
+                if cmd.trim() != "snapshot" {
+                    continue;
+                }
+                let res: Result<Vec<UiElement>, String> =
+                    capture_foreground_tree(&automation, &cache_req);
+                let json = serde_json::to_string(&res)
+                    .unwrap_or_else(|e| format!("{{\"Err\":\"serialize failed: {e}\"}}"));
+                if writeln!(stdout, "{json}").is_err() || stdout.flush().is_err() {
+                    break;
+                }
+            }
+            CoUninitialize();
+        }
+    }
+    std::process::exit(0);
+}
+
+#[cfg(windows)]
+struct SupervisedWorker {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    line_rx: mpsc::Receiver<Result<String, String>>,
+    _job_handle: isize,
+}
+
+#[cfg(windows)]
+impl Drop for SupervisedWorker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if self._job_handle != 0 {
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(self._job_handle as *mut std::ffi::c_void),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_kill_on_close_job() -> Option<isize> {
+    use windows::Win32::System::JobObjects::{
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    unsafe {
+        let job = CreateJobObjectW(None, None).ok()?;
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        )
+        .is_err()
+        {
+            let _ = windows::Win32::Foundation::CloseHandle(job);
+            return None;
+        }
+        Some(job.0 as isize)
+    }
+}
+
+#[cfg(windows)]
+fn spawn_supervised_worker() -> Result<SupervisedWorker, String> {
+    use std::io::BufRead;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let job_handle = create_kill_on_close_job().unwrap_or(0);
+    let mut child = Command::new(exe)
+        .arg("--uia-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .spawn()
+        .map_err(|e| format!("failed to spawn UIA worker: {e}"))?;
+
+    if job_handle != 0 {
+        unsafe {
+            let _ = AssignProcessToJobObject(
+                HANDLE(job_handle as *mut std::ffi::c_void),
+                HANDLE(child.as_raw_handle()),
+            );
+        }
+    }
+
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "UIA worker stdin unavailable".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "UIA worker stdout unavailable".to_string())?;
+    let (line_tx, line_rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("zerodrag-uia-reader".into())
+        .spawn(move || {
+            let reader = std::io::BufReader::new(stdout);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        if line_tx.send(Ok(l)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = line_tx.send(Err(format!("UIA worker read error: {e}")));
+                        break;
+                    }
+                }
+            }
+        });
+
+    Ok(SupervisedWorker {
+        child,
+        stdin,
+        line_rx,
+        _job_handle: job_handle,
+    })
+}
+
+#[cfg(windows)]
+fn supervised_snapshot_foreground(timeout: std::time::Duration) -> Result<Vec<UiElement>, String> {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+
+    static WORKER: OnceLock<Mutex<Option<SupervisedWorker>>> = OnceLock::new();
+    let mut guard = WORKER
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .map_err(|_| "Supervised UIA lock poisoned".to_string())?;
+
+    if guard.is_none() {
+        *guard = Some(spawn_supervised_worker()?);
+    }
+
+    let res = {
+        let worker = guard.as_mut().unwrap();
+        if writeln!(worker.stdin, "snapshot").is_err() || worker.stdin.flush().is_err() {
+            Err("UIA worker stdin closed".to_string())
+        } else {
+            match worker.line_rx.recv_timeout(timeout) {
+                Ok(Ok(json_line)) => {
+                    serde_json::from_str::<Result<Vec<UiElement>, String>>(&json_line)
+                        .map_err(|e| format!("UIA worker JSON parse failed: {e}"))
+                        .and_then(|inner| inner)
+                }
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err("Supervised UIA worker timed out; restarting child".to_string()),
+            }
+        }
+    };
+
+    if res.is_err() {
+        // Kill & drop stalled or crashed worker so the next turn gets a clean process.
+        *guard = None;
+    }
+    res
+}
+
 #[cfg(windows)]
 fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Result<(), String>>) {
     use windows::Win32::System::Com::{
@@ -559,9 +874,10 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
         CoUninitialize,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Subtree,
-        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId,
-        UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+        CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Element,
+        TreeScope_Subtree, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+        UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+        UIA_NamePropertyId,
     };
 
     unsafe {
@@ -596,6 +912,7 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
             cache_req.AddProperty(UIA_ControlTypePropertyId)?;
             cache_req.AddProperty(UIA_BoundingRectanglePropertyId)?;
             cache_req.AddProperty(UIA_IsEnabledPropertyId)?;
+            cache_req.AddProperty(UIA_IsOffscreenPropertyId)?;
             cache_req.AddProperty(UIA_IsPasswordPropertyId)?;
             cache_req.SetTreeScope(TreeScope_Subtree)?;
             Ok(())
@@ -603,6 +920,30 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
 
         if let Err(e) = setup_res {
             let _ = init_tx.send(Err(format!("IUIAutomationCacheRequest setup failed: {e}")));
+            CoUninitialize();
+            return;
+        }
+
+        let bounds_cache_req: IUIAutomationCacheRequest = match automation.CreateCacheRequest() {
+            Ok(req) => req,
+            Err(e) => {
+                let _ = init_tx.send(Err(format!("CreateCacheRequest(bounds) failed: {e}")));
+                CoUninitialize();
+                return;
+            }
+        };
+
+        let bounds_setup_res = (|| -> windows::core::Result<()> {
+            bounds_cache_req.AddProperty(UIA_ControlTypePropertyId)?;
+            bounds_cache_req.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            bounds_cache_req.SetTreeScope(TreeScope_Element)?;
+            Ok(())
+        })();
+
+        if let Err(e) = bounds_setup_res {
+            let _ = init_tx.send(Err(format!(
+                "IUIAutomationCacheRequest(bounds) setup failed: {e}"
+            )));
             CoUninitialize();
             return;
         }
@@ -629,8 +970,12 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
                     expected_bounds,
                     reply,
                 } => {
+                    if reply.is_closed() {
+                        continue;
+                    }
                     let res = find_foreground_element_bounds(
                         &automation,
+                        &bounds_cache_req,
                         &name,
                         &control_type,
                         expected_bounds,
@@ -677,6 +1022,7 @@ fn control_type_matches(actual: &str, expected: &str) -> bool {
 #[cfg(windows)]
 fn find_foreground_element_bounds(
     automation: &windows::Win32::UI::Accessibility::IUIAutomation,
+    cache_req: &windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
     name: &str,
     control_type: &str,
     expected_bounds: Option<[i32; 4]>,
@@ -697,7 +1043,7 @@ fn find_foreground_element_bounds(
         let cond = automation
             .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))
             .map_err(|e| format!("CreatePropertyCondition failed: {e}"))?;
-        let array = match root.FindAll(TreeScope_Subtree, &cond) {
+        let array = match root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) {
             Ok(arr) => arr,
             Err(_) => return Ok(None),
         };
@@ -708,14 +1054,14 @@ fn find_foreground_element_bounds(
             if let Ok(el) = array.GetElement(i) {
                 if !expected_ct.is_empty() {
                     let actual_ct = el
-                        .CurrentControlType()
+                        .CachedControlType()
                         .map(control_type_name)
                         .unwrap_or_default();
                     if !control_type_matches(&actual_ct, expected_ct) {
                         continue;
                     }
                 }
-                if let Ok(rect) = el.CurrentBoundingRectangle()
+                if let Ok(rect) = el.CachedBoundingRectangle()
                     && rect.right > rect.left
                     && rect.bottom > rect.top
                 {
@@ -793,6 +1139,9 @@ unsafe fn collect_cached_subtree(
         let is_enabled = unsafe { element.CachedIsEnabled() }
             .map(|b| b.as_bool())
             .unwrap_or(false);
+        let is_offscreen = unsafe { element.CachedIsOffscreen() }
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
 
         let has_area = bounds[2] > bounds[0] && bounds[3] > bounds[1];
         let is_interactive = matches!(
@@ -805,6 +1154,7 @@ unsafe fn collect_cached_subtree(
                 | "MenuItem"
                 | "TabItem"
                 | "ListItem"
+                | "TreeItem"
                 | "Hyperlink"
                 | "Document"
                 | "Slider"
@@ -813,7 +1163,12 @@ unsafe fn collect_cached_subtree(
         if is_password && !has_area {
             return Err("Password field has no reliable bounds".into());
         }
-        if is_password || (in_budget && has_area && (is_interactive || !name.trim().is_empty())) {
+        if is_password
+            || (in_budget
+                && has_area
+                && !is_offscreen
+                && (is_interactive || !name.trim().is_empty()))
+        {
             out.push(UiElement {
                 name,
                 control_type,

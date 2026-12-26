@@ -49,6 +49,18 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
         .unwrap_or_default()
 }
 
+pub fn foreground_window_info() -> Option<WindowInfo> {
+    enumerate_visible_windows()
+        .into_iter()
+        .find(|w| w.is_foreground)
+}
+
+pub fn enable_supervised_uia_worker() {}
+
+pub fn run_uia_worker_stdio() -> ! {
+    std::process::exit(0)
+}
+
 pub fn spotify_process(name: &str) -> bool {
     name.eq_ignore_ascii_case("spotify") || name.eq_ignore_ascii_case("spotify.exe")
 }
