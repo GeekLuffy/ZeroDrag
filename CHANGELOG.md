@@ -7,6 +7,7 @@ All notable changes to ZeroDrag are documented in this file.
 ### Dynamic Island & Push-to-Talk Fixes
 - **Stuck "Listening..." Recovery**: Added `SafetyHookState::ptt_seen_by_audio` handshake between the `zerodrag-ptt-watch` thread and the audio loop so brief first-time `Right Ctrl` taps (or cold audio starts) immediately clear the Dynamic Island back to `Ready` / `Listening...` on release.
 - **Stale Hook Key Recovery**: Reconciled `ptt_held` against `GetAsyncKeyState(VK_RCONTROL)` after 4 consecutive 25 ms polls (`100 ms`) to recover automatically if a `WM_KEYUP` is ever dropped during window close/hide/focus shifts.
+- **Ultra-Small Mini & Tighter Compact Sizes**: Added a **Mini** (`212 × 34` window, `25px` pill) Dynamic Island size option with micro wave bars (`waveBarMini`) and tightened **Compact** (`296 × 42` window, `32px` pill).
 
 ### Onboarding, BYOK & Command Center UX
 - **Fixed Onboarding API Key Saving**: Fixed parameter mismatch in `ui/app.js` where onboarding passed `apiKey` instead of `key` to `save_provider_key`.
