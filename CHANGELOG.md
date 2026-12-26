@@ -2,6 +2,17 @@
 
 All notable changes to ZeroDrag are documented in this file.
 
+## [1.5.1] - 2026-12-27
+
+### Dynamic Island & Push-to-Talk Fixes
+- **Stuck "Listening..." Recovery**: Added `SafetyHookState::ptt_seen_by_audio` handshake between the `zerodrag-ptt-watch` thread and the audio loop so brief first-time `Right Ctrl` taps (or cold audio starts) immediately clear the Dynamic Island back to `Ready` / `Listening...` on release.
+- **Stale Hook Key Recovery**: Reconciled `ptt_held` against `GetAsyncKeyState(VK_RCONTROL)` after 4 consecutive 25 ms polls (`100 ms`) to recover automatically if a `WM_KEYUP` is ever dropped during window close/hide/focus shifts.
+
+### Onboarding, BYOK & Command Center UX
+- **Fixed Onboarding API Key Saving**: Fixed parameter mismatch in `ui/app.js` where onboarding passed `apiKey` instead of `key` to `save_provider_key`.
+- **Expanded Onboarding Setup & Help Entry**: Added `Help` button (`#commandHelpBtn`) right in the Command Center top bar to reopen setup, API keys, and the 30s tour anytime; expanded onboarding provider list to include DeepSeek, Qwen, GLM, Kimi, LM Studio, and vLLM; added clear error/success status styling and explicit first-run visibility handling in `restorePrefs()`.
+- **HTTPS-Allowlisted "Get API Key" Links**: Added `provider_key_url` and `open_provider_url` backed by a strict static HTTPS allowlist, exposing one-click **Get API key ↗** / local download links directly in both **Onboarding** and **BYOK (`Ctrl+3`)**.
+
 ## [1.5.0] - 2026-12-26
 
 ### Speed, Streaming & Execution Engine
