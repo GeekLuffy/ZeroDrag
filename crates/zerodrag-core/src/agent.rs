@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -8,38 +9,63 @@ use crate::{
     UiaProvider, parse_action_line, uia_diff,
 };
 
+fn is_primary_control(control_type: &str) -> bool {
+    matches!(
+        control_type,
+        "Hyperlink"
+            | "Button"
+            | "Edit"
+            | "ListItem"
+            | "MenuItem"
+            | "CheckBox"
+            | "RadioButton"
+            | "ComboBox"
+            | "TabItem"
+            | "Slider"
+            | "TreeItem"
+    )
+}
+
 // The planner uses only the first 64 controls. Keep stable snapshot IDs
 // within each priority and stop once the highest priority fills the budget.
 fn ranked_controls(elements: &[UiElement]) -> impl Iterator<Item = (usize, &UiElement)> {
+    ranked_controls_with_prev(elements, &HashSet::new())
+        .into_iter()
+        .map(|(idx, e, _)| (idx, e))
+}
+
+fn ranked_controls_with_prev<'a>(
+    elements: &'a [UiElement],
+    prev_keys: &HashSet<(&str, &str)>,
+) -> Vec<(usize, &'a UiElement, bool)> {
     const LIMIT: usize = 64;
-    let mut groups: [Vec<_>; 4] = std::array::from_fn(|_| Vec::new());
+    let track_new = !prev_keys.is_empty();
+    let highest = if track_new { 0 } else { 2 };
+    let mut groups: [Vec<(usize, &'a UiElement, bool)>; 7] = std::array::from_fn(|_| Vec::new());
     for (idx, e) in elements.iter().enumerate() {
         if e.name.trim().is_empty() && e.control_type != "Edit" {
             continue;
         }
-        let primary = matches!(
-            e.control_type.as_str(),
-            "Hyperlink"
-                | "Button"
-                | "Edit"
-                | "ListItem"
-                | "MenuItem"
-                | "CheckBox"
-                | "RadioButton"
-                | "ComboBox"
-                | "TabItem"
-                | "Slider"
-                | "TreeItem"
-        );
-        let priority = 2 * usize::from(e.bounds[1] < 120) + usize::from(!primary);
+        let primary = is_primary_control(e.control_type.as_str());
+        let is_new = track_new && !prev_keys.contains(&(e.control_type.as_str(), e.name.as_str()));
+        let top = e.bounds[1] < 120;
+        let priority = match (is_new, primary, top) {
+            (true, true, false) => 0,
+            (true, true, true) => 1,
+            (false, true, false) => 2,
+            (true, false, _) => 3,
+            (false, false, false) => 4,
+            (false, true, true) => 5,
+            (false, false, true) => 6,
+        };
         if groups[priority].len() < LIMIT {
-            groups[priority].push((idx, e));
-            if priority == 0 && groups[0].len() == LIMIT {
+            groups[priority].push((idx, e, is_new));
+            if priority == highest && groups[highest].len() == LIMIT {
                 break;
             }
         }
     }
-    groups.into_iter().flatten().take(LIMIT)
+    groups.into_iter().flatten().take(LIMIT).collect()
 }
 
 /// Per-step phase durations captured during [`AgentLoop::run_step`].
@@ -496,7 +522,7 @@ where
         remaining: usize,
         context: impl FnOnce(&str) -> Option<String> + Send,
     ) -> Result<bool, String> {
-        self.cached_elements.clear();
+        let prev_elements = std::mem::take(&mut self.cached_elements);
         if self.stop_if_aborted().await || remaining == 0 {
             return Ok(false);
         }
@@ -655,10 +681,27 @@ where
 
         // Always send ranked <foreground_elements> on stateless turns so unchanged #IDs remain visible.
         // Preserve original 1-based #IDs so `click #ID` resolves accurately, while
-        // prioritizing content-area interactive elements (e.g. web links/buttons below browser chrome).
+        // prioritizing newly-appeared and content-area interactive elements.
         let ui_section = {
-            let ui_list = ranked_controls(elements)
-                .map(|(idx, e)| uia_diff::format_element_line(idx + 1, e))
+            let prev_keys: HashSet<(&str, &str)> = if !window_changed && !prev_elements.is_empty() {
+                prev_elements
+                    .iter()
+                    .filter(|e| !e.name.trim().is_empty() || e.control_type == "Edit")
+                    .map(|e| (e.control_type.as_str(), e.name.as_str()))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            let ui_list = ranked_controls_with_prev(elements, &prev_keys)
+                .into_iter()
+                .map(|(idx, e, is_new)| {
+                    let line = uia_diff::format_element_line(idx + 1, e);
+                    if is_new {
+                        format!("[NEW] {line}")
+                    } else {
+                        line
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
 
@@ -1636,25 +1679,34 @@ where
     }
 
     async fn verify_foreground_not_changed(&self) -> Result<(), String> {
-        let Some(expected_hwnd) = self.last_fg_hwnd else {
+        let has_exclusions =
+            !self.screen.excluded_apps().is_empty() || !self.excluded_rects.is_empty();
+        if self.last_fg_hwnd.is_none() && !has_exclusions {
             return Ok(());
-        };
-        let Ok(windows) = self.uia.list_windows().await else {
-            return Ok(());
+        }
+        let windows = match self.uia.list_windows().await {
+            Ok(windows) => windows,
+            Err(err) => {
+                if has_exclusions {
+                    return Err(format!(
+                        "aborted: cannot verify foreground window against exclusions: {err}"
+                    ));
+                }
+                return Ok(());
+            }
         };
         let Some(fg) = windows.into_iter().find(|w| w.is_foreground) else {
+            if has_exclusions && self.screen.requires_privacy_preflight() {
+                return Err("aborted: cannot verify foreground window".to_string());
+            }
             return Ok(());
         };
-        let excluded = self.screen.excluded_apps();
-        if excluded.iter().any(|app| {
-            let needle = app.trim().to_ascii_lowercase();
-            !needle.is_empty()
-                && (fg.process_name.to_ascii_lowercase().contains(&needle)
-                    || fg.title.to_ascii_lowercase().contains(&needle))
-        }) {
+        if self.excludes(&fg) {
             return Err("aborted: an excluded app moved to the foreground".to_string());
         }
-        if fg.hwnd != expected_hwnd {
+        if let Some(expected_hwnd) = self.last_fg_hwnd
+            && fg.hwnd != expected_hwnd
+        {
             return Err("aborted: foreground window changed during planning".to_string());
         }
         Ok(())
@@ -1713,6 +1765,7 @@ where
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
                     .await?;
+                self.verify_foreground_not_changed().await?;
                 self.injector
                     .execute(&crate::ActionCommand::Type { text: text.clone() })
                     .await
@@ -3249,5 +3302,260 @@ mod tests {
                 ActionCommand::SetVolume { percent: 40 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn surfaces_newly_appeared_controls_first_with_new_prefix_on_same_window() {
+        use std::collections::VecDeque;
+
+        struct DynamicUia {
+            windows: Mutex<VecDeque<Vec<crate::WindowInfo>>>,
+            snapshots: Mutex<VecDeque<Vec<UiElement>>>,
+        }
+        #[async_trait::async_trait]
+        impl UiaProvider for DynamicUia {
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(self.windows.lock().unwrap().pop_front().unwrap_or_default())
+            }
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(self
+                    .snapshots
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_default())
+            }
+        }
+
+        struct CapturingPlanner {
+            summaries: Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl PlannerBackend for CapturingPlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                ui_summary: &str,
+            ) -> Result<String, String> {
+                self.summaries.lock().unwrap().push(ui_summary.to_string());
+                Ok("wait 10".to_string())
+            }
+        }
+
+        let win_a = vec![crate::WindowInfo {
+            hwnd: 10,
+            title: "Browser".into(),
+            process_name: "chrome.exe".into(),
+            bounds: [0, 0, 1280, 720],
+            is_foreground: true,
+        }];
+        let win_b = vec![crate::WindowInfo {
+            hwnd: 20,
+            title: "Other App".into(),
+            process_name: "other.exe".into(),
+            bounds: [0, 0, 1280, 720],
+            is_foreground: true,
+        }];
+        let old_btn = UiElement {
+            name: "Existing Action".into(),
+            control_type: "Button".into(),
+            bounds: [10, 180, 140, 210],
+            is_enabled: true,
+            is_password: false,
+        };
+        let popup_item = UiElement {
+            name: "Popup Menu Item".into(),
+            control_type: "MenuItem".into(),
+            bounds: [10, 80, 150, 105],
+            is_enabled: true,
+            is_password: false,
+        };
+        let dialog_btn = UiElement {
+            name: "Dialog Confirm".into(),
+            control_type: "Button".into(),
+            bounds: [10, 260, 150, 290],
+            is_enabled: true,
+            is_password: false,
+        };
+        let other_btn = UiElement {
+            name: "Other Window Button".into(),
+            control_type: "Button".into(),
+            bounds: [10, 180, 160, 210],
+            is_enabled: true,
+            is_password: false,
+        };
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            DynamicUia {
+                windows: Mutex::new(VecDeque::from([win_a.clone(), win_a, win_b])),
+                snapshots: Mutex::new(VecDeque::from([
+                    vec![old_btn.clone()],
+                    vec![old_btn, popup_item, dialog_btn],
+                    vec![other_btn],
+                ])),
+            },
+            CapturingPlanner {
+                summaries: Mutex::new(Vec::new()),
+            },
+            mock_injector(),
+        );
+
+        assert!(agent.run_step("open menu").await.unwrap());
+        assert!(agent.run_step("open menu").await.unwrap());
+        assert!(agent.run_step("open menu").await.unwrap());
+
+        let summaries = agent.planner.summaries.lock().unwrap();
+        assert_eq!(summaries.len(), 3);
+        assert!(!summaries[0].contains("[NEW]"));
+
+        let s1 = &summaries[1];
+        let dialog_pos = s1.find("[NEW] #3 [Button] \"Dialog Confirm\"").unwrap();
+        let popup_pos = s1.find("[NEW] #2 [MenuItem] \"Popup Menu Item\"").unwrap();
+        let existing_pos = s1.find("#1 [Button] \"Existing Action\"").unwrap();
+        assert!(dialog_pos < existing_pos);
+        assert!(popup_pos < existing_pos);
+        assert!(!s1.contains("[NEW] #1"));
+
+        // Switching foreground windows resets [NEW] tracking.
+        assert!(!summaries[2].contains("[NEW]"));
+    }
+
+    #[tokio::test]
+    async fn verify_foreground_not_changed_fails_closed_on_list_error_and_excluded_rect() {
+        struct ExcludedScreen(Vec<String>);
+        #[async_trait::async_trait]
+        impl ScreenSource for ExcludedScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(None)
+            }
+            fn excluded_apps(&self) -> &[String] {
+                &self.0
+            }
+        }
+
+        struct FailingListUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for FailingListUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Err("uia enumerator unavailable".into())
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            ExcludedScreen(vec!["1Password".into()]),
+            FailingListUia,
+            MockPlanner("done"),
+            mock_injector(),
+        );
+        agent.last_fg_hwnd = Some(10);
+        let err = agent
+            .verify_foreground_not_changed()
+            .await
+            .expect_err("must fail closed when list_windows errors with exclusions active");
+        assert!(err.contains("cannot verify foreground window"));
+
+        struct RectWindowUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for RectWindowUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 10,
+                    title: "Private".into(),
+                    process_name: "app.exe".into(),
+                    bounds: [100, 100, 500, 500],
+                    is_foreground: true,
+                }])
+            }
+        }
+
+        let (mut agent_rect, _rx2) = test_agent(
+            MockScreen,
+            RectWindowUia,
+            MockPlanner("done"),
+            mock_injector(),
+        );
+        agent_rect.last_fg_hwnd = Some(10);
+        agent_rect.set_excluded_rects(vec![[100, 100, 500, 500]]);
+        let rect_err = agent_rect
+            .verify_foreground_not_changed()
+            .await
+            .expect_err("excluded_rects match must abort");
+        assert!(rect_err.contains("excluded"));
+    }
+
+    #[tokio::test]
+    async fn type_element_rechecks_foreground_between_click_and_type() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct FocusStealUia {
+            calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl UiaProvider for FocusStealUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let hwnd = if n == 0 { 10 } else { 99 };
+                Ok(vec![crate::WindowInfo {
+                    hwnd,
+                    title: if n == 0 { "Editor" } else { "Stealer" }.into(),
+                    process_name: "app.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+            async fn verify_element_bounds(
+                &self,
+                _name: &str,
+                _control_type: &str,
+                expected_bounds: Option<[i32; 4]>,
+            ) -> Result<Option<[i32; 4]>, String> {
+                Ok(expected_bounds)
+            }
+        }
+
+        let snapshot = vec![UiElement {
+            name: "Search".into(),
+            control_type: "Edit".into(),
+            bounds: [10, 150, 210, 180],
+            is_enabled: true,
+            is_password: false,
+        }];
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            FocusStealUia {
+                calls: AtomicUsize::new(0),
+            },
+            MockPlanner("done"),
+            mock_injector(),
+        );
+        agent.last_fg_hwnd = Some(10);
+
+        let err = agent
+            .execute_command(
+                &ActionCommand::TypeElement {
+                    id: 1,
+                    text: "sensitive".into(),
+                },
+                &snapshot,
+                &[],
+            )
+            .await
+            .expect_err("focus steal between click and type must abort");
+        assert!(err.contains("foreground window changed"));
+
+        let executed = agent.injector.executed.lock().unwrap();
+        assert_eq!(executed.len(), 1);
+        assert!(matches!(executed[0], ActionCommand::Click { .. }));
     }
 }

@@ -181,6 +181,12 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
                     text: unquote(tail),
                 });
             }
+            if try_parse_element_id(rest).is_some() {
+                return Err(DslError::InvalidArgs(
+                    "type".into(),
+                    "missing text for element".into(),
+                ));
+            }
             let text = unquote(rest);
             if text.eq_ignore_ascii_case("{ENTER}") {
                 return Ok(ActionCommand::Press {
@@ -437,7 +443,8 @@ fn try_parse_element_id(token: &str) -> Option<usize> {
 }
 
 fn parse_xy(verb: &str, rest: &str) -> Result<(i32, i32), DslError> {
-    let coords: Vec<&str> = rest.split_whitespace().collect();
+    let cleaned = strip_trailing_markup(rest);
+    let coords: Vec<&str> = cleaned.split_whitespace().collect();
     if coords.len() != 2 {
         return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
     }
@@ -719,6 +726,38 @@ mod tests {
         assert_eq!(
             parse_action_line("wait 999999").unwrap(),
             ActionCommand::Wait { ms: 30_000 }
+        );
+    }
+
+    #[test]
+    fn strips_trailing_closing_tag_from_xy_commands() {
+        assert_eq!(
+            parse_action_line("click 10 20[/command]").unwrap(),
+            ActionCommand::Click { x: 10, y: 20 }
+        );
+        assert_eq!(
+            parse_action_line("double_click 100 200[/action]").unwrap(),
+            ActionCommand::DoubleClick { x: 100, y: 200 }
+        );
+        assert_eq!(
+            parse_action_line("scroll 0 -360[/command]").unwrap(),
+            ActionCommand::Scroll { dx: 0, dy: -360 }
+        );
+    }
+
+    #[test]
+    fn rejects_bare_type_element_without_text() {
+        assert!(matches!(
+            parse_action_line("type #2"),
+            Err(DslError::InvalidArgs(ref cmd, _)) if cmd == "type"
+        ));
+        assert!(matches!(
+            parse_action_line("type #2[/command]"),
+            Err(DslError::InvalidArgs(ref cmd, _)) if cmd == "type"
+        ));
+        assert_eq!(
+            parse_action_line(r##"type "#2""##).unwrap(),
+            ActionCommand::Type { text: "#2".into() }
         );
     }
 }

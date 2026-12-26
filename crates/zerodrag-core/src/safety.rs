@@ -232,12 +232,7 @@ fn classify_text_risk(text: &str) -> Option<(RiskTier, String)> {
 /// send, payment, purchase, transfer, or permanent deletion action.
 pub fn is_irreversible_control(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    if lower.is_empty()
-        || lower.contains("cancel")
-        || lower.contains("later")
-        || lower.contains("draft")
-        || lower.contains("payments")
-    {
+    if lower.is_empty() || lower.contains("cancel") || lower.contains("later") {
         return false;
     }
     let words: Vec<&str> = lower
@@ -263,6 +258,22 @@ pub fn is_irreversible_control(name: &str) -> bool {
             "send" | "pay" | "buy" | "checkout" | "purchase" | "delete" | "transfer"
         )
     })
+}
+
+fn is_trusted_install_path(lower_target: &str) -> bool {
+    let trimmed = lower_target.trim();
+    if !trimmed.contains(['\\', '/']) {
+        return true;
+    }
+    if trimmed.split(['\\', '/']).any(|seg| seg == "..") {
+        return false;
+    }
+    let norm_win = trimmed.replace('/', "\\");
+    norm_win.starts_with(r"c:\windows\")
+        || norm_win.starts_with(r"c:\program files\")
+        || norm_win.starts_with(r"c:\program files (x86)\")
+        || trimmed.starts_with("/usr/bin/")
+        || trimmed.starts_with("/usr/local/bin/")
 }
 
 fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
@@ -432,7 +443,7 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
                     format!("Open Windows Settings: {target}"),
                 );
             }
-            if safe_apps.contains(&base) {
+            if safe_apps.contains(&base) && is_trusted_install_path(&lower) {
                 return (RiskTier::Tier1Low, format!("Launch app: {target}"));
             }
             (RiskTier::Tier2High, format!("Launch application: {target}"))
@@ -797,6 +808,68 @@ mod tests {
                 "expected Tier3Critical for `{script}`"
             );
         }
+    }
+
+    #[test]
+    fn launch_app_full_path_requires_standard_root_for_safe_apps() {
+        let gate = SafetyGate;
+        for allowed in [
+            "notepad.exe",
+            r"C:\Windows\notepad.exe",
+            r"C:\Windows\System32\calc.exe",
+            r"C:\Program Files\Mozilla Firefox\firefox.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            "/usr/bin/firefox",
+            "/usr/local/bin/code",
+        ] {
+            assert_eq!(
+                gate.evaluate(
+                    AgentMode::Drive,
+                    &ActionCommand::LaunchApp {
+                        target: allowed.into(),
+                    }
+                ),
+                SafetyDecision::Allow,
+                "expected Tier1Low Allow for `{allowed}`"
+            );
+        }
+        for escalated in [
+            r"C:\attacker\notepad.exe",
+            r"C:\Users\victim\Downloads\chrome.exe",
+            r"C:\Windows\..\attacker\notepad.exe",
+            "/tmp/firefox",
+            "/usr/bin/../tmp/code",
+        ] {
+            assert!(
+                matches!(
+                    gate.evaluate(
+                        AgentMode::Drive,
+                        &ActionCommand::LaunchApp {
+                            target: escalated.into(),
+                        }
+                    ),
+                    SafetyDecision::RequireConfirm {
+                        tier: RiskTier::Tier2High,
+                        ..
+                    }
+                ),
+                "expected Tier2High RequireConfirm for `{escalated}`"
+            );
+        }
+    }
+
+    #[test]
+    fn irreversible_control_handles_draft_and_payments_verbs_precisely() {
+        assert!(is_irreversible_control("Delete Draft"));
+        assert!(is_irreversible_control("Send Draft"));
+        assert!(is_irreversible_control("Send Payment"));
+        assert!(is_irreversible_control("Send Payments"));
+        assert!(is_irreversible_control("Delete Payments"));
+        assert!(!is_irreversible_control("Save Draft"));
+        assert!(!is_irreversible_control("Drafts"));
+        assert!(!is_irreversible_control("Payments"));
+        assert!(!is_irreversible_control("Cancel Send"));
+        assert!(!is_irreversible_control("Pay Later"));
     }
 }
 
