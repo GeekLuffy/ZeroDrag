@@ -874,9 +874,10 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
         CoUninitialize,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Subtree,
-        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_IsEnabledPropertyId,
-        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_NamePropertyId,
+        CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, TreeScope_Element,
+        TreeScope_Subtree, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+        UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+        UIA_NamePropertyId,
     };
 
     unsafe {
@@ -923,6 +924,30 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
             return;
         }
 
+        let bounds_cache_req: IUIAutomationCacheRequest = match automation.CreateCacheRequest() {
+            Ok(req) => req,
+            Err(e) => {
+                let _ = init_tx.send(Err(format!("CreateCacheRequest(bounds) failed: {e}")));
+                CoUninitialize();
+                return;
+            }
+        };
+
+        let bounds_setup_res = (|| -> windows::core::Result<()> {
+            bounds_cache_req.AddProperty(UIA_ControlTypePropertyId)?;
+            bounds_cache_req.AddProperty(UIA_BoundingRectanglePropertyId)?;
+            bounds_cache_req.SetTreeScope(TreeScope_Element)?;
+            Ok(())
+        })();
+
+        if let Err(e) = bounds_setup_res {
+            let _ = init_tx.send(Err(format!(
+                "IUIAutomationCacheRequest(bounds) setup failed: {e}"
+            )));
+            CoUninitialize();
+            return;
+        }
+
         let _ = init_tx.send(Ok(()));
 
         while let Ok(cmd) = rx.recv() {
@@ -950,6 +975,7 @@ fn run_uia_sta_loop(rx: mpsc::Receiver<UiaCommand>, init_tx: mpsc::SyncSender<Re
                     }
                     let res = find_foreground_element_bounds(
                         &automation,
+                        &bounds_cache_req,
                         &name,
                         &control_type,
                         expected_bounds,
@@ -996,6 +1022,7 @@ fn control_type_matches(actual: &str, expected: &str) -> bool {
 #[cfg(windows)]
 fn find_foreground_element_bounds(
     automation: &windows::Win32::UI::Accessibility::IUIAutomation,
+    cache_req: &windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
     name: &str,
     control_type: &str,
     expected_bounds: Option<[i32; 4]>,
@@ -1016,7 +1043,7 @@ fn find_foreground_element_bounds(
         let cond = automation
             .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(name))
             .map_err(|e| format!("CreatePropertyCondition failed: {e}"))?;
-        let array = match root.FindAll(TreeScope_Subtree, &cond) {
+        let array = match root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) {
             Ok(arr) => arr,
             Err(_) => return Ok(None),
         };
@@ -1027,14 +1054,14 @@ fn find_foreground_element_bounds(
             if let Ok(el) = array.GetElement(i) {
                 if !expected_ct.is_empty() {
                     let actual_ct = el
-                        .CurrentControlType()
+                        .CachedControlType()
                         .map(control_type_name)
                         .unwrap_or_default();
                     if !control_type_matches(&actual_ct, expected_ct) {
                         continue;
                     }
                 }
-                if let Ok(rect) = el.CurrentBoundingRectangle()
+                if let Ok(rect) = el.CachedBoundingRectangle()
                     && rect.right > rect.left
                     && rect.bottom > rect.top
                 {
