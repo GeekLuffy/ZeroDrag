@@ -1397,6 +1397,7 @@
     const cfgPostActionCooldownMs = document.getElementById("cfgPostActionCooldownMs");
     const cfgStepDelayMs = document.getElementById("cfgStepDelayMs");
     const cfgMaxAgentSteps = document.getElementById("cfgMaxAgentSteps");
+    const cfgLlmTimeoutSecs = document.getElementById("cfgLlmTimeoutSecs");
     const cfgExcludedApps = document.getElementById("cfgExcludedApps");
     const cfgAppNotes = document.getElementById("cfgAppNotes");
     const cfgCustomAliases = document.getElementById("cfgCustomAliases");
@@ -1496,6 +1497,7 @@
         if (cfgPostActionCooldownMs) cfgPostActionCooldownMs.value = loadedUserConfig.post_action_cooldown_ms ?? 650;
         if (cfgStepDelayMs) cfgStepDelayMs.value = loadedUserConfig.step_delay_ms ?? 80;
         cfgMaxAgentSteps.value = loadedUserConfig.max_agent_steps ?? 20;
+        if (cfgLlmTimeoutSecs) cfgLlmTimeoutSecs.value = loadedUserConfig.llm_timeout_secs ?? 0;
         syncPermissionButtons(loadedUserConfig.permission_mode || "auto");
         if (cfgExcludedApps) {
           cfgExcludedApps.value = (loadedUserConfig.excluded_apps || []).join("\n");
@@ -1524,6 +1526,10 @@
       const cooldown = cfgPostActionCooldownMs ? Number.parseInt(cfgPostActionCooldownMs.value, 10) : NaN;
       const stepDelay = cfgStepDelayMs ? Number.parseInt(cfgStepDelayMs.value, 10) : NaN;
       const steps = Number.parseInt(cfgMaxAgentSteps.value, 10);
+      const llmTimeoutRaw = cfgLlmTimeoutSecs ? Number.parseInt(cfgLlmTimeoutSecs.value, 10) : NaN;
+      const llmTimeoutSecs = Number.isFinite(llmTimeoutRaw)
+        ? (llmTimeoutRaw <= 0 ? 0 : Math.min(3600, Math.max(10, llmTimeoutRaw)))
+        : (base.llm_timeout_secs ?? 0);
       const modelVal = cfgLiveModel.value.trim() || "gemini-live-duplex-1";
       const parsedNotes = cfgAppNotes ? parseKvLines(cfgAppNotes.value, ":") : { map: base.app_notes || {}, skipped: [] };
       const parsedAliases = cfgCustomAliases ? parseKvLines(cfgCustomAliases.value, "=>") : { map: base.custom_aliases || {}, skipped: [] };
@@ -1558,6 +1564,7 @@
         post_action_cooldown_ms: Number.isFinite(cooldown) ? cooldown : (base.post_action_cooldown_ms ?? 650),
         step_delay_ms: Number.isFinite(stepDelay) ? stepDelay : (base.step_delay_ms ?? 80),
         max_agent_steps: Number.isFinite(steps) ? steps : base.max_agent_steps,
+        llm_timeout_secs: llmTimeoutSecs,
         permission_mode: currentPermissionMode,
         excluded_apps: cfgExcludedApps ? parseLineList(cfgExcludedApps.value) : (base.excluded_apps || []),
         app_notes: parsedNotes.map,
@@ -1570,6 +1577,7 @@
         state.fastPath = Boolean(loadedUserConfig.fast_path_enabled);
         renderRoute();
         cfgLiveModel.value = modelVal;
+        if (cfgLlmTimeoutSecs) cfgLlmTimeoutSecs.value = llmTimeoutSecs;
         if (warnings.length) {
           setSettingsStatus(`${label} · ${warnings.length} warning${warnings.length === 1 ? "" : "s"}`, "error");
         } else {
@@ -1605,6 +1613,7 @@
       cfgPostActionCooldownMs,
       cfgStepDelayMs,
       cfgMaxAgentSteps,
+      cfgLlmTimeoutSecs,
       cfgExcludedApps,
       cfgAppNotes,
       cfgCustomAliases,

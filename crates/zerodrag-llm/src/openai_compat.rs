@@ -293,13 +293,22 @@ fn is_loopback_url(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
+fn default_read_timeout(base_url: &str) -> Duration {
+    if is_loopback_url(base_url) {
+        Duration::from_secs(180)
+    } else {
+        Duration::from_secs(60)
+    }
+}
+
 fn build_http_client(
     base_url: &str,
     api_key: Option<&str>,
+    read_timeout: Duration,
 ) -> Result<reqwest::Client, ProviderError> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(60));
+        .read_timeout(read_timeout);
     if is_loopback_url(base_url) {
         builder = builder.no_proxy();
     }
@@ -318,6 +327,7 @@ pub struct OpenAiCompatClient {
     api_key: Option<String>,
     model: String,
     extra_headers: Vec<(String, String)>,
+    read_timeout: Duration,
 }
 
 impl OpenAiCompatClient {
@@ -343,7 +353,8 @@ impl OpenAiCompatClient {
             return Err(ProviderError::MissingKey(format!("{kind:?}")));
         }
 
-        let http = build_http_client(base_url, normalized_key.as_deref())?;
+        let read_timeout = default_read_timeout(base_url);
+        let http = build_http_client(base_url, normalized_key.as_deref(), read_timeout)?;
 
         Ok(Self {
             http,
@@ -352,15 +363,31 @@ impl OpenAiCompatClient {
             api_key: normalized_key,
             model: model.into(),
             extra_headers: Vec::new(),
+            read_timeout,
         })
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         let was_loopback = is_loopback_url(&self.base_url);
+        let used_default_timeout = self.read_timeout == default_read_timeout(&self.base_url);
         self.base_url = base_url.into().trim_end_matches('/').to_string();
-        if is_loopback_url(&self.base_url) != was_loopback
-            && let Ok(http) = build_http_client(&self.base_url, self.api_key.as_deref())
+        if used_default_timeout {
+            self.read_timeout = default_read_timeout(&self.base_url);
+        }
+        if (is_loopback_url(&self.base_url) != was_loopback || used_default_timeout)
+            && let Ok(http) =
+                build_http_client(&self.base_url, self.api_key.as_deref(), self.read_timeout)
         {
+            self.http = http;
+        }
+        self
+    }
+
+    /// Sets the idle read timeout (resets whenever response bytes arrive).
+    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
+        let timeout = timeout.max(Duration::from_secs(1));
+        self.read_timeout = timeout;
+        if let Ok(http) = build_http_client(&self.base_url, self.api_key.as_deref(), timeout) {
             self.http = http;
         }
         self

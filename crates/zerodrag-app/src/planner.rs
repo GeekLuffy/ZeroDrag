@@ -248,6 +248,8 @@ pub struct PlannerConfig {
     pub smart_fallback_model: String,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
+    /// Idle LLM timeout in seconds (`0` = auto: 30s cloud, 180s local).
+    pub request_timeout_secs: u64,
 }
 
 impl Default for PlannerConfig {
@@ -258,6 +260,7 @@ impl Default for PlannerConfig {
             model: DEFAULT_GEMINI_MODEL.to_string(),
             api_key: None,
             base_url: None,
+            request_timeout_secs: 0,
         }
     }
 }
@@ -307,23 +310,89 @@ impl MultiProviderPlanner {
             smart_fallback_model: String::new(),
             api_key: Some(api_key.into()),
             base_url: None,
+            request_timeout_secs: 0,
         })))
     }
 }
 
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(9);
 
-const PLANNER_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_CLOUD_PLANNER_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_LOCAL_PLANNER_TIMEOUT: Duration = Duration::from_secs(180);
+const MIN_CUSTOM_PLANNER_TIMEOUT_SECS: u64 = 10;
+const MAX_CUSTOM_PLANNER_TIMEOUT_SECS: u64 = 3600;
 const PLANNER_MAX_ATTEMPTS: usize = 2;
 
-type GeminiCacheKey = (String, String, String);
-type AnthropicCacheKey = (String, String, String);
-type OpenAiCacheKey = (ProviderKind, Option<String>, String, String);
+fn is_loopback_endpoint(url: Option<&str>) -> bool {
+    let Some(raw) = url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let lower = raw.to_ascii_lowercase();
+    let after_scheme = lower
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&lower);
+    let authority = after_scheme
+        .split(&['/', '?', '#'][..])
+        .next()
+        .unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn is_local_target(provider: &ProviderKind, base_url: Option<&str>) -> bool {
+    matches!(
+        provider,
+        ProviderKind::Ollama
+            | ProviderKind::LmStudio
+            | ProviderKind::Vllm
+            | ProviderKind::OpenAiCompatible
+    ) || is_loopback_endpoint(base_url)
+}
+
+/// Computes the per-turn idle LLM timeout (resets whenever stream tokens arrive).
+pub fn effective_planner_timeout(
+    provider: &ProviderKind,
+    base_url: Option<&str>,
+    configured_secs: u64,
+) -> Duration {
+    if configured_secs > 0 {
+        return Duration::from_secs(configured_secs.clamp(
+            MIN_CUSTOM_PLANNER_TIMEOUT_SECS,
+            MAX_CUSTOM_PLANNER_TIMEOUT_SECS,
+        ));
+    }
+    if is_local_target(provider, base_url) {
+        DEFAULT_LOCAL_PLANNER_TIMEOUT
+    } else {
+        DEFAULT_CLOUD_PLANNER_TIMEOUT
+    }
+}
+
+fn planner_timeout_error(timeout: Duration) -> String {
+    format!(
+        "Planner request timed out after {}s — increase LLM timeout in Settings for slow local models.",
+        timeout.as_secs()
+    )
+}
+
+type GeminiCacheKey = (String, String, String, u64);
+type AnthropicCacheKey = (String, String, String, u64);
+type OpenAiCacheKey = (ProviderKind, Option<String>, String, String, u64);
 
 fn cached_gemini_client(
     api_key: &str,
     model: &str,
     base_url: Option<&str>,
+    read_timeout: Duration,
 ) -> Result<GeminiClient, String> {
     use std::collections::HashMap;
     static CLIENT_CACHE: OnceLock<Mutex<HashMap<GeminiCacheKey, GeminiClient>>> = OnceLock::new();
@@ -332,7 +401,12 @@ fn cached_gemini_client(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let norm_url = base_url.unwrap_or("").trim().to_string();
-    let key = (api_key.to_string(), model.to_string(), norm_url.clone());
+    let key = (
+        api_key.to_string(),
+        model.to_string(),
+        norm_url.clone(),
+        read_timeout.as_secs(),
+    );
     if let Some(client) = guard.get(&key) {
         return Ok(client.clone());
     }
@@ -340,6 +414,7 @@ fn cached_gemini_client(
     if !norm_url.is_empty() {
         client = client.with_base_url(&norm_url);
     }
+    client = client.with_read_timeout(read_timeout);
     if guard.len() >= 16 {
         guard.clear();
     }
@@ -351,6 +426,7 @@ fn cached_anthropic_client(
     api_key: &str,
     model: &str,
     base_url: Option<&str>,
+    read_timeout: Duration,
 ) -> Result<AnthropicClient, String> {
     use std::collections::HashMap;
     static CLIENT_CACHE: OnceLock<Mutex<HashMap<AnthropicCacheKey, AnthropicClient>>> =
@@ -360,7 +436,12 @@ fn cached_anthropic_client(
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let norm_url = base_url.unwrap_or("").trim().to_string();
-    let key = (api_key.to_string(), model.to_string(), norm_url.clone());
+    let key = (
+        api_key.to_string(),
+        model.to_string(),
+        norm_url.clone(),
+        read_timeout.as_secs(),
+    );
     if let Some(client) = guard.get(&key) {
         return Ok(client.clone());
     }
@@ -368,6 +449,7 @@ fn cached_anthropic_client(
     if !norm_url.is_empty() {
         client = client.with_base_url(&norm_url);
     }
+    client = client.with_read_timeout(read_timeout);
     if guard.len() >= 16 {
         guard.clear();
     }
@@ -406,6 +488,7 @@ fn cached_openai_client(
     api_key: Option<&str>,
     model: &str,
     base_url: Option<&str>,
+    read_timeout: Duration,
 ) -> Result<(OpenAiCompatClient, VisionBackoff), String> {
     use std::collections::HashMap;
     static CLIENT_CACHE: OnceLock<
@@ -422,6 +505,7 @@ fn cached_openai_client(
         norm_key.clone(),
         model.to_string(),
         norm_url.clone(),
+        read_timeout.as_secs(),
     );
     if let Some(entry) = guard.get(&key) {
         return Ok(entry.clone());
@@ -430,6 +514,7 @@ fn cached_openai_client(
     if !norm_url.is_empty() {
         client = client.with_base_url(&norm_url);
     }
+    client = client.with_read_timeout(read_timeout);
     let backoff = VisionBackoff::default();
     if guard.len() >= 16 {
         guard.clear();
@@ -480,8 +565,12 @@ pub fn friendly_api_error(raw: &str) -> String {
         return "Provider rate limit (429) — wait ~15s and try again, or switch models."
             .to_string();
     }
+    if lower.contains("increase llm timeout in settings") {
+        return raw.to_string();
+    }
     if lower.contains("timed out") || lower.contains("timeout") {
-        return "Request timed out — check network and try again.".to_string();
+        return "Request timed out — check network or increase LLM timeout in Settings."
+            .to_string();
     }
     raw.to_string()
 }
@@ -494,7 +583,7 @@ pub async fn transcribe_pcm16(api_key: &str, pcm16: &[i16]) -> Result<String, St
 
 /// Initialize the local client during a pause without sending partial speech.
 pub fn prepare_transcription(api_key: &str, model: &str) {
-    let _ = cached_gemini_client(api_key, model, None);
+    let _ = cached_gemini_client(api_key, model, None, DEFAULT_CLOUD_PLANNER_TIMEOUT);
 }
 
 /// Transcribes mono 16kHz PCM16 audio into a user command using a pooled Gemini client.
@@ -525,7 +614,12 @@ async fn transcribe_once(api_key: &str, model: &str, pcm16: &[i16]) -> Result<St
         model.trim()
     };
     let wav = encode_wav_pcm16(pcm16, 16_000);
-    let client = cached_gemini_client(api_key, effective_model, None)?;
+    let client = cached_gemini_client(
+        api_key,
+        effective_model,
+        None,
+        DEFAULT_CLOUD_PLANNER_TIMEOUT,
+    )?;
     let req = GenerateContentRequest {
         contents: vec![Content {
             role: Some("user".to_string()),
@@ -870,7 +964,12 @@ impl PlannerBackend for MultiProviderPlanner {
             let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
             let max_tokens: u32 = if planner.recovery { 1024 } else { 256 };
             let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
-            let deadline = tokio::time::Instant::now() + PLANNER_TIMEOUT;
+            let idle_timeout = effective_planner_timeout(
+                &cfg.provider,
+                cfg.base_url.as_deref(),
+                cfg.request_timeout_secs,
+            );
+            let mut timed_out = false;
 
             struct LinePump {
                 buf: String,
@@ -930,8 +1029,12 @@ impl PlannerBackend for MultiProviderPlanner {
             let stream_ok = match cfg.provider {
                 ProviderKind::Gemini => {
                     if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
-                        && let Ok(client) =
-                            cached_gemini_client(key, &cfg.model, cfg.base_url.as_deref())
+                        && let Ok(client) = cached_gemini_client(
+                            key,
+                            &cfg.model,
+                            cfg.base_url.as_deref(),
+                            idle_timeout,
+                        )
                     {
                         let mut parts = vec![Part::Text {
                             text: user_prompt.clone(),
@@ -967,36 +1070,45 @@ impl PlannerBackend for MultiProviderPlanner {
                                 max_output_tokens: Some(if planner.recovery { 1024 } else { 96 }),
                             }),
                         };
-                        if let Ok(Ok((mut stream, usage_handle))) = tokio::time::timeout_at(
-                            deadline,
+                        match tokio::time::timeout(
+                            idle_timeout,
                             client.stream_generate_with_usage(&req),
                         )
                         .await
                         {
-                            loop {
-                                tokio::select! {
-                                    _ = pump.tx.closed() => break,
-                                    item = tokio::time::timeout_at(deadline, stream.next()) => {
-                                        match item {
-                                            Ok(Some(Ok(chunk))) => {
-                                                if !pump.push(&chunk).await {
+                            Ok(Ok((mut stream, usage_handle))) => {
+                                loop {
+                                    tokio::select! {
+                                        _ = pump.tx.closed() => break,
+                                        item = tokio::time::timeout(idle_timeout, stream.next()) => {
+                                            match item {
+                                                Ok(Some(Ok(chunk))) => {
+                                                    if !pump.push(&chunk).await {
+                                                        break;
+                                                    }
+                                                }
+                                                Err(_) => {
+                                                    timed_out = true;
                                                     break;
                                                 }
+                                                _ => break,
                                             }
-                                            _ => break,
                                         }
                                     }
                                 }
+                                pump.flush().await;
+                                reported_usage = usage_handle
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| *g)
+                                    .map(ReportedUsage::from);
+                                pump.emitted > 0
                             }
-                            pump.flush().await;
-                            reported_usage = usage_handle
-                                .lock()
-                                .ok()
-                                .and_then(|g| *g)
-                                .map(ReportedUsage::from);
-                            pump.emitted > 0
-                        } else {
-                            false
+                            Err(_) => {
+                                timed_out = true;
+                                false
+                            }
+                            Ok(Err(_)) => false,
                         }
                     } else {
                         false
@@ -1004,12 +1116,16 @@ impl PlannerBackend for MultiProviderPlanner {
                 }
                 ProviderKind::Anthropic => {
                     if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
-                        && let Ok(client) =
-                            cached_anthropic_client(key, &cfg.model, cfg.base_url.as_deref())
+                        && let Ok(client) = cached_anthropic_client(
+                            key,
+                            &cfg.model,
+                            cfg.base_url.as_deref(),
+                            idle_timeout,
+                        )
                     {
                         let jpeg = frame.map(|f| f.jpeg_bytes.as_ref()).unwrap_or(&[]);
-                        if let Ok(Ok((mut stream, usage_handle))) = tokio::time::timeout_at(
-                            deadline,
+                        match tokio::time::timeout(
+                            idle_timeout,
                             client.stream_with_image_with_usage(
                                 Some(&system_prompt),
                                 &user_prompt,
@@ -1019,30 +1135,39 @@ impl PlannerBackend for MultiProviderPlanner {
                         )
                         .await
                         {
-                            loop {
-                                tokio::select! {
-                                    _ = pump.tx.closed() => break,
-                                    item = tokio::time::timeout_at(deadline, stream.next()) => {
-                                        match item {
-                                            Ok(Some(Ok(chunk))) => {
-                                                if !pump.push(&chunk).await {
+                            Ok(Ok((mut stream, usage_handle))) => {
+                                loop {
+                                    tokio::select! {
+                                        _ = pump.tx.closed() => break,
+                                        item = tokio::time::timeout(idle_timeout, stream.next()) => {
+                                            match item {
+                                                Ok(Some(Ok(chunk))) => {
+                                                    if !pump.push(&chunk).await {
+                                                        break;
+                                                    }
+                                                }
+                                                Err(_) => {
+                                                    timed_out = true;
                                                     break;
                                                 }
+                                                _ => break,
                                             }
-                                            _ => break,
                                         }
                                     }
                                 }
+                                pump.flush().await;
+                                reported_usage = usage_handle
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| *g)
+                                    .map(ReportedUsage::from);
+                                pump.emitted > 0
                             }
-                            pump.flush().await;
-                            reported_usage = usage_handle
-                                .lock()
-                                .ok()
-                                .and_then(|g| *g)
-                                .map(ReportedUsage::from);
-                            pump.emitted > 0
-                        } else {
-                            false
+                            Err(_) => {
+                                timed_out = true;
+                                false
+                            }
+                            Ok(Err(_)) => false,
                         }
                     } else {
                         false
@@ -1054,6 +1179,7 @@ impl PlannerBackend for MultiProviderPlanner {
                         cfg.api_key.as_deref(),
                         &cfg.model,
                         cfg.base_url.as_deref(),
+                        idle_timeout,
                     ) {
                         let jpeg = if vision.available(std::time::Instant::now()) {
                             frame.map(|f| f.jpeg_bytes.as_ref()).unwrap_or(&[])
@@ -1069,8 +1195,8 @@ impl PlannerBackend for MultiProviderPlanner {
                         } else {
                             &user_prompt
                         };
-                        if let Ok(Ok((mut stream, usage_handle))) = tokio::time::timeout_at(
-                            deadline,
+                        match tokio::time::timeout(
+                            idle_timeout,
                             client.stream_line_with_image_with_usage(
                                 &system_prompt,
                                 prompt_for_call,
@@ -1080,31 +1206,40 @@ impl PlannerBackend for MultiProviderPlanner {
                         )
                         .await
                         {
-                            loop {
-                                tokio::select! {
-                                    _ = pump.tx.closed() => break,
-                                    item = tokio::time::timeout_at(deadline, stream.next()) => {
-                                        match item {
-                                            Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(delta)))) => {
-                                                if !pump.push(&delta).await {
+                            Ok(Ok((mut stream, usage_handle))) => {
+                                loop {
+                                    tokio::select! {
+                                        _ = pump.tx.closed() => break,
+                                        item = tokio::time::timeout(idle_timeout, stream.next()) => {
+                                            match item {
+                                                Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(delta)))) => {
+                                                    if !pump.push(&delta).await {
+                                                        break;
+                                                    }
+                                                }
+                                                Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(_)))) => {}
+                                                Err(_) => {
+                                                    timed_out = true;
                                                     break;
                                                 }
+                                                _ => break,
                                             }
-                                            Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(_)))) => {}
-                                            _ => break,
                                         }
                                     }
                                 }
+                                pump.flush().await;
+                                reported_usage = usage_handle
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| *g)
+                                    .map(ReportedUsage::from);
+                                pump.emitted > 0
                             }
-                            pump.flush().await;
-                            reported_usage = usage_handle
-                                .lock()
-                                .ok()
-                                .and_then(|g| *g)
-                                .map(ReportedUsage::from);
-                            pump.emitted > 0
-                        } else {
-                            false
+                            Err(_) => {
+                                timed_out = true;
+                                false
+                            }
+                            Ok(Err(_)) => false,
                         }
                     } else {
                         false
@@ -1122,6 +1257,11 @@ impl PlannerBackend for MultiProviderPlanner {
                     included_image,
                     reported_usage,
                 );
+                return;
+            }
+
+            if timed_out {
+                let _ = tx.send(Err(planner_timeout_error(idle_timeout))).await;
                 return;
             }
 
@@ -1169,6 +1309,11 @@ impl PlannerBackend for MultiProviderPlanner {
 
         let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
         let max_tokens: u32 = if self.recovery { 1024 } else { 256 };
+        let idle_timeout = effective_planner_timeout(
+            &cfg.provider,
+            cfg.base_url.as_deref(),
+            cfg.request_timeout_secs,
+        );
         let mut reported_usage: Option<ReportedUsage> = None;
         let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
         let raw = match cfg.provider {
@@ -1178,7 +1323,8 @@ impl PlannerBackend for MultiProviderPlanner {
                     .as_deref()
                     .filter(|k| !k.trim().is_empty())
                     .ok_or_else(|| "Gemini API key not configured".to_string())?;
-                let client = cached_gemini_client(key, &cfg.model, cfg.base_url.as_deref())?;
+                let client =
+                    cached_gemini_client(key, &cfg.model, cfg.base_url.as_deref(), idle_timeout)?;
 
                 let mut parts = vec![Part::Text {
                     text: user_prompt.clone(),
@@ -1220,23 +1366,47 @@ impl PlannerBackend for MultiProviderPlanner {
                 let mut stream_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
                 let mut last_err: Option<String> = None;
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
-                    let streamed = tokio::time::timeout(PLANNER_TIMEOUT, async {
-                        let (mut stream, usage_handle) = client
-                            .stream_generate_with_usage(&req)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let mut text = String::new();
-                        while let Some(chunk) = stream.next().await {
-                            text.push_str(&chunk.map_err(|e| e.to_string())?);
-                            if should_stop_sse_early(&text) {
-                                break;
+                    let streamed: Result<
+                        (String, Option<zerodrag_llm::gemini::GeminiUsage>),
+                        String,
+                    > = match tokio::time::timeout(
+                        idle_timeout,
+                        client.stream_generate_with_usage(&req),
+                    )
+                    .await
+                    {
+                        Ok(Ok((mut stream, usage_handle))) => {
+                            let mut text = String::new();
+                            let mut err_opt = None;
+                            loop {
+                                match tokio::time::timeout(idle_timeout, stream.next()).await {
+                                    Ok(Some(Ok(chunk))) => {
+                                        text.push_str(&chunk);
+                                        if should_stop_sse_early(&text) {
+                                            break;
+                                        }
+                                    }
+                                    Ok(Some(Err(e))) => {
+                                        err_opt = Some(e.to_string());
+                                        break;
+                                    }
+                                    Ok(None) => break,
+                                    Err(_) => {
+                                        err_opt = Some(planner_timeout_error(idle_timeout));
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(err) = err_opt {
+                                Err(err)
+                            } else {
+                                let u = usage_handle.lock().ok().and_then(|g| *g);
+                                Ok((text, u))
                             }
                         }
-                        let u = usage_handle.lock().ok().and_then(|g| *g);
-                        Ok::<(String, Option<zerodrag_llm::gemini::GeminiUsage>), String>((text, u))
-                    })
-                    .await
-                    .unwrap_or_else(|_| Err("Gemini planner timed out".to_string()));
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err(planner_timeout_error(idle_timeout)),
+                    };
 
                     match streamed {
                         Ok((text, u)) if !text.trim().is_empty() => {
@@ -1279,15 +1449,14 @@ impl PlannerBackend for MultiProviderPlanner {
                         store: Some(false),
                         generation_config: None,
                     };
-                    tokio::time::timeout(
-                        PLANNER_TIMEOUT,
-                        client.create_interaction(&interaction_req),
-                    )
-                    .await
-                    .map_err(|_| {
-                        friendly_api_error(&format!("{stream_err} (interactions: timed out)"))
-                    })?
-                    .map_err(|e| friendly_api_error(&format!("{stream_err} (interactions: {e})")))?
+                    tokio::time::timeout(idle_timeout, client.create_interaction(&interaction_req))
+                        .await
+                        .map_err(|_| {
+                            friendly_api_error(&format!("{stream_err} (interactions: timed out)"))
+                        })?
+                        .map_err(|e| {
+                            friendly_api_error(&format!("{stream_err} (interactions: {e})"))
+                        })?
                 }
             }
             ProviderKind::Anthropic => {
@@ -1296,13 +1465,18 @@ impl PlannerBackend for MultiProviderPlanner {
                     .as_deref()
                     .filter(|k| !k.trim().is_empty())
                     .ok_or_else(|| "Anthropic API key not configured".to_string())?;
-                let client = cached_anthropic_client(key, &cfg.model, cfg.base_url.as_deref())?;
+                let client = cached_anthropic_client(
+                    key,
+                    &cfg.model,
+                    cfg.base_url.as_deref(),
+                    idle_timeout,
+                )?;
                 let mut last_err: Option<String> = None;
                 let mut out: Option<String> = None;
                 let text_only_prompt = build_user_prompt(goal, None, ui_summary, &hints_block);
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
-                    let fut = async {
-                        let (mut stream, usage_handle) = if let Some(f) = frame
+                    let opened = tokio::time::timeout(idle_timeout, async {
+                        if let Some(f) = frame
                             && !f.jpeg_bytes.is_empty()
                         {
                             client
@@ -1312,7 +1486,7 @@ impl PlannerBackend for MultiProviderPlanner {
                                     &f.jpeg_bytes,
                                     max_tokens,
                                 )
-                                .await?
+                                .await
                         } else {
                             client
                                 .stream_with_image_with_usage(
@@ -1321,39 +1495,60 @@ impl PlannerBackend for MultiProviderPlanner {
                                     &[],
                                     max_tokens,
                                 )
-                                .await?
-                        };
-                        let mut text = String::new();
-                        while let Some(chunk) = stream.next().await {
-                            text.push_str(&chunk?);
-                            if should_stop_sse_early(&text) {
-                                break;
+                                .await
+                        }
+                    })
+                    .await;
+                    let streamed: Result<
+                        (String, Option<zerodrag_llm::anthropic::AnthropicUsage>),
+                        String,
+                    > = match opened {
+                        Ok(Ok((mut stream, usage_handle))) => {
+                            let mut text = String::new();
+                            let mut err_opt = None;
+                            loop {
+                                match tokio::time::timeout(idle_timeout, stream.next()).await {
+                                    Ok(Some(Ok(chunk))) => {
+                                        text.push_str(&chunk);
+                                        if should_stop_sse_early(&text) {
+                                            break;
+                                        }
+                                    }
+                                    Ok(Some(Err(e))) => {
+                                        err_opt = Some(e.to_string());
+                                        break;
+                                    }
+                                    Ok(None) => break,
+                                    Err(_) => {
+                                        err_opt = Some(planner_timeout_error(idle_timeout));
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(err) = err_opt {
+                                Err(err)
+                            } else {
+                                let u = usage_handle.lock().ok().and_then(|g| *g);
+                                Ok((text, u))
                             }
                         }
-                        let u = usage_handle.lock().ok().and_then(|g| *g);
-                        Ok::<
-                            (String, Option<zerodrag_llm::anthropic::AnthropicUsage>),
-                            zerodrag_llm::ProviderError,
-                        >((text, u))
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err(planner_timeout_error(idle_timeout)),
                     };
-                    match tokio::time::timeout(PLANNER_TIMEOUT, fut).await {
-                        Ok(Ok((text, u))) if !text.trim().is_empty() => {
+                    match streamed {
+                        Ok((text, u)) if !text.trim().is_empty() => {
                             reported_usage = u.map(ReportedUsage::from);
                             out = Some(text);
                             break;
                         }
-                        Ok(Ok(_)) => {
+                        Ok(_) => {
                             last_err = Some("Anthropic planner returned empty output".to_string());
                         }
-                        Ok(Err(err)) => {
-                            let msg = err.to_string();
+                        Err(msg) => {
                             if permanent_planner_error(&msg) {
                                 return Err(friendly_api_error(&msg));
                             }
                             last_err = Some(msg);
-                        }
-                        Err(_) => {
-                            last_err = Some("Anthropic planner timed out".to_string());
                         }
                     }
                     if attempt + 1 < PLANNER_MAX_ATTEMPTS {
@@ -1367,18 +1562,13 @@ impl PlannerBackend for MultiProviderPlanner {
                 })?
             }
             other => {
-                let is_local_provider = matches!(
-                    other,
-                    ProviderKind::Ollama
-                        | ProviderKind::LmStudio
-                        | ProviderKind::Vllm
-                        | ProviderKind::OpenAiCompatible
-                );
+                let is_local_provider = is_local_target(&other, cfg.base_url.as_deref());
                 let (client, vision) = cached_openai_client(
                     other,
                     cfg.api_key.as_deref(),
                     &cfg.model,
                     cfg.base_url.as_deref(),
+                    idle_timeout,
                 )?;
                 let mut last_err: Option<String> = None;
                 let mut out: Option<String> = None;
@@ -1391,49 +1581,65 @@ impl PlannerBackend for MultiProviderPlanner {
                         .map(|f| f.jpeg_bytes.as_ref());
 
                     if let Some(jpeg) = image_bytes {
-                        let image_fut = async {
-                            let (mut stream, usage_handle) = client
-                                .stream_line_with_image_with_usage(
-                                    &system_prompt,
-                                    &user_prompt,
-                                    jpeg,
-                                    max_tokens,
-                                )
-                                .await?;
-                            let mut text = String::new();
-                            while let Some(ev) = stream.next().await {
-                                match ev? {
-                                    zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(
-                                        delta,
-                                    ) => {
-                                        text.push_str(&delta);
-                                        if should_stop_sse_early(&text) {
+                        let opened = tokio::time::timeout(
+                            idle_timeout,
+                            client.stream_line_with_image_with_usage(
+                                &system_prompt,
+                                &user_prompt,
+                                jpeg,
+                                max_tokens,
+                            ),
+                        )
+                        .await;
+                        let image_res: Result<
+                            (String, Option<zerodrag_llm::openai_compat::OpenAiUsage>),
+                            Result<zerodrag_llm::ProviderError, ()>,
+                        > = match opened {
+                            Ok(Ok((mut stream, usage_handle))) => {
+                                let mut text = String::new();
+                                let mut stream_err = None;
+                                loop {
+                                    match tokio::time::timeout(idle_timeout, stream.next()).await {
+                                        Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(delta)))) => {
+                                            text.push_str(&delta);
+                                            if should_stop_sse_early(&text) {
+                                                break;
+                                            }
+                                        }
+                                        Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::Done))) => break,
+                                        Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(_)))) => {}
+                                        Ok(Some(Err(e))) => {
+                                            stream_err = Some(Ok(e));
+                                            break;
+                                        }
+                                        Ok(None) => break,
+                                        Err(_) => {
+                                            stream_err = Some(Err(()));
                                             break;
                                         }
                                     }
-                                    zerodrag_llm::openai_compat::SseChunkEvent::Done => break,
-                                    zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(
-                                        _,
-                                    ) => {}
+                                }
+                                if let Some(err) = stream_err {
+                                    Err(err)
+                                } else {
+                                    let u = usage_handle.lock().ok().and_then(|g| *g);
+                                    Ok((text.trim().to_string(), u))
                                 }
                             }
-                            let u = usage_handle.lock().ok().and_then(|g| *g);
-                            Ok::<
-                                (String, Option<zerodrag_llm::openai_compat::OpenAiUsage>),
-                                zerodrag_llm::ProviderError,
-                            >((text.trim().to_string(), u))
+                            Ok(Err(e)) => Err(Ok(e)),
+                            Err(_) => Err(Err(())),
                         };
-                        match tokio::time::timeout(PLANNER_TIMEOUT, image_fut).await {
-                            Ok(Ok((text, u))) if !text.trim().is_empty() => {
+                        match image_res {
+                            Ok((text, u)) if !text.trim().is_empty() => {
                                 included_image = true;
                                 reported_usage = u.map(ReportedUsage::from);
                                 out = Some(text);
                                 break;
                             }
-                            Ok(Ok(_)) => {
+                            Ok(_) => {
                                 last_err = Some("Planner returned empty output".to_string());
                             }
-                            Ok(Err(err))
+                            Err(Ok(err))
                                 if is_image_url_rejected(&err.to_string(), is_local_provider) =>
                             {
                                 fell_back_from_image = true;
@@ -1453,54 +1659,74 @@ impl PlannerBackend for MultiProviderPlanner {
                                     vision.rejected(std::time::Instant::now());
                                 }
                             }
-                            Ok(Err(err)) => {
+                            Err(Ok(err)) => {
                                 let msg = err.to_string();
                                 if permanent_planner_error(&msg) {
                                     return Err(friendly_api_error(&msg));
                                 }
                                 last_err = Some(msg);
                             }
-                            Err(_) => {
-                                last_err = Some("Planner request timed out".to_string());
+                            Err(Err(())) => {
+                                let msg = planner_timeout_error(idle_timeout);
+                                if is_local_provider {
+                                    return Err(msg);
+                                }
+                                last_err = Some(msg);
                             }
                         }
                     }
 
                     if image_bytes.is_none() || fell_back_from_image {
-                        let text_fut = async {
-                            let (mut stream, usage_handle) = client
-                                .stream_line_with_image_with_usage(
-                                    &system_prompt,
-                                    &text_user_prompt,
-                                    &[],
-                                    max_tokens,
-                                )
-                                .await?;
-                            let mut text = String::new();
-                            while let Some(ev) = stream.next().await {
-                                match ev? {
-                                    zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(
-                                        delta,
-                                    ) => {
-                                        text.push_str(&delta);
-                                        if should_stop_sse_early(&text) {
+                        let opened = tokio::time::timeout(
+                            idle_timeout,
+                            client.stream_line_with_image_with_usage(
+                                &system_prompt,
+                                &text_user_prompt,
+                                &[],
+                                max_tokens,
+                            ),
+                        )
+                        .await;
+                        let text_res: Result<
+                            (String, Option<zerodrag_llm::openai_compat::OpenAiUsage>),
+                            Result<zerodrag_llm::ProviderError, ()>,
+                        > = match opened {
+                            Ok(Ok((mut stream, usage_handle))) => {
+                                let mut text = String::new();
+                                let mut stream_err = None;
+                                loop {
+                                    match tokio::time::timeout(idle_timeout, stream.next()).await {
+                                        Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ContentDelta(delta)))) => {
+                                            text.push_str(&delta);
+                                            if should_stop_sse_early(&text) {
+                                                break;
+                                            }
+                                        }
+                                        Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::Done))) => break,
+                                        Ok(Some(Ok(zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(_)))) => {}
+                                        Ok(Some(Err(e))) => {
+                                            stream_err = Some(Ok(e));
+                                            break;
+                                        }
+                                        Ok(None) => break,
+                                        Err(_) => {
+                                            stream_err = Some(Err(()));
                                             break;
                                         }
                                     }
-                                    zerodrag_llm::openai_compat::SseChunkEvent::Done => break,
-                                    zerodrag_llm::openai_compat::SseChunkEvent::ReasoningDelta(
-                                        _,
-                                    ) => {}
+                                }
+                                if let Some(err) = stream_err {
+                                    Err(err)
+                                } else {
+                                    let u = usage_handle.lock().ok().and_then(|g| *g);
+                                    Ok((text.trim().to_string(), u))
                                 }
                             }
-                            let u = usage_handle.lock().ok().and_then(|g| *g);
-                            Ok::<
-                                (String, Option<zerodrag_llm::openai_compat::OpenAiUsage>),
-                                zerodrag_llm::ProviderError,
-                            >((text.trim().to_string(), u))
+                            Ok(Err(e)) => Err(Ok(e)),
+                            Err(_) => Err(Err(())),
                         };
-                        match tokio::time::timeout(PLANNER_TIMEOUT, text_fut).await {
-                            Ok(Ok((text, u))) => {
+                        match text_res {
+                            Ok((text, u)) => {
                                 // If a local server returned 500 with an image but succeeded text-only,
                                 // back off vision for 300s so we don't keep triggering 500s every turn.
                                 if fell_back_from_image {
@@ -1514,15 +1740,19 @@ impl PlannerBackend for MultiProviderPlanner {
                                 }
                                 last_err = Some("Planner returned empty output".to_string());
                             }
-                            Ok(Err(err)) => {
+                            Err(Ok(err)) => {
                                 let msg = err.to_string();
                                 if permanent_planner_error(&msg) {
                                     return Err(friendly_api_error(&msg));
                                 }
                                 last_err = Some(msg);
                             }
-                            Err(_) => {
-                                last_err = Some("Planner request timed out".to_string());
+                            Err(Err(())) => {
+                                let msg = planner_timeout_error(idle_timeout);
+                                if is_local_provider {
+                                    return Err(msg);
+                                }
+                                last_err = Some(msg);
                             }
                         }
                     }
@@ -1824,5 +2054,56 @@ mod tests {
                 cached_tokens: 128,
             }
         );
+    }
+
+    #[test]
+    fn effective_planner_timeout_distinguishes_cloud_local_and_custom() {
+        assert_eq!(
+            effective_planner_timeout(&ProviderKind::Gemini, None, 0),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            effective_planner_timeout(&ProviderKind::OpenAi, None, 0),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            effective_planner_timeout(&ProviderKind::Ollama, None, 0),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            effective_planner_timeout(
+                &ProviderKind::OpenAiCompatible,
+                Some("http://127.0.0.1:8080/v1"),
+                0
+            ),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            effective_planner_timeout(&ProviderKind::OpenAi, Some("http://localhost:8000/v1"), 0),
+            Duration::from_secs(180)
+        );
+        assert_eq!(
+            effective_planner_timeout(&ProviderKind::Ollama, None, 600),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            effective_planner_timeout(&ProviderKind::Gemini, None, 2),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            effective_planner_timeout(&ProviderKind::Ollama, None, 9999),
+            Duration::from_secs(3600)
+        );
+    }
+
+    #[test]
+    fn friendly_timeout_error_preserves_custom_seconds_and_hints_settings() {
+        let detailed = planner_timeout_error(Duration::from_secs(180));
+        assert_eq!(friendly_api_error(&detailed), detailed);
+        assert!(detailed.contains("180s"));
+        assert!(detailed.contains("Settings"));
+
+        let generic = friendly_api_error("operation timed out");
+        assert!(generic.contains("LLM timeout in Settings"));
     }
 }

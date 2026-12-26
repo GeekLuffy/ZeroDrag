@@ -463,6 +463,14 @@
                   </div>
                   <input id="cfgMaxAgentSteps" class="setting-num" type="number" min="1" max="100" step="1" />
                 </div>
+
+                <div class="setting-row">
+                  <div class="setting-meta">
+                    <div class="setting-title">LLM timeout (seconds)</div>
+                    <div class="setting-desc">Idle wait for model response (0 = auto: 30s cloud, 180s local). Resets automatically while tokens stream.</div>
+                  </div>
+                  <input id="cfgLlmTimeoutSecs" class="setting-num" type="number" min="0" max="3600" step="10" />
+                </div>
               </div>
 
               <div class="setting-section-title">Local Permissions</div>

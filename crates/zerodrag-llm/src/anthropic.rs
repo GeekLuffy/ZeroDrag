@@ -247,6 +247,29 @@ struct StreamErrorDetail {
     message: Option<String>,
 }
 
+fn is_loopback_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("http://localhost")
+        || lower.starts_with("http://[::1]")
+}
+
+fn build_anthropic_http(
+    base_url: &str,
+    api_key: &str,
+    read_timeout: Duration,
+) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(read_timeout);
+    if is_loopback_url(base_url) {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))
+}
+
 /// Anthropic Claude Messages + Computer Use REST SSE client.
 #[derive(Debug, Clone)]
 pub struct AnthropicClient {
@@ -255,6 +278,7 @@ pub struct AnthropicClient {
     base_url: String,
     model: String,
     anthropic_beta: Option<String>,
+    read_timeout: Duration,
 }
 
 impl AnthropicClient {
@@ -267,11 +291,8 @@ impl AnthropicClient {
             return Err(ProviderError::MissingKey("Anthropic".to_string()));
         }
 
-        let http = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), &api_key)))?;
+        let read_timeout = Duration::from_secs(60);
+        let http = build_anthropic_http(DEFAULT_ANTHROPIC_BASE_URL, &api_key, read_timeout)?;
 
         Ok(Self {
             http,
@@ -279,21 +300,25 @@ impl AnthropicClient {
             base_url: DEFAULT_ANTHROPIC_BASE_URL.to_string(),
             model: model.into(),
             anthropic_beta: None,
+            read_timeout,
         })
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.base_url = base_url.into().trim_end_matches('/').to_string();
-        let lower = self.base_url.to_ascii_lowercase();
-        if (lower.starts_with("http://127.0.0.1")
-            || lower.starts_with("http://localhost")
-            || lower.starts_with("http://[::1]"))
-            && let Ok(http) = reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(60))
-                .no_proxy()
-                .build()
+        if is_loopback_url(&self.base_url)
+            && let Ok(http) = build_anthropic_http(&self.base_url, &self.api_key, self.read_timeout)
         {
+            self.http = http;
+        }
+        self
+    }
+
+    /// Sets the idle read timeout (resets whenever response bytes arrive).
+    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
+        let timeout = timeout.max(Duration::from_secs(1));
+        self.read_timeout = timeout;
+        if let Ok(http) = build_anthropic_http(&self.base_url, &self.api_key, timeout) {
             self.http = http;
         }
         self

@@ -19,6 +19,9 @@ pub struct UserConfig {
     pub post_action_cooldown_ms: u64,
     pub max_agent_steps: usize,
     pub step_delay_ms: u64,
+    /// Idle LLM timeout in seconds (`0` = auto: 30s cloud, 180s local; `10..=3600` = custom).
+    #[serde(default)]
+    pub llm_timeout_secs: u64,
     pub custom_aliases: BTreeMap<String, String>,
     pub app_notes: BTreeMap<String, String>,
     pub live_voice_enabled: bool,
@@ -50,6 +53,7 @@ impl Default for UserConfig {
             post_action_cooldown_ms: 650,
             max_agent_steps: 20,
             step_delay_ms: 80,
+            llm_timeout_secs: 0,
             custom_aliases: BTreeMap::new(),
             app_notes: BTreeMap::new(),
             live_voice_enabled: false,
@@ -258,6 +262,9 @@ fn normalize(mut cfg: UserConfig) -> UserConfig {
     cfg.barge_in_speech_ms = cfg.barge_in_speech_ms.clamp(100, 3000);
     cfg.max_agent_steps = cfg.max_agent_steps.clamp(1, 100);
     cfg.step_delay_ms = cfg.step_delay_ms.min(5000);
+    if cfg.llm_timeout_secs != 0 {
+        cfg.llm_timeout_secs = cfg.llm_timeout_secs.clamp(10, 3600);
+    }
     cfg.post_action_cooldown_ms = cfg.post_action_cooldown_ms.min(10000);
     if cfg.live_model.trim().is_empty() {
         cfg.live_model = UserConfig::default().live_model;
@@ -451,6 +458,7 @@ mod tests {
         assert_eq!(cfg.post_action_cooldown_ms, 650);
         assert_eq!(cfg.max_agent_steps, 20);
         assert_eq!(cfg.step_delay_ms, 80);
+        assert_eq!(cfg.llm_timeout_secs, 0);
         assert!(cfg.custom_aliases.is_empty());
         assert!(!cfg.live_voice_enabled);
         assert_eq!(cfg.live_model, "gemini-live-duplex-1");
@@ -552,6 +560,7 @@ mod tests {
             post_action_cooldown_ms: 800,
             max_agent_steps: 12,
             step_delay_ms: 250,
+            llm_timeout_secs: 300,
             custom_aliases: BTreeMap::new(),
             app_notes: BTreeMap::new(),
             live_voice_enabled: true,
@@ -603,5 +612,26 @@ mod tests {
         assert!(hit.contains("Sign drafts with Best, Owais"));
         assert!(!hit.contains("Spotify"));
         assert_eq!(format_app_note_context(&notes, "Notepad"), None);
+    }
+
+    #[test]
+    fn llm_timeout_secs_normalizes_auto_and_clamps_custom_bounds() {
+        let low = normalize(UserConfig {
+            llm_timeout_secs: 3,
+            ..UserConfig::default()
+        });
+        assert_eq!(low.llm_timeout_secs, 10);
+
+        let high = normalize(UserConfig {
+            llm_timeout_secs: 99_999,
+            ..UserConfig::default()
+        });
+        assert_eq!(high.llm_timeout_secs, 3600);
+
+        let auto = normalize(UserConfig {
+            llm_timeout_secs: 0,
+            ..UserConfig::default()
+        });
+        assert_eq!(auto.llm_timeout_secs, 0);
     }
 }

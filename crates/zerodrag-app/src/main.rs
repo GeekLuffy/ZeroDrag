@@ -270,8 +270,11 @@ fn get_user_config() -> crate::config::UserConfig {
 }
 
 #[tauri::command]
-async fn save_user_config(mut config: crate::config::UserConfig) -> Result<(), String> {
-    blocking(move || {
+async fn save_user_config(
+    mut config: crate::config::UserConfig,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let saved_timeout = blocking(move || {
         config::update_config(|saved| {
             config.model_provider = saved.model_provider.clone();
             config.fast_model = saved.fast_model.clone();
@@ -281,9 +284,12 @@ async fn save_user_config(mut config: crate::config::UserConfig) -> Result<(), S
             *saved = config.clone();
         })?;
         zerodrag_core::set_active_permission_mode(config.permission_mode);
-        crate::config::set_auto_startup(config.auto_startup)
+        crate::config::set_auto_startup(config.auto_startup)?;
+        Ok(config::load_user_config().llm_timeout_secs)
     })
-    .await
+    .await?;
+    state.planner_config.write().await.request_timeout_secs = saved_timeout;
+    Ok(())
 }
 
 #[tauri::command]
@@ -638,6 +644,7 @@ fn select_model_settings(
         base_url,
         smart_fallback_model: smart.unwrap_or_default().trim().to_owned(),
         api_key: None,
+        request_timeout_secs: 0,
     })
 }
 
@@ -687,6 +694,7 @@ async fn select_provider_model(
             saved.fast_model = next.model.clone();
             saved.smart_fallback_model = next.smart_fallback_model.clone();
             saved.base_url = next.base_url.clone();
+            next.request_timeout_secs = saved.llm_timeout_secs;
         })?;
         Ok(next)
     })
@@ -1002,6 +1010,7 @@ fn run_headless_demo(goal: String) {
             smart_fallback_model: String::new(),
             api_key: Some(api_key),
             base_url: None,
+            request_timeout_secs: config::load_user_config().llm_timeout_secs,
         }));
         let (tx, mut rx) = mpsc::channel::<AgentEvent>(16);
 
@@ -1039,6 +1048,7 @@ fn run_gui() {
         provider,
         api_key: initial_key,
         base_url: saved.base_url,
+        request_timeout_secs: saved.llm_timeout_secs,
     }));
 
     let (ui_tx, ui_rx) = std::sync::mpsc::channel::<UiEvent>();
