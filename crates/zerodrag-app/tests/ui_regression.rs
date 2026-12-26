@@ -383,6 +383,8 @@ fn theme_studio_accents_typography_and_island_sync_are_wired() {
     assert!(app_js.contains("sync_island_appearance"));
     assert!(island_html.contains("borderShimmer"));
     assert!(island_html.contains("[data-size=\"compact\"]"));
+    assert!(island_html.contains("[data-size=\"mini\"]"));
+    assert!(html.contains("data-island-size=\"mini\""));
     assert!(island_js.contains("zerodrag://island-appearance"));
 }
 

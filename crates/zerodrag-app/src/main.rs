@@ -297,10 +297,10 @@ fn get_user_config() -> crate::config::UserConfig {
 }
 
 fn position_island_window(island: &tauri::WebviewWindow, position: &str, size: &str) {
-    let (logical_w, logical_h) = if size == "compact" {
-        (320.0_f64, 44.0_f64)
-    } else {
-        (420.0_f64, 56.0_f64)
+    let (logical_w, logical_h) = match size {
+        "mini" => (212.0_f64, 34.0_f64),
+        "compact" => (296.0_f64, 42.0_f64),
+        _ => (420.0_f64, 56.0_f64),
     };
     let _ = island.set_size(tauri::LogicalSize::new(logical_w, logical_h));
     let mon = island
