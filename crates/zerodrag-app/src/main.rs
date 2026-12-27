@@ -116,7 +116,7 @@ fn provider_vault_id(kind: &ProviderKind) -> &'static str {
 
 fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
     match kind {
-        ProviderKind::Gemini => vec![DEFAULT_GEMINI_MODEL, "gemini-3.6-flash"],
+        ProviderKind::Gemini => vec![DEFAULT_GEMINI_MODEL, "gemini-3.6-flash", "gemini-3.8-flash"],
         ProviderKind::OpenAi => vec!["gpt-4.1-mini", "gpt-4.1"],
         ProviderKind::Anthropic => vec!["claude-haiku-5-5", "claude-sonnet-5-6"],
         ProviderKind::DeepSeek => vec!["deepseek-chat", "deepseek-reasoner"],

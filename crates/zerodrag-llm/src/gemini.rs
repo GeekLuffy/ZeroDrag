@@ -17,8 +17,10 @@ use crate::{ModelProvider, ProviderError, ProviderKind};
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.5-flash-lite";
-pub const SUPPORTED_GEMINI_MODELS: [&str; 6] = [
+pub const SUPPORTED_GEMINI_MODELS: [&str; 8] = [
     "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
     "gemini-4-hydrogen",
     "gemini-4-carbon",
     "gemini-4-neon",
@@ -234,27 +236,52 @@ pub enum PlannerThinking {
     },
 }
 
+/// Returns `true` only for Gemini 3.x models known to accept `thinkingLevel: "minimal"`.
+/// Newer models (e.g. `gemini-3.8-flash`, `gemini-4-*`) reject `"minimal"` with HTTP 400.
+fn supports_minimal_thinking(id: &str) -> bool {
+    id.starts_with("gemini-3.5-flash-lite")
+        || id.starts_with("gemini-3.1-flash-lite")
+        || id.starts_with("gemini-3.0-flash")
+        || id.starts_with("gemini-3-flash")
+}
+
 pub fn fast_thinking(model: &str) -> Option<PlannerThinking> {
-    let id = model.trim_start_matches("models/");
+    let id = model
+        .trim()
+        .trim_start_matches("models/")
+        .to_ascii_lowercase();
     if id.starts_with("gemini-2.5-flash") {
         return Some(PlannerThinking::Budget { budget: 0 });
     }
     if id.starts_with("gemini-3") || id.starts_with("gemini-4") {
+        let level = if supports_minimal_thinking(&id) {
+            "minimal"
+        } else {
+            "low"
+        };
         return Some(PlannerThinking::Level {
-            level: "minimal".into(),
+            level: level.into(),
         });
     }
     None
 }
 
 pub fn recovery_thinking(model: &str) -> Option<PlannerThinking> {
-    let id = model.trim_start_matches("models/");
+    let id = model
+        .trim()
+        .trim_start_matches("models/")
+        .to_ascii_lowercase();
     if id.starts_with("gemini-2.5-flash") {
         return Some(PlannerThinking::Budget { budget: 512 });
     }
     if id.starts_with("gemini-3") || id.starts_with("gemini-4") {
+        let level = if supports_minimal_thinking(&id) {
+            "low"
+        } else {
+            "medium"
+        };
         return Some(PlannerThinking::Level {
-            level: "low".into(),
+            level: level.into(),
         });
     }
     None
@@ -268,6 +295,27 @@ fn planner_thinking_wire_format() {
             DEFAULT_GEMINI_MODEL,
             serde_json::json!({"thinkingLevel":"minimal"}),
         ),
+        (
+            "models/gemini-3.5-flash-lite",
+            serde_json::json!({"thinkingLevel":"minimal"}),
+        ),
+        (
+            "gemini-3.6-flash",
+            serde_json::json!({"thinkingLevel":"low"}),
+        ),
+        (
+            "gemini-3.8-flash",
+            serde_json::json!({"thinkingLevel":"low"}),
+        ),
+        (
+            "gemini-4-hydrogen",
+            serde_json::json!({"thinkingLevel":"low"}),
+        ),
+        (
+            "gemini-4-carbon",
+            serde_json::json!({"thinkingLevel":"low"}),
+        ),
+        ("gemini-4-neon", serde_json::json!({"thinkingLevel":"low"})),
     ] {
         let cfg = GenerationConfig {
             thinking_config: fast_thinking(model),
@@ -276,9 +324,28 @@ fn planner_thinking_wire_format() {
         };
         assert_eq!(
             serde_json::to_value(cfg).unwrap()["thinkingConfig"],
-            expected
+            expected,
+            "model={model}"
         );
     }
+    assert_eq!(
+        recovery_thinking("gemini-3.8-flash"),
+        Some(PlannerThinking::Level {
+            level: "medium".into()
+        })
+    );
+    assert_eq!(
+        recovery_thinking("gemini-4-carbon"),
+        Some(PlannerThinking::Level {
+            level: "medium".into()
+        })
+    );
+    assert_eq!(
+        recovery_thinking("gemini-3.5-flash-lite"),
+        Some(PlannerThinking::Level {
+            level: "low".into()
+        })
+    );
     assert!(fast_thinking("gemini-2.5-pro").is_none());
 }
 

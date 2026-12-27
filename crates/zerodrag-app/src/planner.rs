@@ -723,6 +723,17 @@ impl VisionBackoff {
     }
 }
 
+fn is_thinking_config_rejected(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    (lower.contains("400") || lower.contains("422") || lower.contains("invalid argument"))
+        && (lower.contains("thinking_level")
+            || lower.contains("thinkinglevel")
+            || lower.contains("thinking_budget")
+            || lower.contains("thinkingbudget")
+            || lower.contains("thinkingconfig")
+            || lower.contains("thinking config"))
+}
+
 fn permanent_planner_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("quota")
@@ -1691,7 +1702,7 @@ impl PlannerBackend for MultiProviderPlanner {
                     });
                 }
 
-                let req = GenerateContentRequest {
+                let mut req = GenerateContentRequest {
                     contents: vec![Content {
                         role: Some("user".to_string()),
                         parts,
@@ -1776,6 +1787,14 @@ impl PlannerBackend for MultiProviderPlanner {
                             last_err = Some("planner returned empty output".to_string());
                         }
                         Err(err) => {
+                            if is_thinking_config_rejected(&err)
+                                && let Some(gc) = req.generation_config.as_mut()
+                                && gc.thinking_config.is_some()
+                            {
+                                gc.thinking_config = None;
+                                last_err = Some(err);
+                                continue;
+                            }
                             if permanent_planner_error(&err) {
                                 return Err(friendly_api_error(&err));
                             }
@@ -2603,6 +2622,20 @@ mod tests {
         assert!(!should_redact_secrets(
             &ProviderKind::OpenAi,
             Some("http://localhost:8000/v1")
+        ));
+    }
+
+    #[test]
+    fn thinking_config_rejection_triggers_fallback() {
+        assert!(is_thinking_config_rejected(
+            "Gemini HTTP 400 Bad Request: thinking_level MINIMAL is not supported for this model"
+        ));
+        assert!(is_thinking_config_rejected(
+            "HTTP 400: invalid thinkingBudget parameter"
+        ));
+        assert!(!is_thinking_config_rejected("Gemini HTTP 401 Unauthorized"));
+        assert!(!is_thinking_config_rejected(
+            "Gemini HTTP 400: invalid image"
         ));
     }
 
