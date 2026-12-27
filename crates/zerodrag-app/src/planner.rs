@@ -347,6 +347,8 @@ const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(9);
 
 const DEFAULT_CLOUD_PLANNER_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_LOCAL_PLANNER_TIMEOUT: Duration = Duration::from_secs(180);
+const GEMINI_TTFT_FAILOVER_TIMEOUT: Duration = Duration::from_secs(12);
+const GEMINI_OVERLOAD_COOLDOWN: Duration = Duration::from_secs(90);
 const MIN_CUSTOM_PLANNER_TIMEOUT_SECS: u64 = 10;
 const MAX_CUSTOM_PLANNER_TIMEOUT_SECS: u64 = 3600;
 const PLANNER_MAX_ATTEMPTS: usize = 2;
@@ -827,6 +829,71 @@ pub fn is_overloaded_error(msg: &str) -> bool {
         || lower.contains("unavailable")
         || lower.contains("high demand")
         || lower.contains("overloaded")
+}
+
+fn gemini_cooldown_map() -> &'static Mutex<std::collections::HashMap<String, std::time::Instant>> {
+    static COOLDOWNS: OnceLock<Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+        OnceLock::new();
+    COOLDOWNS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn mark_gemini_model_overloaded(model: &str) {
+    let key = model.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = gemini_cooldown_map().lock() {
+        map.insert(key, std::time::Instant::now() + GEMINI_OVERLOAD_COOLDOWN);
+    }
+}
+
+fn is_gemini_model_cooling(model: &str) -> bool {
+    let key = model.trim().to_ascii_lowercase();
+    if let Ok(mut map) = gemini_cooldown_map().lock()
+        && let Some(&until) = map.get(&key)
+    {
+        if std::time::Instant::now() < until {
+            return true;
+        }
+        map.remove(&key);
+    }
+    false
+}
+
+fn gemini_ordered_candidates(
+    model: &str,
+    smart_fallback: &str,
+    skip_model: Option<&str>,
+    is_cooling: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut all = Vec::new();
+    if skip_model.is_none_or(|skip| !skip.eq_ignore_ascii_case(model.trim())) {
+        all.push(model.trim().to_owned());
+    }
+    all.extend(gemini_overload_fallbacks(model, smart_fallback));
+
+    let mut healthy = Vec::new();
+    let mut cooling = Vec::new();
+    for candidate in all {
+        if is_cooling(&candidate) {
+            cooling.push(candidate);
+        } else {
+            healthy.push(candidate);
+        }
+    }
+    if healthy.is_empty() {
+        cooling
+    } else {
+        healthy.extend(cooling);
+        healthy
+    }
+}
+
+/// Thinking tokens count against Gemini's `maxOutputTokens` budget, so give enough
+/// headroom to prevent mid-command truncation (SSE early-stop still ends the turn
+/// immediately after the command line completes).
+fn gemini_max_output_tokens(recovery: bool, canvas_mode: bool) -> u32 {
+    if recovery || canvas_mode { 2048 } else { 512 }
 }
 
 pub fn gemini_overload_fallbacks(model: &str, smart_fallback: &str) -> Vec<String> {
@@ -1410,7 +1477,14 @@ impl PlannerBackend for MultiProviderPlanner {
             let mut overload_on_primary = false;
             let stream_ok = match cfg.provider {
                 ProviderKind::Gemini => {
-                    if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
+                    let has_fallback =
+                        !gemini_overload_fallbacks(&cfg.model, &cfg.smart_fallback_model)
+                            .is_empty();
+                    if has_fallback && is_gemini_model_cooling(&cfg.model) {
+                        overload_on_primary = true;
+                        false
+                    } else if let Some(key) =
+                        cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
                         && let Ok(client) = cached_gemini_client(
                             key,
                             &cfg.model,
@@ -1449,26 +1523,33 @@ impl PlannerBackend for MultiProviderPlanner {
                                     zerodrag_llm::gemini::fast_thinking(&cfg.model)
                                 },
                                 temperature: Some(0.0),
-                                max_output_tokens: Some(if planner.recovery {
-                                    1024
-                                } else if canvas_mode {
-                                    512
-                                } else {
-                                    96
-                                }),
+                                max_output_tokens: Some(gemini_max_output_tokens(
+                                    planner.recovery,
+                                    canvas_mode,
+                                )),
                             }),
                         };
+                        let open_timeout = if cfg.request_timeout_secs == 0 && has_fallback {
+                            idle_timeout.min(GEMINI_TTFT_FAILOVER_TIMEOUT)
+                        } else {
+                            idle_timeout
+                        };
                         match tokio::time::timeout(
-                            idle_timeout,
+                            open_timeout,
                             client.stream_generate_with_usage(&req),
                         )
                         .await
                         {
                             Ok(Ok((mut stream, usage_handle))) => {
                                 loop {
+                                    let wait_for = if pump.emitted == 0 && pump.raw_acc.is_empty() {
+                                        open_timeout
+                                    } else {
+                                        idle_timeout
+                                    };
                                     tokio::select! {
                                         _ = pump.tx.closed() => break,
-                                        item = tokio::time::timeout(idle_timeout, stream.next()) => {
+                                        item = tokio::time::timeout(wait_for, stream.next()) => {
                                             match item {
                                                 Ok(Some(Ok(chunk))) => {
                                                     if !pump.push(&chunk).await {
@@ -1476,7 +1557,24 @@ impl PlannerBackend for MultiProviderPlanner {
                                                     }
                                                 }
                                                 Err(_) => {
-                                                    timed_out = true;
+                                                    if pump.emitted == 0
+                                                        && pump.raw_acc.is_empty()
+                                                        && has_fallback
+                                                    {
+                                                        mark_gemini_model_overloaded(&cfg.model);
+                                                        overload_on_primary = true;
+                                                    } else {
+                                                        timed_out = true;
+                                                    }
+                                                    break;
+                                                }
+                                                Ok(Some(Err(e))) => {
+                                                    if pump.emitted == 0
+                                                        && is_overloaded_error(&e.to_string())
+                                                    {
+                                                        mark_gemini_model_overloaded(&cfg.model);
+                                                        overload_on_primary = true;
+                                                    }
                                                     break;
                                                 }
                                                 _ => break,
@@ -1493,11 +1591,17 @@ impl PlannerBackend for MultiProviderPlanner {
                                 pump.emitted > 0
                             }
                             Err(_) => {
-                                timed_out = true;
+                                if has_fallback {
+                                    mark_gemini_model_overloaded(&cfg.model);
+                                    overload_on_primary = true;
+                                } else {
+                                    timed_out = true;
+                                }
                                 false
                             }
                             Ok(Err(e)) => {
                                 if is_overloaded_error(&e.to_string()) {
+                                    mark_gemini_model_overloaded(&cfg.model);
                                     overload_on_primary = true;
                                 }
                                 false
@@ -1763,23 +1867,26 @@ impl MultiProviderPlanner {
                     });
                 }
 
-                let mut candidates = Vec::new();
-                if skip_overloaded_model
-                    .is_none_or(|skip| !skip.eq_ignore_ascii_case(cfg.model.trim()))
-                {
-                    candidates.push(cfg.model.clone());
-                }
-                candidates.extend(gemini_overload_fallbacks(
+                let candidates = gemini_ordered_candidates(
                     &cfg.model,
                     &cfg.smart_fallback_model,
-                ));
+                    skip_overloaded_model,
+                    is_gemini_model_cooling,
+                );
+                let total_candidates = candidates.len();
 
                 let mut final_text = String::new();
                 let mut stream_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
                 let mut last_err: Option<String> = None;
                 let mut last_client: Option<GeminiClient> = None;
 
-                'models: for candidate_model in candidates {
+                'models: for (model_idx, candidate_model) in candidates.into_iter().enumerate() {
+                    let has_more_models = model_idx + 1 < total_candidates;
+                    let per_model_timeout = if cfg.request_timeout_secs == 0 && has_more_models {
+                        idle_timeout.min(GEMINI_TTFT_FAILOVER_TIMEOUT)
+                    } else {
+                        idle_timeout
+                    };
                     let client = cached_gemini_client(
                         key,
                         &candidate_model,
@@ -1804,13 +1911,10 @@ impl MultiProviderPlanner {
                                 zerodrag_llm::gemini::fast_thinking(&candidate_model)
                             },
                             temperature: Some(0.0),
-                            max_output_tokens: Some(if self.recovery {
-                                1024
-                            } else if canvas_mode {
-                                512
-                            } else {
-                                96
-                            }),
+                            max_output_tokens: Some(gemini_max_output_tokens(
+                                self.recovery,
+                                canvas_mode,
+                            )),
                         }),
                     };
 
@@ -1819,7 +1923,7 @@ impl MultiProviderPlanner {
                             (String, Option<zerodrag_llm::gemini::GeminiUsage>),
                             String,
                         > = match tokio::time::timeout(
-                            idle_timeout,
+                            per_model_timeout,
                             client.stream_generate_with_usage(&req),
                         )
                         .await
@@ -1828,7 +1932,12 @@ impl MultiProviderPlanner {
                                 let mut text = String::new();
                                 let mut err_opt = None;
                                 loop {
-                                    match tokio::time::timeout(idle_timeout, stream.next()).await {
+                                    let wait_for = if text.is_empty() {
+                                        per_model_timeout
+                                    } else {
+                                        idle_timeout
+                                    };
+                                    match tokio::time::timeout(wait_for, stream.next()).await {
                                         Ok(Some(Ok(chunk))) => {
                                             text.push_str(&chunk);
                                             if should_stop_sse_early(&text) {
@@ -1841,7 +1950,7 @@ impl MultiProviderPlanner {
                                         }
                                         Ok(None) => break,
                                         Err(_) => {
-                                            err_opt = Some(planner_timeout_error(idle_timeout));
+                                            err_opt = Some(planner_timeout_error(wait_for));
                                             break;
                                         }
                                     }
@@ -1854,7 +1963,7 @@ impl MultiProviderPlanner {
                                 }
                             }
                             Ok(Err(e)) => Err(e.to_string()),
-                            Err(_) => Err(planner_timeout_error(idle_timeout)),
+                            Err(_) => Err(planner_timeout_error(per_model_timeout)),
                         };
 
                         match streamed {
@@ -1878,6 +1987,14 @@ impl MultiProviderPlanner {
                                     continue;
                                 }
                                 if is_overloaded_error(&err) {
+                                    mark_gemini_model_overloaded(&candidate_model);
+                                    last_err = Some(err);
+                                    last_client = Some(client);
+                                    continue 'models;
+                                }
+                                if has_more_models && err.to_ascii_lowercase().contains("timed out")
+                                {
+                                    mark_gemini_model_overloaded(&candidate_model);
                                     last_err = Some(err);
                                     last_client = Some(client);
                                     continue 'models;
@@ -2800,5 +2917,39 @@ mod tests {
         );
         assert!(!friendly.contains("status"));
         assert!(!friendly.contains('{'));
+    }
+
+    #[test]
+    fn gemini_ordered_candidates_prioritizes_healthy_models_and_keeps_cooling_fallback() {
+        let ordered =
+            gemini_ordered_candidates("gemini-3.8-flash", "gemini-3.6-flash", None, |m| {
+                m == "gemini-3.8-flash"
+            });
+        assert_eq!(
+            ordered,
+            vec![
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.8-flash"
+            ]
+        );
+
+        let all_cooling = gemini_ordered_candidates(
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            Some("gemini-3.8-flash"),
+            |_| true,
+        );
+        assert_eq!(
+            all_cooling,
+            vec!["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+        );
+    }
+
+    #[test]
+    fn gemini_max_output_tokens_leaves_headroom_for_thinking() {
+        assert_eq!(gemini_max_output_tokens(false, false), 512);
+        assert_eq!(gemini_max_output_tokens(false, true), 2048);
+        assert_eq!(gemini_max_output_tokens(true, false), 2048);
     }
 }
