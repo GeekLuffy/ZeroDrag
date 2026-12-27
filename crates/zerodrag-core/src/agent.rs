@@ -579,65 +579,102 @@ where
         self.last_step_timing = None;
 
         let start = Instant::now();
-        let mut windows = self.uia.list_windows().await?;
+        let mut uia_ms = 0u64;
+        let mut capture_ms = 0u64;
+        let mut windows = Vec::new();
+        let mut masks = Vec::new();
+        let mut fresh = Vec::new();
+        let mut fg_snapshot = None;
+        let mut frame = None;
+        let mut need_frame = false;
         let strict = self.screen.requires_privacy_preflight();
-        if strict && !windows.iter().any(|w| w.is_foreground) {
-            return Err("Cannot verify foreground window for private capture".into());
-        }
-        let mut masks = self.excluded_rects.clone();
-        for w in windows.iter().filter(|w| self.excludes(w)) {
-            if w.is_foreground {
-                return Err("Foreground app excluded from capture".into());
+
+        for capture_attempt in 0..2 {
+            let phase_start = Instant::now();
+            windows = self.uia.list_windows().await?;
+            if strict && !windows.iter().any(|w| w.is_foreground) {
+                return Err("Cannot verify foreground window for private capture".into());
             }
-            masks.push(w.bounds);
-        }
-        let mut fresh = tokio::time::timeout(
-            std::time::Duration::from_millis(1200),
-            self.uia.snapshot_foreground(),
-        )
-        .await
-        .map_err(|_| "Privacy check timed out")?
-        .map_err(|_| "Cannot verify password fields")?;
-        let mut passwords = Vec::new();
-        for el in fresh.iter_mut().filter(|e| e.is_password) {
-            if el.bounds[0] >= el.bounds[2] || el.bounds[1] >= el.bounds[3] {
-                return Err("Cannot determine password field bounds".into());
+            masks = self.excluded_rects.clone();
+            for w in windows.iter().filter(|w| self.excludes(w)) {
+                if w.is_foreground {
+                    return Err("Foreground app excluded from capture".into());
+                }
+                masks.push(w.bounds);
             }
-            passwords.push(el.bounds);
-            el.name = "[REDACTED]".into();
+            fresh = tokio::time::timeout(
+                std::time::Duration::from_millis(2800),
+                self.uia.snapshot_foreground(),
+            )
+            .await
+            .map_err(|_| "Privacy check timed out")?
+            .map_err(|e| format!("Cannot verify password fields: {e}"))?;
+            let mut passwords = Vec::new();
+            for el in fresh.iter_mut().filter(|e| e.is_password) {
+                if el.bounds[0] >= el.bounds[2] || el.bounds[1] >= el.bounds[3] {
+                    return Err("Cannot determine password field bounds".into());
+                }
+                passwords.push(el.bounds);
+                el.name = "[REDACTED]".into();
+            }
+            let before = strict.then(|| self.protected_layout(&windows));
+            fg_snapshot = windows
+                .iter()
+                .find(|w| w.is_foreground)
+                .map(|w| (w.hwnd, w.process_name.clone(), w.title.trim().to_string()));
+            windows.retain(|w| {
+                !w.title.is_empty()
+                    && !self.excludes(w)
+                    && (!self.screen.private_capture() || w.is_foreground)
+            });
+            self.screen.set_excluded_rects(masks.clone());
+            self.screen.set_password_rects(passwords);
+            uia_ms += phase_start.elapsed().as_millis() as u64;
+            let uia_rich = ranked_controls(&fresh).count() >= 4;
+            need_frame = !self.planner.supports_text_first()
+                || self.vision_requested
+                || Self::goal_requires_vision(goal)
+                || !uia_rich
+                || self.stalled_actions > 0
+                || self.consecutive_errors > 0
+                || self.repeat_streak > 0
+                || self.last_mutating_no_change;
+            let cap_start = Instant::now();
+            frame = if need_frame {
+                self.screen.next_frame().await?
+            } else {
+                None
+            };
+            capture_ms += cap_start.elapsed().as_millis() as u64;
+            if frame.is_some() {
+                self.vision_requested = false;
+            }
+
+            if let Some(ref f) = frame
+                && f.secure_desktop_active
+            {
+                break;
+            }
+
+            if let Some(before) = before
+                && frame.is_some()
+            {
+                let check = Instant::now();
+                let after = self.uia.list_windows().await?;
+                uia_ms += check.elapsed().as_millis() as u64;
+                if self.protected_layout(&after) != before {
+                    if capture_attempt == 0 {
+                        // A transient focus/resize flicker occurred (e.g. launching an app);
+                        // re-run the full privacy preflight + capture once cleanly.
+                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                        continue;
+                    }
+                    return Err("Protected window layout changed during capture".into());
+                }
+            }
+            break;
         }
-        let before = strict.then(|| self.protected_layout(&windows));
-        let fg_snapshot = windows
-            .iter()
-            .find(|w| w.is_foreground)
-            .map(|w| (w.hwnd, w.process_name.clone(), w.title.trim().to_string()));
-        windows.retain(|w| {
-            !w.title.is_empty()
-                && !self.excludes(w)
-                && (!self.screen.private_capture() || w.is_foreground)
-        });
-        self.screen.set_excluded_rects(masks.clone());
-        self.screen.set_password_rects(passwords);
-        let mut uia_ms = start.elapsed().as_millis() as u64;
-        let uia_rich = ranked_controls(&fresh).count() >= 4;
-        let need_frame = !self.planner.supports_text_first()
-            || self.vision_requested
-            || Self::goal_requires_vision(goal)
-            || !uia_rich
-            || self.stalled_actions > 0
-            || self.consecutive_errors > 0
-            || self.repeat_streak > 0
-            || self.last_mutating_no_change;
-        let start = Instant::now();
-        let frame = if need_frame {
-            self.screen.next_frame().await?
-        } else {
-            None
-        };
-        let capture_ms = start.elapsed().as_millis() as u64;
-        if frame.is_some() {
-            self.vision_requested = false;
-        }
+        let _ = start;
 
         if let Some(ref f) = frame
             && f.secure_desktop_active
@@ -666,17 +703,6 @@ where
         let window_changed = self.last_fg_hwnd.zip(cur_hwnd).is_some_and(|(a, b)| a != b);
         if cur_hwnd.is_some() {
             self.last_fg_hwnd = cur_hwnd;
-        }
-
-        if let Some(before) = before
-            && frame.is_some()
-        {
-            let check = Instant::now();
-            let after = self.uia.list_windows().await?;
-            uia_ms += check.elapsed().as_millis() as u64;
-            if self.protected_layout(&after) != before {
-                return Err("Protected window layout changed during capture".into());
-            }
         }
         let note = context(
             fg_snapshot

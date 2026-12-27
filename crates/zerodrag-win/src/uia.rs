@@ -839,30 +839,43 @@ fn supervised_snapshot_foreground(timeout: std::time::Duration) -> Result<Vec<Ui
         .lock()
         .map_err(|_| "Supervised UIA lock poisoned".to_string())?;
 
-    if guard.is_none() {
-        *guard = Some(spawn_supervised_worker()?);
-    }
-
-    let res = {
-        let worker = guard.as_mut().unwrap();
-        if writeln!(worker.stdin, "snapshot").is_err() || worker.stdin.flush().is_err() {
-            Err("UIA worker stdin closed".to_string())
-        } else {
-            match worker.line_rx.recv_timeout(timeout) {
-                Ok(Ok(json_line)) => {
-                    serde_json::from_str::<Result<Vec<UiElement>, String>>(&json_line)
-                        .map_err(|e| format!("UIA worker JSON parse failed: {e}"))
-                        .and_then(|inner| inner)
-                }
-                Ok(Err(err)) => Err(err),
-                Err(_) => Err("Supervised UIA worker timed out; restarting child".to_string()),
-            }
+    let mut res = Err("Supervised UIA worker not started".to_string());
+    for attempt in 0..2 {
+        let cold_start = guard.is_none();
+        if cold_start {
+            *guard = Some(spawn_supervised_worker()?);
         }
-    };
-
-    if res.is_err() {
-        // Kill & drop stalled or crashed worker so the next turn gets a clean process.
+        // Allow extra headroom on cold process launch + COM initialization.
+        let effective_timeout = if cold_start {
+            timeout.max(std::time::Duration::from_millis(2500))
+        } else {
+            timeout
+        };
+        res = {
+            let worker = guard.as_mut().unwrap();
+            if writeln!(worker.stdin, "snapshot").is_err() || worker.stdin.flush().is_err() {
+                Err("UIA worker stdin closed".to_string())
+            } else {
+                match worker.line_rx.recv_timeout(effective_timeout) {
+                    Ok(Ok(json_line)) => {
+                        serde_json::from_str::<Result<Vec<UiElement>, String>>(&json_line)
+                            .map_err(|e| format!("UIA worker JSON parse failed: {e}"))
+                            .and_then(|inner| inner)
+                    }
+                    Ok(Err(err)) => Err(err),
+                    Err(_) => Err("Supervised UIA worker timed out; restarting child".to_string()),
+                }
+            }
+        };
+        if res.is_ok() {
+            break;
+        }
+        // Kill & drop stalled or crashed worker so the retry/next turn gets a clean process.
         *guard = None;
+        let retryable = !cold_start && attempt == 0;
+        if !retryable {
+            break;
+        }
     }
     res
 }
