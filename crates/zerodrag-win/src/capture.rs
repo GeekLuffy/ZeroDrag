@@ -293,8 +293,12 @@ impl PixelWatch {
                 *cell = rgb;
             }
         }
-        self.result = region
-            .and_then(|_| (count > 0 || resized).then_some(resized || changed * 200 >= count));
+        // A 1px Paint stroke or full-screen Ctrl+Z undo can change only a handful
+        // of 4px-sampled cells, whereas a truly dead click changes none.
+        self.result = region.and_then(|_| {
+            (count > 0 || resized)
+                .then_some(resized || changed >= 3 || (count < 600 && changed * 200 >= count))
+        });
     }
     fn unchanged(&mut self) {
         self.result = self.region.take().map(|_| false);
@@ -316,6 +320,30 @@ fn progress_is_scoped_to_the_clicked_area() {
     assert_eq!(watch.result, Some(true));
     watch.unchanged();
     assert_eq!(watch.result, None);
+}
+
+#[test]
+fn progress_detects_thin_stroke_and_fullscreen_undo() {
+    let mut watch = PixelWatch::default();
+    let (w, h) = (512u32, 512u32); // 16,384 sampled cells (old 0.5% bar needed >= 82 cells)
+    let mut pixels = vec![255u8; (w * h * 4) as usize];
+    watch.update(&pixels, w, h);
+
+    // 0 changed cells inside watched region still reports no progress.
+    watch.region = Some([0, 0, w as i32, h as i32]);
+    watch.update(&pixels, w, h);
+    assert_eq!(watch.result, Some(false));
+
+    // A thin ink stroke / undo changing just 6 sampled cells reports real progress.
+    for i in 0..6usize {
+        let idx = ((i * 4 + 40) * w as usize + (i * 4 + 40)) * 4;
+        pixels[idx] = 0;
+        pixels[idx + 1] = 0;
+        pixels[idx + 2] = 0;
+    }
+    watch.region = Some([0, 0, w as i32, h as i32]);
+    watch.update(&pixels, w, h);
+    assert_eq!(watch.result, Some(true));
 }
 
 /// Windows DXGI Desktop Duplication screen capture with password-box redaction
@@ -615,6 +643,7 @@ impl DxgiScreenCapture {
                 self.state = None;
                 self.force_next_frame = true;
                 return Ok(CaptureOutcome::Frame(CapturedFrame {
+                    origin: [0, 0],
                     width: 0,
                     height: 0,
                     jpeg_bytes: Bytes::new(),
@@ -784,6 +813,7 @@ impl DxgiScreenCapture {
             self.force_next_frame = false;
 
             Ok(CaptureOutcome::Frame(CapturedFrame {
+                origin: state.origin,
                 width,
                 height,
                 jpeg_bytes: Bytes::from(jpeg_bytes),

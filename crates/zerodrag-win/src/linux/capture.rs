@@ -86,6 +86,7 @@ impl ScreenSource for DxgiScreenCapture {
             .map(|old| old.iter().zip(sample).any(|(a, b)| a.abs_diff(b) > 6))
             .or_else(|| prev_hash.map(|old| old != hash));
         Ok(Some(CapturedFrame {
+            origin: [0, 0],
             width,
             height,
             jpeg_bytes: data,

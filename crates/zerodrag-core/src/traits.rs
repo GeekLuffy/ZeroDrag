@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 /// A captured desktop frame with metadata (already redacted for password fields).
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
+    /// Physical desktop pixel at the upper left of the captured output.
+    pub origin: [i32; 2],
     pub width: u32,
     pub height: u32,
     pub jpeg_bytes: Bytes,
