@@ -188,6 +188,68 @@ impl UiaProvider for WinUiaProvider {
     }
 }
 
+#[cfg(windows)]
+const MAX_FOREGROUND_OWNER_HOPS: usize = 6;
+
+// Visible untitled captionless popups/menus (e.g. ribbon dropdowns) can hold
+// foreground focus without appearing as captioned top-level windows. Walk
+// visible same-PID owners without bypassing titled or cross-process windows.
+#[cfg(windows)]
+unsafe fn resolve_foreground_owner(
+    fg: windows::Win32::Foundation::HWND,
+) -> windows::Win32::Foundation::HWND {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_OWNER, GWL_STYLE, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsWindowVisible, WS_CAPTION,
+    };
+
+    if fg.is_invalid() || !unsafe { IsWindowVisible(fg).as_bool() } {
+        return fg;
+    }
+    let mut fg_pid = 0u32;
+    unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+    if fg_pid == 0 {
+        return fg;
+    }
+
+    let mut cur = fg;
+    for _ in 0..MAX_FOREGROUND_OWNER_HOPS {
+        let style = unsafe { GetWindowLongW(cur, GWL_STYLE) } as u32;
+        if (style & WS_CAPTION.0) == WS_CAPTION.0 {
+            break;
+        }
+        let title_len = unsafe { GetWindowTextLengthW(cur) };
+        if title_len > 0 {
+            let mut buf = vec![0u16; (title_len as usize) + 1];
+            let copied = unsafe { GetWindowTextW(cur, &mut buf) };
+            if copied > 0 {
+                let title = String::from_utf16_lossy(&buf[..copied as usize]);
+                if !title.trim().is_empty() {
+                    break;
+                }
+            }
+        }
+        let owner = match unsafe { GetWindow(cur, GW_OWNER) } {
+            Ok(owner) => owner,
+            Err(_) => break,
+        };
+        if owner.is_invalid()
+            || owner == cur
+            || owner == fg
+            || !unsafe { IsWindowVisible(owner).as_bool() }
+        {
+            break;
+        }
+        let mut owner_pid = 0u32;
+        unsafe { GetWindowThreadProcessId(owner, Some(&mut owner_pid)) };
+        if owner_pid != fg_pid {
+            return fg;
+        }
+        cur = owner;
+    }
+    cur
+}
+
 /// Enumerates visible top-level application windows on Windows 11.
 pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
     #[cfg(windows)]
@@ -277,7 +339,7 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
             }
         }
 
-        let fg = unsafe { GetForegroundWindow() };
+        let fg = unsafe { resolve_foreground_owner(GetForegroundWindow()) };
         let mut ctx = EnumCtx {
             fg,
             list: Vec::new(),
@@ -309,7 +371,7 @@ pub fn foreground_window_info() -> Option<WindowInfo> {
         use windows::core::PWSTR;
 
         unsafe {
-            let hwnd = GetForegroundWindow();
+            let hwnd = resolve_foreground_owner(GetForegroundWindow());
             if hwnd.is_invalid() {
                 return None;
             }
