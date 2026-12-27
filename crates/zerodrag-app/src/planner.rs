@@ -819,11 +819,50 @@ fn is_image_url_rejected(msg: &str, is_local_provider: bool) -> bool {
     (is_reject_status && mentions_image) || (is_local_provider && is_500)
 }
 
+pub fn is_overloaded_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("unavailable")
+        || lower.contains("high demand")
+        || lower.contains("overloaded")
+}
+
+pub fn gemini_overload_fallbacks(model: &str, smart_fallback: &str) -> Vec<String> {
+    let primary = model.trim();
+    let mut out = Vec::new();
+    for candidate in [
+        smart_fallback.trim(),
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+    ] {
+        if !candidate.is_empty()
+            && !candidate.eq_ignore_ascii_case(primary)
+            && !out
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(candidate))
+        {
+            out.push(candidate.to_owned());
+        }
+    }
+    out
+}
+
 pub fn friendly_api_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("429") || lower.contains("too many requests") || lower.contains("quota") {
         return "Provider rate limit (429) — wait ~15s and try again, or switch models."
             .to_string();
+    }
+    if is_overloaded_error(raw) {
+        let status = ["502", "503", "504"]
+            .into_iter()
+            .find(|c| lower.contains(c))
+            .unwrap_or("503");
+        return format!(
+            "Provider temporarily overloaded ({status}) — try again shortly or switch models."
+        );
     }
     if lower.contains("increase llm timeout in settings") {
         return raw.to_string();
@@ -1368,6 +1407,7 @@ impl PlannerBackend for MultiProviderPlanner {
             };
 
             let mut reported_usage: Option<ReportedUsage> = None;
+            let mut overload_on_primary = false;
             let stream_ok = match cfg.provider {
                 ProviderKind::Gemini => {
                     if let Some(key) = cfg.api_key.as_deref().filter(|k| !k.trim().is_empty())
@@ -1456,7 +1496,12 @@ impl PlannerBackend for MultiProviderPlanner {
                                 timed_out = true;
                                 false
                             }
-                            Ok(Err(_)) => false,
+                            Ok(Err(e)) => {
+                                if is_overloaded_error(&e.to_string()) {
+                                    overload_on_primary = true;
+                                }
+                                false
+                            }
                         }
                     } else {
                         false
@@ -1618,8 +1663,12 @@ impl PlannerBackend for MultiProviderPlanner {
                 return;
             }
 
-            // Pre-first-line fallback (handles retries, vision backoff, and Gemini interactions fallback).
-            match planner.plan_next_line(goal, frame, ui_summary).await {
+            // Pre-first-line fallback (handles retries, vision backoff, Gemini 503 failover, and interactions fallback).
+            let skip_model = overload_on_primary.then_some(cfg.model.as_str());
+            match planner
+                .plan_next_line_skipping(goal, frame, ui_summary, skip_model)
+                .await
+            {
                 Ok(out) => {
                     for line in out.trim().lines().map(str::trim).filter(|l| !l.is_empty()) {
                         if tx.send(Ok(line.to_owned())).await.is_err() {
@@ -1644,6 +1693,19 @@ impl PlannerBackend for MultiProviderPlanner {
         goal: &str,
         frame: Option<&CapturedFrame>,
         ui_summary: &str,
+    ) -> Result<String, String> {
+        self.plan_next_line_skipping(goal, frame, ui_summary, None)
+            .await
+    }
+}
+
+impl MultiProviderPlanner {
+    async fn plan_next_line_skipping(
+        &self,
+        goal: &str,
+        frame: Option<&CapturedFrame>,
+        ui_summary: &str,
+        skip_overloaded_model: Option<&str>,
     ) -> Result<String, String> {
         let cfg = self.config.read().await.clone().for_turn(self.recovery);
         // Keep SYSTEM_PROMPT 100% static so provider prompt/prefix caches stay warm
@@ -1677,6 +1739,7 @@ impl PlannerBackend for MultiProviderPlanner {
             cfg.request_timeout_secs,
         );
         let mut reported_usage: Option<ReportedUsage> = None;
+        let mut used_model = cfg.model.clone();
         let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
         let raw = match cfg.provider {
             ProviderKind::Gemini => {
@@ -1685,8 +1748,6 @@ impl PlannerBackend for MultiProviderPlanner {
                     .as_deref()
                     .filter(|k| !k.trim().is_empty())
                     .ok_or_else(|| "Gemini API key not configured".to_string())?;
-                let client =
-                    cached_gemini_client(key, &cfg.model, cfg.base_url.as_deref(), idle_timeout)?;
 
                 let mut parts = vec![Part::Text {
                     text: user_prompt.clone(),
@@ -1702,109 +1763,137 @@ impl PlannerBackend for MultiProviderPlanner {
                     });
                 }
 
-                let mut req = GenerateContentRequest {
-                    contents: vec![Content {
-                        role: Some("user".to_string()),
-                        parts,
-                    }],
-                    system_instruction: Some(Content {
-                        role: Some("system".to_string()),
-                        parts: vec![Part::Text {
-                            text: system_prompt.clone(),
-                        }],
-                    }),
-                    generation_config: Some(GenerationConfig {
-                        thinking_config: if self.recovery {
-                            zerodrag_llm::gemini::recovery_thinking(&cfg.model)
-                        } else {
-                            zerodrag_llm::gemini::fast_thinking(&cfg.model)
-                        },
-                        temperature: Some(0.0),
-                        max_output_tokens: Some(if self.recovery {
-                            1024
-                        } else if canvas_mode {
-                            512
-                        } else {
-                            96
-                        }),
-                    }),
-                };
+                let mut candidates = Vec::new();
+                if skip_overloaded_model
+                    .is_none_or(|skip| !skip.eq_ignore_ascii_case(cfg.model.trim()))
+                {
+                    candidates.push(cfg.model.clone());
+                }
+                candidates.extend(gemini_overload_fallbacks(
+                    &cfg.model,
+                    &cfg.smart_fallback_model,
+                ));
 
                 let mut final_text = String::new();
                 let mut stream_usage: Option<zerodrag_llm::gemini::GeminiUsage> = None;
                 let mut last_err: Option<String> = None;
-                for attempt in 0..PLANNER_MAX_ATTEMPTS {
-                    let streamed: Result<
-                        (String, Option<zerodrag_llm::gemini::GeminiUsage>),
-                        String,
-                    > = match tokio::time::timeout(
+                let mut last_client: Option<GeminiClient> = None;
+
+                'models: for candidate_model in candidates {
+                    let client = cached_gemini_client(
+                        key,
+                        &candidate_model,
+                        cfg.base_url.as_deref(),
                         idle_timeout,
-                        client.stream_generate_with_usage(&req),
-                    )
-                    .await
-                    {
-                        Ok(Ok((mut stream, usage_handle))) => {
-                            let mut text = String::new();
-                            let mut err_opt = None;
-                            loop {
-                                match tokio::time::timeout(idle_timeout, stream.next()).await {
-                                    Ok(Some(Ok(chunk))) => {
-                                        text.push_str(&chunk);
-                                        if should_stop_sse_early(&text) {
+                    )?;
+                    let mut req = GenerateContentRequest {
+                        contents: vec![Content {
+                            role: Some("user".to_string()),
+                            parts: parts.clone(),
+                        }],
+                        system_instruction: Some(Content {
+                            role: Some("system".to_string()),
+                            parts: vec![Part::Text {
+                                text: system_prompt.clone(),
+                            }],
+                        }),
+                        generation_config: Some(GenerationConfig {
+                            thinking_config: if self.recovery {
+                                zerodrag_llm::gemini::recovery_thinking(&candidate_model)
+                            } else {
+                                zerodrag_llm::gemini::fast_thinking(&candidate_model)
+                            },
+                            temperature: Some(0.0),
+                            max_output_tokens: Some(if self.recovery {
+                                1024
+                            } else if canvas_mode {
+                                512
+                            } else {
+                                96
+                            }),
+                        }),
+                    };
+
+                    for attempt in 0..PLANNER_MAX_ATTEMPTS {
+                        let streamed: Result<
+                            (String, Option<zerodrag_llm::gemini::GeminiUsage>),
+                            String,
+                        > = match tokio::time::timeout(
+                            idle_timeout,
+                            client.stream_generate_with_usage(&req),
+                        )
+                        .await
+                        {
+                            Ok(Ok((mut stream, usage_handle))) => {
+                                let mut text = String::new();
+                                let mut err_opt = None;
+                                loop {
+                                    match tokio::time::timeout(idle_timeout, stream.next()).await {
+                                        Ok(Some(Ok(chunk))) => {
+                                            text.push_str(&chunk);
+                                            if should_stop_sse_early(&text) {
+                                                break;
+                                            }
+                                        }
+                                        Ok(Some(Err(e))) => {
+                                            err_opt = Some(e.to_string());
+                                            break;
+                                        }
+                                        Ok(None) => break,
+                                        Err(_) => {
+                                            err_opt = Some(planner_timeout_error(idle_timeout));
                                             break;
                                         }
                                     }
-                                    Ok(Some(Err(e))) => {
-                                        err_opt = Some(e.to_string());
-                                        break;
-                                    }
-                                    Ok(None) => break,
-                                    Err(_) => {
-                                        err_opt = Some(planner_timeout_error(idle_timeout));
-                                        break;
-                                    }
+                                }
+                                if let Some(err) = err_opt {
+                                    Err(err)
+                                } else {
+                                    let u = usage_handle.lock().ok().and_then(|g| *g);
+                                    Ok((text, u))
                                 }
                             }
-                            if let Some(err) = err_opt {
-                                Err(err)
-                            } else {
-                                let u = usage_handle.lock().ok().and_then(|g| *g);
-                                Ok((text, u))
-                            }
-                        }
-                        Ok(Err(e)) => Err(e.to_string()),
-                        Err(_) => Err(planner_timeout_error(idle_timeout)),
-                    };
+                            Ok(Err(e)) => Err(e.to_string()),
+                            Err(_) => Err(planner_timeout_error(idle_timeout)),
+                        };
 
-                    match streamed {
-                        Ok((text, u)) if !text.trim().is_empty() => {
-                            final_text = text;
-                            stream_usage = u;
-                            last_err = None;
-                            break;
-                        }
-                        Ok(_) => {
-                            last_err = Some("planner returned empty output".to_string());
-                        }
-                        Err(err) => {
-                            if is_thinking_config_rejected(&err)
-                                && let Some(gc) = req.generation_config.as_mut()
-                                && gc.thinking_config.is_some()
-                            {
-                                gc.thinking_config = None;
+                        match streamed {
+                            Ok((text, u)) if !text.trim().is_empty() => {
+                                final_text = text;
+                                stream_usage = u;
+                                used_model = candidate_model;
+                                last_err = None;
+                                break 'models;
+                            }
+                            Ok(_) => {
+                                last_err = Some("planner returned empty output".to_string());
+                            }
+                            Err(err) => {
+                                if is_thinking_config_rejected(&err)
+                                    && let Some(gc) = req.generation_config.as_mut()
+                                    && gc.thinking_config.is_some()
+                                {
+                                    gc.thinking_config = None;
+                                    last_err = Some(err);
+                                    continue;
+                                }
+                                if is_overloaded_error(&err) {
+                                    last_err = Some(err);
+                                    last_client = Some(client);
+                                    continue 'models;
+                                }
+                                if permanent_planner_error(&err) {
+                                    return Err(friendly_api_error(&err));
+                                }
                                 last_err = Some(err);
-                                continue;
                             }
-                            if permanent_planner_error(&err) {
-                                return Err(friendly_api_error(&err));
-                            }
-                            last_err = Some(err);
+                        }
+
+                        if attempt + 1 < PLANNER_MAX_ATTEMPTS {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
                         }
                     }
-
-                    if attempt + 1 < PLANNER_MAX_ATTEMPTS {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
+                    last_client = Some(client);
                 }
 
                 if !final_text.trim().is_empty() {
@@ -1813,9 +1902,18 @@ impl PlannerBackend for MultiProviderPlanner {
                 } else {
                     let stream_err =
                         last_err.unwrap_or_else(|| "planner returned empty output".to_string());
-                    if frame.is_some() {
+                    if frame.is_some() || is_overloaded_error(&stream_err) {
                         return Err(friendly_api_error(&stream_err));
                     }
+                    let client = match last_client {
+                        Some(c) => c,
+                        None => cached_gemini_client(
+                            key,
+                            &cfg.model,
+                            cfg.base_url.as_deref(),
+                            idle_timeout,
+                        )?,
+                    };
                     let interaction_req = CreateInteractionRequest {
                         model: client.model().to_string(),
                         input: vec![InteractionInput::Text {
@@ -2159,7 +2257,7 @@ impl PlannerBackend for MultiProviderPlanner {
 
         record_planner_usage(
             &provider_label,
-            &cfg.model,
+            &used_model,
             &system_prompt,
             &user_prompt,
             &raw,
@@ -2654,5 +2752,53 @@ mod tests {
         assert!(should_stop_sse_early(&format!(
             "{strokes}\nlook \"verify rocket\"\n"
         )));
+    }
+
+    #[test]
+    fn is_overloaded_error_matches_503_high_demand() {
+        assert!(is_overloaded_error(
+            r#"transport error: Gemini HTTP 503 Service Unavailable: { "error": { "code": 503, "message": "This model is currently experiencing high demand.", "status": "UNAVAILABLE" } }"#
+        ));
+        assert!(is_overloaded_error("HTTP 502 Bad Gateway"));
+        assert!(is_overloaded_error("HTTP 504 Gateway Timeout"));
+        assert!(is_overloaded_error("service overloaded, try later"));
+        assert!(!is_overloaded_error("Gemini HTTP 401 Unauthorized"));
+        assert!(!is_overloaded_error("Gemini HTTP 429 Too Many Requests"));
+    }
+
+    #[test]
+    fn gemini_overload_fallbacks_steps_down_without_duplicates() {
+        assert_eq!(
+            gemini_overload_fallbacks("gemini-3.8-flash", ""),
+            vec!["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+        );
+        assert_eq!(
+            gemini_overload_fallbacks("gemini-3.8-flash", "gemini-3.6-flash"),
+            vec!["gemini-3.6-flash", "gemini-3.5-flash-lite"]
+        );
+        assert_eq!(
+            gemini_overload_fallbacks("gemini-3.8-flash", "gemini-2.5-flash"),
+            vec![
+                "gemini-2.5-flash",
+                "gemini-3.6-flash",
+                "gemini-3.5-flash-lite"
+            ]
+        );
+        assert_eq!(
+            gemini_overload_fallbacks("gemini-3.6-flash", "gemini-3.6-flash"),
+            vec!["gemini-3.5-flash-lite"]
+        );
+    }
+
+    #[test]
+    fn friendly_api_error_cleans_503_json_dump() {
+        let raw = r#"transport error: Gemini HTTP 503 Service Unavailable: { "error": { "code": 503, "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.", "status": "UNAVAILABLE" } }"#;
+        let friendly = friendly_api_error(raw);
+        assert_eq!(
+            friendly,
+            "Provider temporarily overloaded (503) — try again shortly or switch models."
+        );
+        assert!(!friendly.contains("status"));
+        assert!(!friendly.contains('{'));
     }
 }
