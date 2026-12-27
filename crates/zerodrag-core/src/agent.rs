@@ -126,6 +126,15 @@ pub trait PlannerBackend: Send + Sync {
     ) -> Result<String, String>;
 }
 
+fn is_drag_command(cmd: &crate::ActionCommand) -> bool {
+    matches!(
+        cmd,
+        crate::ActionCommand::Drag { .. } | crate::ActionCommand::DragPath { .. }
+    )
+}
+
+const MAX_DRAG_BATCH: usize = 12;
+
 fn is_independent_batch_cmd(cmd: &crate::ActionCommand) -> bool {
     use crate::ActionCommand::*;
     let independent = match cmd {
@@ -196,6 +205,42 @@ fn parse_plan(output: &str, remaining: usize) -> Result<Vec<(&str, crate::Action
             actions.truncate(remaining.max(2));
             return Ok(actions);
         }
+    }
+
+    let first_is_drag = is_drag_command(&actions[0].1)
+        && SafetyGate.evaluate(AgentMode::Drive, &actions[0].1) == SafetyDecision::Allow;
+    if first_is_drag {
+        let mut valid_tail = Vec::new();
+        let mut saw_look = false;
+        let mut ok = true;
+        for line in lines {
+            let Ok(cmd) = parse_action_line(line) else {
+                ok = false;
+                break;
+            };
+            if saw_look || actions.len() + valid_tail.len() >= MAX_DRAG_BATCH {
+                ok = false;
+                break;
+            }
+            if is_drag_command(&cmd)
+                && SafetyGate.evaluate(AgentMode::Drive, &cmd) == SafetyDecision::Allow
+                && !actions.iter().any(|(_, prev)| prev == &cmd)
+                && !valid_tail.iter().any(|(_, prev)| prev == &cmd)
+            {
+                valid_tail.push((line, cmd));
+            } else if matches!(cmd, Look { .. }) {
+                saw_look = true;
+                valid_tail.push((line, cmd));
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && !valid_tail.is_empty() {
+            actions.extend(valid_tail);
+            actions.truncate(remaining.max(2));
+        }
+        return Ok(actions);
     }
 
     let eligible = |cmd: &crate::ActionCommand| {
@@ -1190,6 +1235,7 @@ where
         let mut executed = 0usize;
         let mut seen_cmds: Vec<crate::ActionCommand> = Vec::new();
         let mut first_was_independent = false;
+        let mut first_was_drag = false;
         let mut saw_expect_passed = false;
         let mut changed_context = false;
         let mut total_exec = std::time::Duration::ZERO;
@@ -1291,18 +1337,24 @@ where
             };
 
             if executed > 0 {
-                let allowed_tail = executed < remaining.min(4)
-                    && !seen_cmds.contains(&cmd)
-                    && (is_expect_command(&cmd)
-                        || (saw_expect_passed && matches!(cmd, crate::ActionCommand::Done { .. }))
-                        || (first_was_independent
-                            && executed < 3
-                            && is_independent_batch_cmd(&cmd)));
+                let drag_tail = first_was_drag
+                    && executed < remaining.min(MAX_DRAG_BATCH)
+                    && (is_drag_command(&cmd) || matches!(cmd, crate::ActionCommand::Look { .. }));
+                let allowed_tail = !seen_cmds.contains(&cmd)
+                    && (drag_tail
+                        || (executed < remaining.min(4)
+                            && (is_expect_command(&cmd)
+                                || (saw_expect_passed
+                                    && matches!(cmd, crate::ActionCommand::Done { .. }))
+                                || (first_was_independent
+                                    && executed < 3
+                                    && is_independent_batch_cmd(&cmd)))));
                 if !allowed_tail {
                     return Ok(true);
                 }
             } else {
                 first_was_independent = is_independent_batch_cmd(&cmd);
+                first_was_drag = is_drag_command(&cmd);
             }
 
             let was_expect = is_expect_command(&cmd);
@@ -3713,6 +3765,26 @@ mod tests {
             .expect_err("foreground change must abort drag_path");
         assert!(err_fg.contains("foreground window changed"));
         assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parse_plan_batches_up_to_12_drag_strokes_with_trailing_look() {
+        let multi = [
+            "drag_path 400,200 -> 360,280 -> 440,280 -> 400,200",
+            "drag_path 360,280 -> 360,460 -> 440,460 -> 440,280",
+            "drag_path 360,420 -> 320,490 -> 360,460",
+            "drag_path 440,420 -> 480,490 -> 440,460",
+            "drag 385 330 415 360",
+            "look \"verify rocket\"",
+        ]
+        .join("\n");
+        let parsed = parse_plan(&multi, 12).expect("valid multi-stroke plan");
+        assert_eq!(parsed.len(), 6);
+        assert!(matches!(parsed[5].1, crate::ActionCommand::Look { .. }));
+
+        // Non-drag command after a stroke stops batching cleanly.
+        let mixed = "drag 10 10 20 20\ndone \"early\"";
+        assert_eq!(parse_plan(mixed, 12).unwrap().len(), 1);
     }
 
     #[tokio::test]

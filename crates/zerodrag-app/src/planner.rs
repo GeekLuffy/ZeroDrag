@@ -113,7 +113,12 @@ const GUIDE_DOCS_SLIDES: &str = "\
 - Editing Word / Google Docs & PowerPoint / Google Slides: click #ID inside the document canvas or slide text box to focus, type text (or use clipboard_write + press \"ctrl+v\" for multi-line blocks), and verify before saving or emitting done \"...\".";
 
 const GUIDE_CANVAS: &str = "\
-- Canvas / Paint / drawing (MS Paint, Excalidraw, Figma, whiteboard): emit look \"inspect canvas bounds\" first if you need to see canvas bounds. Select a Shape or Brush tool if helpful, then use drag x1 y1 x2 y2 or drag_path x1,y1 -> x2,y2 -> ... with concrete full-screen pixel coordinates (never use single click dots to draw lines).";
+- Canvas / Paint / drawing (MS Paint, Excalidraw, Figma, whiteboard):
+  - First make sure the canvas is unobstructed: emit window_snap \"max\" if the Paint window is small or partially covered, then emit look \"inspect canvas bounds\".
+  - Pick the right tool before stroking: click Pencil or Brush for freehand drag_path strokes (never draw a multi-part object while Line/Triangle/Shape tool is stuck on). If you use a Shape tool (Rectangle, Oval, Triangle), drag opposite corners of that single shape and switch back to Pencil for freehand details.
+  - Decompose the drawing into clear, recognizable, symmetrical parts around a center (cx, cy) strictly inside the white uncovered canvas (example rocket: tall vertical body rectangle, pointed nose cone triangle flush on top, symmetric left & right swept fins at the bottom corners, round porthole window inside the upper body, and layered flame zigzag beneath the base nozzle).
+  - Emit ONE clean stroke per part (lifting the pen between parts — never one tangled path). You MAY batch up to 12 consecutive drag x1 y1 x2 y2 or drag_path x1,y1 -> x2,y2 -> ... lines in a single turn, optionally ending with look \"verify drawing\".
+  - Inspect the resulting screenshot honestly before finishing. NEVER emit done after 1-2 lines or if the drawing does not clearly look like the requested subject — keep refining or add missing parts first.";
 
 const GUIDE_CODING_IDES: &str = "\
 - Coding IDEs & AI coding agents (Antigravity, Cursor, Codex, Claude Code, Windsurf, VS Code):
@@ -132,6 +137,20 @@ fn active_window_title(ui_summary: &str) -> &str {
     body.lines()
         .find(|line| line.contains("[FOREGROUND]"))
         .unwrap_or("")
+}
+
+fn is_canvas_task(goal: &str, ui_summary: &str) -> bool {
+    let haystack = format!("{goal} {}", active_window_title(ui_summary)).to_ascii_lowercase();
+    haystack.contains("mspaint")
+        || haystack.contains("paint")
+        || haystack
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "draw" || w == "drawing")
+        || haystack.contains("sketch")
+        || haystack.contains("whiteboard")
+        || haystack.contains("excalidraw")
+        || haystack.contains("figma")
+        || haystack.contains("canvas")
 }
 
 fn build_dynamic_hints(goal: &str, ui_summary: &str) -> String {
@@ -203,17 +222,7 @@ fn build_dynamic_hints(goal: &str, ui_summary: &str) -> String {
         hints.push('\n');
         hints.push_str(GUIDE_DOCS_SLIDES);
     }
-    if haystack.contains("mspaint")
-        || haystack.contains("paint")
-        || haystack
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| w == "draw" || w == "drawing")
-        || haystack.contains("sketch")
-        || haystack.contains("whiteboard")
-        || haystack.contains("excalidraw")
-        || haystack.contains("figma")
-        || haystack.contains("canvas")
-    {
+    if is_canvas_task(goal, ui_summary) {
         hints.push('\n');
         hints.push_str(GUIDE_CANVAS);
     }
@@ -983,6 +992,11 @@ fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Vec<u8> {
     buf
 }
 
+fn is_drag_line(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    lower.starts_with("drag ") || lower.starts_with("drag_path ")
+}
+
 fn should_stop_sse_early(acc: &str) -> bool {
     if !acc.ends_with('\n') {
         return false;
@@ -994,6 +1008,17 @@ fn should_stop_sse_early(acc: &str) -> bool {
         .collect();
     if lines.is_empty() {
         return false;
+    }
+    let all_drag = lines
+        .iter()
+        .all(|l| is_drag_line(l) || l.to_ascii_lowercase().starts_with("look"));
+    if all_drag {
+        if lines.len() >= 12 {
+            return true;
+        }
+        return lines
+            .last()
+            .is_some_and(|l| l.to_ascii_lowercase().starts_with("look"));
     }
     if lines.len() >= 4 {
         return true;
@@ -1025,16 +1050,49 @@ fn normalize_plan(raw: &str) -> Result<String, String> {
         return Err("empty command block".into());
     }
     let mut plan = first.to_owned();
+    let first_is_drag = is_drag_line(first);
     let mut saw_expect = false;
+    let mut saw_look = false;
     for (idx, line) in lines.by_ref().enumerate() {
         if fenced && line == "```" {
             return Ok(plan);
+        }
+        if line.starts_with("```") {
+            return Ok(first.to_owned());
+        }
+        if first_is_drag {
+            if saw_look || idx >= 11 {
+                return Ok(first.to_owned());
+            }
+            if !saw_expect && is_drag_line(line) {
+                plan.push('\n');
+                plan.push_str(line);
+                continue;
+            }
+            if !saw_expect && line.to_ascii_lowercase().starts_with("look") {
+                saw_look = true;
+                plan.push('\n');
+                plan.push_str(line);
+                continue;
+            }
+            if idx <= 2 && line.to_ascii_lowercase().starts_with("expect_") {
+                saw_expect = true;
+                plan.push('\n');
+                plan.push_str(line);
+                continue;
+            }
+            if saw_expect && idx <= 3 && line.to_ascii_lowercase().starts_with("done") {
+                plan.push('\n');
+                plan.push_str(line);
+                continue;
+            }
+            return Ok(first.to_owned());
         }
         if line.to_ascii_lowercase().starts_with("expect_") {
             saw_expect = true;
         }
         let max_tail = if saw_expect { 3 } else { 2 };
-        if idx >= max_tail || line.starts_with("```") {
+        if idx >= max_tail {
             return Ok(first.to_owned());
         }
         plan.push('\n');
@@ -1224,8 +1282,16 @@ impl PlannerBackend for MultiProviderPlanner {
                 redact_secrets,
             );
 
+            let canvas_mode = is_canvas_task(goal, ui_summary);
             let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
-            let max_tokens: u32 = if planner.recovery { 1024 } else { 256 };
+            let max_tokens: u32 = if planner.recovery {
+                1024
+            } else if canvas_mode {
+                768
+            } else {
+                256
+            };
+            let max_emitted: usize = if canvas_mode { 12 } else { 4 };
             let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
             let idle_timeout = effective_planner_timeout(
                 &cfg.provider,
@@ -1237,6 +1303,7 @@ impl PlannerBackend for MultiProviderPlanner {
             struct LinePump {
                 buf: String,
                 emitted: usize,
+                max_emitted: usize,
                 in_fence: bool,
                 raw_acc: String,
                 tx: tokio::sync::mpsc::Sender<Result<String, String>>,
@@ -1276,13 +1343,14 @@ impl PlannerBackend for MultiProviderPlanner {
                     if self.tx.send(Ok(line)).await.is_err() {
                         return false;
                     }
-                    self.emitted < 4 && !should_stop_sse_early(&self.raw_acc)
+                    self.emitted < self.max_emitted && !should_stop_sse_early(&self.raw_acc)
                 }
             }
 
             let mut pump = LinePump {
                 buf: String::new(),
                 emitted: 0,
+                max_emitted,
                 in_fence: false,
                 raw_acc: String::new(),
                 tx: tx.clone(),
@@ -1330,7 +1398,13 @@ impl PlannerBackend for MultiProviderPlanner {
                                     zerodrag_llm::gemini::fast_thinking(&cfg.model)
                                 },
                                 temperature: Some(0.0),
-                                max_output_tokens: Some(if planner.recovery { 1024 } else { 96 }),
+                                max_output_tokens: Some(if planner.recovery {
+                                    1024
+                                } else if canvas_mode {
+                                    512
+                                } else {
+                                    96
+                                }),
                             }),
                         };
                         match tokio::time::timeout(
@@ -1577,8 +1651,15 @@ impl PlannerBackend for MultiProviderPlanner {
         let user_prompt =
             build_user_prompt_with_redaction(goal, frame, ui_summary, &hints_block, redact_secrets);
 
+        let canvas_mode = is_canvas_task(goal, ui_summary);
         let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
-        let max_tokens: u32 = if self.recovery { 1024 } else { 256 };
+        let max_tokens: u32 = if self.recovery {
+            1024
+        } else if canvas_mode {
+            768
+        } else {
+            256
+        };
         let idle_timeout = effective_planner_timeout(
             &cfg.provider,
             cfg.base_url.as_deref(),
@@ -1628,7 +1709,13 @@ impl PlannerBackend for MultiProviderPlanner {
                             zerodrag_llm::gemini::fast_thinking(&cfg.model)
                         },
                         temperature: Some(0.0),
-                        max_output_tokens: Some(if self.recovery { 1024 } else { 96 }),
+                        max_output_tokens: Some(if self.recovery {
+                            1024
+                        } else if canvas_mode {
+                            512
+                        } else {
+                            96
+                        }),
                     }),
                 };
 
@@ -2517,5 +2604,22 @@ mod tests {
             &ProviderKind::OpenAi,
             Some("http://localhost:8000/v1")
         ));
+    }
+
+    #[test]
+    fn normalize_and_early_stop_preserve_multi_stroke_canvas_batches() {
+        let strokes = [
+            "drag_path 400,200 -> 360,280 -> 440,280 -> 400,200",
+            "drag_path 360,280 -> 360,460 -> 440,460 -> 440,280",
+            "drag_path 360,420 -> 320,490 -> 360,460",
+            "drag_path 440,420 -> 480,490 -> 440,460",
+            "drag 385 330 415 360",
+        ]
+        .join("\n");
+        assert_eq!(normalize_plan(&strokes).unwrap(), strokes);
+        assert!(!should_stop_sse_early(&format!("{strokes}\n")));
+        assert!(should_stop_sse_early(&format!(
+            "{strokes}\nlook \"verify rocket\"\n"
+        )));
     }
 }
