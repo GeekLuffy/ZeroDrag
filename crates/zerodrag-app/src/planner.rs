@@ -26,6 +26,8 @@ Emit EXACTLY ONE command per line using ONLY these verbs (no markdown, no backti
   click x y                  (fallback: ALWAYS two integers, e.g. click 510 240; never a single number)
   double_click x y
   right_click x y
+  drag x1 y1 x2 y2         (drag mouse from (x1, y1) to (x2, y2): draw lines/shapes in Paint, move sliders, select text, or drag items)
+  drag_path x1,y1 -> x2,y2 -> ... (smooth multi-point stroke up to 64 points without releasing left button: polygons, curves, rockets, paths)
   type \"text\"              (type into currently focused control; append {ENTER} to submit)
   press \"ctrl+l\"           (key combo: enter, tab, esc, win+r, win+d, win+l, ctrl+c, alt+tab, volume_up, volume_down, volume_mute, etc.)
   scroll dx dy
@@ -109,6 +111,9 @@ const GUIDE_EXCEL: &str = "\
 
 const GUIDE_DOCS_SLIDES: &str = "\
 - Editing Word / Google Docs & PowerPoint / Google Slides: click #ID inside the document canvas or slide text box to focus, type text (or use clipboard_write + press \"ctrl+v\" for multi-line blocks), and verify before saving or emitting done \"...\".";
+
+const GUIDE_CANVAS: &str = "\
+- Canvas / Paint / drawing (MS Paint, Excalidraw, Figma, whiteboard): emit look \"inspect canvas bounds\" first if you need to see canvas bounds. Select a Shape or Brush tool if helpful, then use drag x1 y1 x2 y2 or drag_path x1,y1 -> x2,y2 -> ... with concrete full-screen pixel coordinates (never use single click dots to draw lines).";
 
 const GUIDE_CODING_IDES: &str = "\
 - Coding IDEs & AI coding agents (Antigravity, Cursor, Codex, Claude Code, Windsurf, VS Code):
@@ -197,6 +202,20 @@ fn build_dynamic_hints(goal: &str, ui_summary: &str) -> String {
     {
         hints.push('\n');
         hints.push_str(GUIDE_DOCS_SLIDES);
+    }
+    if haystack.contains("mspaint")
+        || haystack.contains("paint")
+        || haystack
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "draw" || w == "drawing")
+        || haystack.contains("sketch")
+        || haystack.contains("whiteboard")
+        || haystack.contains("excalidraw")
+        || haystack.contains("figma")
+        || haystack.contains("canvas")
+    {
+        hints.push('\n');
+        hints.push_str(GUIDE_CANVAS);
     }
     if haystack.contains("antigravity")
         || haystack.contains("cursor")
@@ -356,6 +375,227 @@ fn is_local_target(provider: &ProviderKind, base_url: Option<&str>) -> bool {
             | ProviderKind::Vllm
             | ProviderKind::OpenAiCompatible
     ) || is_loopback_endpoint(base_url)
+}
+
+fn should_redact_secrets(provider: &ProviderKind, base_url: Option<&str>) -> bool {
+    if is_loopback_endpoint(base_url) {
+        return false;
+    }
+    match provider {
+        ProviderKind::Ollama | ProviderKind::LmStudio | ProviderKind::Vllm => {
+            base_url.is_some_and(|u| !u.trim().is_empty())
+        }
+        _ => true,
+    }
+}
+
+const REDACTED_SECRET: &str = "[REDACTED_SECRET]";
+
+fn is_token_left_boundary(text: &str, idx: usize) -> bool {
+    text[..idx]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+}
+
+fn is_token_right_boundary(text: &str, idx: usize) -> bool {
+    text[idx..]
+        .chars()
+        .next()
+        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+}
+
+fn is_card_left_boundary(text: &str, idx: usize) -> bool {
+    let mut rev = text[..idx].chars().rev();
+    match rev.next() {
+        None => true,
+        Some('#') => false,
+        Some('-') => !rev.next().is_some_and(|c| c.is_ascii_digit()),
+        Some(c) => !c.is_ascii_alphanumeric() && c != '_',
+    }
+}
+
+fn is_url_safe_b64_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn match_pem_private_key(rest: &str) -> Option<usize> {
+    if !rest.starts_with("-----BEGIN ") {
+        return None;
+    }
+    let header_line_end = rest.find(['\n', '\r']).unwrap_or(rest.len());
+    let header_close_rel = rest[11..header_line_end].find("-----")?;
+    let header_label = &rest[11..11 + header_close_rel];
+    if !header_label.contains("PRIVATE KEY") {
+        return None;
+    }
+    let mut pos = 11 + header_close_rel + 5;
+    while let Some(end_rel) = rest[pos..].find("-----END ") {
+        let marker = pos + end_rel;
+        let line_end = rest[marker..]
+            .find(['\n', '\r'])
+            .map_or(rest.len(), |n| marker + n);
+        let label_start = marker + 9;
+        if let Some(close_rel) = rest[label_start..line_end].find("-----") {
+            let end_label = &rest[label_start..label_start + close_rel];
+            if end_label.contains("PRIVATE KEY") {
+                return Some(label_start + close_rel + 5);
+            }
+            pos = label_start + close_rel + 5;
+        } else {
+            pos = label_start;
+        }
+    }
+    Some(rest.len())
+}
+
+fn match_jwt(rest: &str) -> Option<usize> {
+    if !rest.starts_with("eyJ") {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut p = 3;
+    while p < bytes.len() && is_url_safe_b64_byte(bytes[p]) {
+        p += 1;
+    }
+    if bytes.get(p) != Some(&b'.') || !rest[p + 1..].starts_with("eyJ") {
+        return None;
+    }
+    p += 4;
+    while p < bytes.len() && is_url_safe_b64_byte(bytes[p]) {
+        p += 1;
+    }
+    if bytes.get(p) != Some(&b'.') {
+        return None;
+    }
+    let sig_start = p + 1;
+    p = sig_start;
+    while p < bytes.len() && is_url_safe_b64_byte(bytes[p]) {
+        p += 1;
+    }
+    (p > sig_start).then_some(p)
+}
+
+fn match_prefixed_key(
+    rest: &str,
+    prefix: &str,
+    min_total_len: usize,
+    allow_hyphen: bool,
+) -> Option<usize> {
+    if !rest.starts_with(prefix) {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut p = prefix.len();
+    while p < bytes.len()
+        && (bytes[p].is_ascii_alphanumeric()
+            || bytes[p] == b'_'
+            || (allow_hyphen && bytes[p] == b'-'))
+    {
+        p += 1;
+    }
+    (p >= min_total_len).then_some(p)
+}
+
+fn match_aws_access_key(rest: &str) -> Option<usize> {
+    if rest.len() < 20 || !rest.starts_with("AKIA") {
+        return None;
+    }
+    rest.as_bytes()[4..20]
+        .iter()
+        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        .then_some(20)
+}
+
+fn is_luhn_valid(digits: &[u8]) -> bool {
+    if digits.len() < 13 || digits.len() > 19 || digits.iter().all(|&d| d == 0) {
+        return false;
+    }
+    let mut sum = 0u32;
+    let mut double = false;
+    for &d in digits.iter().rev() {
+        let mut val = d as u32;
+        if double {
+            val *= 2;
+            if val > 9 {
+                val -= 9;
+            }
+        }
+        sum += val;
+        double = !double;
+    }
+    sum.is_multiple_of(10)
+}
+
+fn match_luhn_card(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_digit() {
+        return None;
+    }
+    let mut digits = Vec::with_capacity(20);
+    let mut p = 0;
+    while p < bytes.len() {
+        let b = bytes[p];
+        if b.is_ascii_digit() {
+            digits.push(b - b'0');
+            if digits.len() > 19 {
+                return None;
+            }
+            p += 1;
+        } else if (b == b' ' || b == b'-') && bytes.get(p + 1).is_some_and(u8::is_ascii_digit) {
+            p += 1;
+        } else {
+            break;
+        }
+    }
+    is_luhn_valid(&digits).then_some(p)
+}
+
+/// Redacts outbound credentials, private key blocks, JWTs, and Luhn-valid payment card
+/// sequences from UI context text before sending it to cloud planner providers.
+pub fn scrub_outbound_secrets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+
+        if let Some(len) = match_pem_private_key(rest) {
+            out.push_str(REDACTED_SECRET);
+            i += len;
+            continue;
+        }
+
+        if is_token_left_boundary(text, i) {
+            let token_len = match_jwt(rest)
+                .or_else(|| match_prefixed_key(rest, "sk-", 20, true))
+                .or_else(|| match_prefixed_key(rest, "AIza", 25, true))
+                .or_else(|| match_prefixed_key(rest, "github_pat_", 23, false))
+                .or_else(|| match_prefixed_key(rest, "ghp_", 16, false))
+                .or_else(|| match_prefixed_key(rest, "gho_", 16, false))
+                .or_else(|| match_aws_access_key(rest));
+            if let Some(len) = token_len
+                && is_token_right_boundary(text, i + len)
+            {
+                out.push_str(REDACTED_SECRET);
+                i += len;
+                continue;
+            }
+        }
+
+        if is_card_left_boundary(text, i)
+            && let Some(len) = match_luhn_card(rest)
+            && is_token_right_boundary(text, i + len)
+        {
+            out.push_str(REDACTED_SECRET);
+            i += len;
+            continue;
+        }
+
+        let ch = rest.chars().next().expect("i < text.len()");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// Computes the per-turn idle LLM timeout (resets whenever stream tokens arrive).
@@ -843,12 +1083,28 @@ impl From<zerodrag_llm::openai_compat::OpenAiUsage> for ReportedUsage {
     }
 }
 
+#[cfg(test)]
 fn build_user_prompt(
     goal: &str,
     frame: Option<&CapturedFrame>,
     ui_summary: &str,
     hints_block: &str,
 ) -> String {
+    build_user_prompt_with_redaction(goal, frame, ui_summary, hints_block, true)
+}
+
+fn build_user_prompt_with_redaction(
+    goal: &str,
+    frame: Option<&CapturedFrame>,
+    ui_summary: &str,
+    hints_block: &str,
+    redact_secrets: bool,
+) -> String {
+    let summary = if redact_secrets {
+        std::borrow::Cow::Owned(scrub_outbound_secrets(ui_summary))
+    } else {
+        std::borrow::Cow::Borrowed(ui_summary)
+    };
     if let Some(f) = frame {
         let scale_note = if f.width > 1280 {
             "\nNote: Attached JPEG is downscaled to max 1280px width; raw pixel coordinates must use the full screen dimensions above. Prefer #ID over raw pixel coords."
@@ -856,12 +1112,12 @@ fn build_user_prompt(
             ""
         };
         format!(
-            "Goal: {goal}\nScreen: {}x{}{scale_note}{hints_block}\nContext:\n{ui_summary}",
+            "Goal: {goal}\nScreen: {}x{}{scale_note}{hints_block}\nContext:\n{summary}",
             f.width, f.height
         )
     } else {
         format!(
-            "[SCREEN_MODE: TEXT-FIRST] No screenshot attached. Use visible UI data (or emit look \"reason\" if you need a screenshot). Never guess coordinates or visual results.\nGoal: {goal}{hints_block}\nContext:\n{ui_summary}"
+            "[SCREEN_MODE: TEXT-FIRST] No screenshot attached. Use visible UI data (or emit look \"reason\" if you need a screenshot). Never guess coordinates or visual results.\nGoal: {goal}{hints_block}\nContext:\n{summary}"
         )
     }
 }
@@ -959,7 +1215,14 @@ impl PlannerBackend for MultiProviderPlanner {
             } else {
                 format!("\nHints:{dynamic_hints}")
             };
-            let user_prompt = build_user_prompt(goal, frame, ui_summary, &hints_block);
+            let redact_secrets = should_redact_secrets(&cfg.provider, cfg.base_url.as_deref());
+            let user_prompt = build_user_prompt_with_redaction(
+                goal,
+                frame,
+                ui_summary,
+                &hints_block,
+                redact_secrets,
+            );
 
             let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
             let max_tokens: u32 = if planner.recovery { 1024 } else { 256 };
@@ -1189,8 +1452,13 @@ impl PlannerBackend for MultiProviderPlanner {
                         included_image = !jpeg.is_empty();
                         let text_only_prompt;
                         let prompt_for_call = if jpeg.is_empty() && frame.is_some() {
-                            text_only_prompt =
-                                build_user_prompt(goal, None, ui_summary, &hints_block);
+                            text_only_prompt = build_user_prompt_with_redaction(
+                                goal,
+                                None,
+                                ui_summary,
+                                &hints_block,
+                                redact_secrets,
+                            );
                             &text_only_prompt
                         } else {
                             &user_prompt
@@ -1305,7 +1573,9 @@ impl PlannerBackend for MultiProviderPlanner {
         } else {
             format!("\nHints:{dynamic_hints}")
         };
-        let user_prompt = build_user_prompt(goal, frame, ui_summary, &hints_block);
+        let redact_secrets = should_redact_secrets(&cfg.provider, cfg.base_url.as_deref());
+        let user_prompt =
+            build_user_prompt_with_redaction(goal, frame, ui_summary, &hints_block, redact_secrets);
 
         let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
         let max_tokens: u32 = if self.recovery { 1024 } else { 256 };
@@ -1473,7 +1743,13 @@ impl PlannerBackend for MultiProviderPlanner {
                 )?;
                 let mut last_err: Option<String> = None;
                 let mut out: Option<String> = None;
-                let text_only_prompt = build_user_prompt(goal, None, ui_summary, &hints_block);
+                let text_only_prompt = build_user_prompt_with_redaction(
+                    goal,
+                    None,
+                    ui_summary,
+                    &hints_block,
+                    redact_secrets,
+                );
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
                     let opened = tokio::time::timeout(idle_timeout, async {
                         if let Some(f) = frame
@@ -1572,7 +1848,13 @@ impl PlannerBackend for MultiProviderPlanner {
                 )?;
                 let mut last_err: Option<String> = None;
                 let mut out: Option<String> = None;
-                let text_user_prompt = build_user_prompt(goal, None, ui_summary, &hints_block);
+                let text_user_prompt = build_user_prompt_with_redaction(
+                    goal,
+                    None,
+                    ui_summary,
+                    &hints_block,
+                    redact_secrets,
+                );
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
                     let mut fell_back_from_image = false;
                     let image_bytes = frame
@@ -2105,5 +2387,135 @@ mod tests {
 
         let generic = friendly_api_error("operation timed out");
         assert!(generic.contains("LLM timeout in Settings"));
+    }
+
+    #[test]
+    fn system_prompt_documents_drag_and_drag_path_and_plan_helpers_preserve_them() {
+        assert!(SYSTEM_PROMPT.contains("drag x1 y1 x2 y2"));
+        assert!(SYSTEM_PROMPT.contains("drag_path x1,y1 -> x2,y2 -> ..."));
+        #[cfg(target_os = "linux")]
+        {
+            let lp = linux_system_prompt();
+            assert!(lp.contains("drag x1 y1 x2 y2"));
+            assert!(lp.contains("drag_path x1,y1 -> x2,y2 -> ..."));
+        }
+
+        let drag_line = "drag 120 240 480 360\n";
+        let path_line = "drag_path 100,200 -> 180,140 -> 260,200\n";
+        assert!(!should_stop_sse_early(drag_line));
+        assert!(!should_stop_sse_early(path_line));
+        assert_eq!(normalize_plan(drag_line).unwrap(), "drag 120 240 480 360");
+        assert_eq!(
+            normalize_plan(
+                "drag_path 100,200 -> 180,140 -> 260,200\nexpect_change\ndone \"Drawn\""
+            )
+            .unwrap(),
+            "drag_path 100,200 -> 180,140 -> 260,200\nexpect_change\ndone \"Drawn\""
+        );
+    }
+
+    #[test]
+    fn dynamic_hints_include_canvas_guide_only_when_relevant() {
+        for goal in [
+            "open mspaint and sketch a house",
+            "draw a rocket in Paint",
+            "create a diagram on excalidraw whiteboard",
+            "sketch layout in figma canvas",
+        ] {
+            let hints = build_dynamic_hints(goal, "");
+            assert!(
+                hints.contains("drag_path"),
+                "expected GUIDE_CANVAS for goal: {goal}"
+            );
+            assert!(
+                hints.contains("look"),
+                "expected look hint in GUIDE_CANVAS for goal: {goal}"
+            );
+        }
+
+        let by_fg = build_dynamic_hints(
+            "add a triangle",
+            "<open_windows>\n- [FOREGROUND] Untitled - Paint\n</open_windows>",
+        );
+        assert!(by_fg.contains("drag x1 y1 x2 y2"));
+
+        for unrelated in ["mute audio", "withdraw money from bank", "open notepad"] {
+            let hints = build_dynamic_hints(unrelated, "");
+            assert!(
+                !hints.contains("drag_path"),
+                "did not expect GUIDE_CANVAS for goal: {unrelated}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_outbound_secrets_redacts_keys_tokens_jwt_pem_and_luhn_cards() {
+        let openai = "sk-proj-1234567890abcdef123456";
+        let anthropic = "sk-ant-api03-abcdefghijklmnop1234";
+        let google = "AIzaSyD1234567890abcdefGHIJKL";
+        let gh_classic = "ghp_1234567890abcdefghij1234567890";
+        let gh_oauth = "gho_1234567890abcdefghij1234567890";
+        let gh_pat = "github_pat_11AABBCCDD0123456789abcdef";
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let pem =
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END RSA PRIVATE KEY-----";
+        let unclosed_pem = "prefix -----BEGIN PRIVATE KEY-----\nabc123def456";
+        let visa = "4111 1111 1111 1111";
+        let visa_hyph = "4111-1111-1111-1111";
+        let amex = "378282246310005";
+
+        for secret in [
+            openai, anthropic, google, gh_classic, gh_oauth, gh_pat, aws, jwt, pem, visa,
+            visa_hyph, amex,
+        ] {
+            let text = format!("field value: {secret} ok");
+            let scrubbed = scrub_outbound_secrets(&text);
+            assert_eq!(
+                scrubbed, "field value: [REDACTED_SECRET] ok",
+                "failed to scrub secret: {secret}"
+            );
+        }
+
+        assert_eq!(
+            scrub_outbound_secrets(unclosed_pem),
+            "prefix [REDACTED_SECRET]"
+        );
+
+        // Normal UI labels, #ID numbers, timestamps, dimensions, short tokens, and non-Luhn numbers stay intact.
+        let benign = "Button #42 \"Save 1920x1080\" 2026-12-27 13:29:00 id=#4111111111111111 ref=1234567890123456 card=4111-1111-1111-1112 task-management-application-view short=sk-123";
+        assert_eq!(scrub_outbound_secrets(benign), benign);
+
+        // Cloud prompts scrub ui_summary while local/unredacted prompts preserve it.
+        let summary = format!("Edit {openai}");
+        let cloud_prompt = build_user_prompt_with_redaction(
+            "read screen",
+            None,
+            &summary,
+            "",
+            should_redact_secrets(&ProviderKind::Gemini, None),
+        );
+        assert!(cloud_prompt.contains("[REDACTED_SECRET]"));
+        assert!(!cloud_prompt.contains(openai));
+
+        let local_prompt = build_user_prompt_with_redaction(
+            "read screen",
+            None,
+            &summary,
+            "",
+            should_redact_secrets(&ProviderKind::Ollama, Some("http://127.0.0.1:11434/v1")),
+        );
+        assert!(local_prompt.contains(openai));
+        assert!(!local_prompt.contains("[REDACTED_SECRET]"));
+
+        assert!(should_redact_secrets(
+            &ProviderKind::OpenAiCompatible,
+            Some("https://api.example.com/v1")
+        ));
+        assert!(!should_redact_secrets(&ProviderKind::Ollama, None));
+        assert!(!should_redact_secrets(
+            &ProviderKind::OpenAi,
+            Some("http://localhost:8000/v1")
+        ));
     }
 }

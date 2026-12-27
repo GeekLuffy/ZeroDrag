@@ -1789,6 +1789,8 @@ fn check_fast_step_excluded_against_windows(
         | zerodrag_core::ActionCommand::Click { .. }
         | zerodrag_core::ActionCommand::DoubleClick { .. }
         | zerodrag_core::ActionCommand::RightClick { .. }
+        | zerodrag_core::ActionCommand::Drag { .. }
+        | zerodrag_core::ActionCommand::DragPath { .. }
         | zerodrag_core::ActionCommand::InvokeElement { .. } => {
             if let Some(fg) = windows.iter().find(|w| w.is_foreground)
                 && (matches_excluded(&fg.title) || matches_excluded(&fg.process_name))
@@ -1816,6 +1818,8 @@ pub(crate) fn check_fast_step_excluded(
             | zerodrag_core::ActionCommand::Click { .. }
             | zerodrag_core::ActionCommand::DoubleClick { .. }
             | zerodrag_core::ActionCommand::RightClick { .. }
+            | zerodrag_core::ActionCommand::Drag { .. }
+            | zerodrag_core::ActionCommand::DragPath { .. }
             | zerodrag_core::ActionCommand::InvokeElement { .. }
     );
     let windows: Vec<_> = if needs_fg_check {
