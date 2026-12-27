@@ -381,10 +381,56 @@ pub struct ConfirmTarget {
     pub hwnd: Option<isize>,
 }
 
+fn local_timing(step: usize, started: std::time::Instant) -> UiEvent {
+    let exec_ms = started.elapsed().as_millis() as u64;
+    UiEvent::StepTiming {
+        step,
+        total_ms: exec_ms,
+        capture_ms: 0,
+        uia_ms: 0,
+        llm_ms: 0,
+        exec_ms,
+        model_used: "Local".into(),
+        fallback_used: false,
+    }
+}
+
+async fn wait_if_paused(
+    safety: &SafetyHookState,
+    generation: u64,
+    tx: &std::sync::mpsc::Sender<UiEvent>,
+) {
+    if !safety.pause_requested.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = tx.send(UiEvent::RunPaused { paused: true });
+    while safety.pause_requested.load(Ordering::SeqCst)
+        && safety.abort_gen() == generation
+        && !safety.is_aborted()
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let _ = tx.send(UiEvent::RunPaused { paused: false });
+}
+
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UiEvent {
+    RunStarted,
+    RunPaused {
+        paused: bool,
+    },
+    StepTiming {
+        step: usize,
+        total_ms: u64,
+        capture_ms: u64,
+        uia_ms: u64,
+        llm_ms: u64,
+        exec_ms: u64,
+        model_used: String,
+        fallback_used: bool,
+    },
     Status {
         message: String,
     },
@@ -1018,6 +1064,9 @@ pub fn spawn_runtime_workers(
                 let mut last_local_cmd: Option<(zerodrag_core::ActionCommand, std::time::Instant)> =
                     None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
+                    worker_safety.pause_requested.store(false, Ordering::SeqCst);
+                    let _ = ui_tx.send(UiEvent::RunStarted);
+                    let mut turn = 0;
                     let live_cfg = crate::config::load_user_config();
                     zerodrag_core::set_active_permission_mode(live_cfg.permission_mode);
                     let fast_path_enabled = live_cfg.fast_path_enabled;
@@ -1034,15 +1083,17 @@ pub fn spawn_runtime_workers(
                         break;
                     }
                     let goal = goal_slice.to_string();
+                    let local_start = std::time::Instant::now();
                     if fast_path_enabled
                         && let Some(reply) =
                             try_local_clock_reply(&goal).or_else(|| try_local_math_reply(&goal))
                     {
+                        let _ = ui_tx.send(local_timing(1, local_start));
                         append_log("EXEC", &format!("{reply} (local)"));
                         let _ = ui_tx.send(UiEvent::Executed {
                             line: format!("{reply} (local)"),
                         });
-                        let _ = ui_tx.send(UiEvent::Status { message: reply.clone() });
+                        let _ = ui_tx.send(UiEvent::Status { message: format!("Done: {reply}") });
                         crate::usage::record_fast_path(&reply);
                         continue;
                     }
@@ -1087,6 +1138,7 @@ pub fn spawn_runtime_workers(
                         worker_safety.set_driving(effective_mode == AgentMode::Drive);
 
                         for (idx, step) in steps.into_iter().enumerate() {
+                            wait_if_paused(&worker_safety, start_gen, &ui_tx).await;
                             if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                                 let _ = ui_tx.send(UiEvent::Aborted {
                                     message: worker_safety.abort_message().to_string(),
@@ -1120,7 +1172,11 @@ pub fn spawn_runtime_workers(
                                 &step.command,
                             ) {
                                 SafetyDecision::Allow => {
-                                    match injector.execute_local_step(&step).await {
+                                    let started = std::time::Instant::now();
+                                    let result = injector.execute_local_step(&step).await;
+                                    turn += 1;
+                                    let _ = ui_tx.send(local_timing(turn, started));
+                                    match result {
                                         Ok(()) => {
                                             if total_steps > 1 || is_stateless_hardware_cmd(&step.command) {
                                                 last_local_cmd = None;
@@ -1265,6 +1321,7 @@ pub fn spawn_runtime_workers(
                     let mut consumed = 0usize;
                     while consumed < max_agent_steps {
                         let step = consumed;
+                        wait_if_paused(&worker_safety, start_gen, &ui_tx).await;
                         if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                             agent.abort_flag.store(true, Ordering::SeqCst);
                             let _ = ui_tx.send(UiEvent::Aborted {
@@ -1276,6 +1333,7 @@ pub fn spawn_runtime_workers(
                             .abort_flag
                             .store(worker_safety.is_aborted(), Ordering::SeqCst);
                         agent.last_step_timing = None;
+                        agent.planner.begin_step();
                         let agent_mode = agent.mode;
                         let step_t0 = std::time::Instant::now();
                         let before = agent.step_history.len();
@@ -1315,6 +1373,15 @@ pub fn spawn_runtime_workers(
                         if actions > 1 {
                             append_log("BATCH", &format!("step={step} actions={actions}"));
                         }
+                        let t = agent.last_step_timing.unwrap_or_default();
+                        let (model_used, fallback_used) = agent.planner.answer();
+                        turn += 1;
+                        let _ = ui_tx.send(UiEvent::StepTiming {
+                            step: turn, total_ms: total_ms as u64,
+                            capture_ms: t.capture_ms, uia_ms: t.uia_ms,
+                            llm_ms: t.llm_ms, exec_ms: t.exec_ms,
+                            model_used, fallback_used,
+                        });
                         if let Some(t) = agent.last_step_timing.take() {
                             append_log(
                                 "TIMING",
@@ -1373,6 +1440,7 @@ pub fn spawn_runtime_workers(
                             }
                             Ok(false) => break,
                             Err(err) => {
+                                append_log("ERR", &format!("Step error: {err}"));
                                 let _ = ui_tx.send(UiEvent::Error {
                                     message: format!("Step error: {err}"),
                                 });
@@ -1835,6 +1903,51 @@ pub(crate) fn check_fast_step_excluded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_event_serializes_for_webview() {
+        let event = UiEvent::StepTiming {
+            step: 2,
+            total_ms: 2050,
+            capture_ms: 80,
+            uia_ms: 50,
+            llm_ms: 1900,
+            exec_ms: 20,
+            model_used: "backup".into(),
+            fallback_used: true,
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({
+                "kind":"step_timing","step":2,"total_ms":2050,"capture_ms":80,"uia_ms":50,
+                "llm_ms":1900,"exec_ms":20,"model_used":"backup","fallback_used":true
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_paused_run() {
+        let safety = SafetyHookState::default();
+        safety.pause_requested.store(true, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = async {
+            tokio::task::yield_now().await;
+            safety.aborted.store(true, Ordering::SeqCst);
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::join!(wait_if_paused(&safety, safety.abort_gen(), &tx), stop);
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiEvent::RunPaused { paused: true })
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiEvent::RunPaused { paused: false })
+        ));
+    }
 
     #[test]
     fn parses_agent_modes_cleanly() {

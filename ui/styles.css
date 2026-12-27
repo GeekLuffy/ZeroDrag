@@ -2842,6 +2842,31 @@ body.hud-mode .brand-menu {
   background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-elevated));
 }
 
+#liveMetric:empty { display: none; }
+#liveMetric { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+#runTimeline {
+  flex: none;
+  margin-bottom: 8px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+#runTimeline summary { cursor: pointer; padding: 4px 0; }
+#runState { margin-left: 6px; }
+#runSteps {
+  max-height: min(20vh, 160px);
+  overflow: auto;
+  list-style: none;
+  margin: 4px 0;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+#runSteps li {
+  padding: 6px 0;
+  border-top: 1px solid var(--border-hairline);
+  overflow-wrap: anywhere;
+}
+#runSteps small { display: block; margin-top: 3px; font-size: 11px; }
+
 .live-task-bar.hidden {
   display: none;
 }

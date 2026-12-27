@@ -463,6 +463,14 @@ fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), 
 }
 
 #[tauri::command]
+fn set_task_paused(paused: bool, state: tauri::State<'_, AppState>) {
+    state
+        .safety_state
+        .pause_requested
+        .store(paused, Ordering::SeqCst);
+}
+
+#[tauri::command]
 fn abort_agent(state: tauri::State<'_, AppState>) -> Result<(), String> {
     if let Ok(mut guard) = state.pending_action.lock() {
         *guard = None;
@@ -1315,6 +1323,7 @@ fn run_gui() {
             submit_goal,
             set_mode,
             toggle_voice,
+            set_task_paused,
             abort_agent,
             approve_pending_action,
             reject_pending_action,
@@ -1411,6 +1420,10 @@ fn run_gui() {
                             let Ok(ev) = ui_rx.recv() else { break };
                             ev
                         };
+                        if matches!(ev, UiEvent::StepTiming { .. } | UiEvent::RunStarted | UiEvent::RunPaused { .. }) {
+                            let _ = bridge_handle.emit_to("main", "zerodrag://event", &ev);
+                            continue;
+                        }
                         if matches!(ev, UiEvent::Quit) {
                             bridge_handle.exit(0);
                             break;

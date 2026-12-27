@@ -67,6 +67,7 @@ pub struct SafetyHookState {
     pub aborted: Arc<AtomicBool>,
     pub user_takeover: AtomicBool,
     pub agent_driving: AtomicBool,
+    pub pause_requested: AtomicBool,
     pub ptt_held: AtomicBool,
     pub ptt_seen_by_audio: AtomicBool,
     abort_reason: AtomicU8,

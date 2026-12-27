@@ -82,6 +82,32 @@
     return `${mins}:${String(secs).padStart(2, "0")}`;
   }
 
+  function showPauseState(paused) {
+    const button = document.getElementById("livePause");
+    button.dataset.paused = String(paused);
+    button.textContent = paused ? "Resume" : "Pause";
+    button.title = paused ? "Resume this task" : "Pause after the current step or batch";
+    document.getElementById("runState").textContent = paused ? "Paused" : "Running";
+  }
+
+  function recordStep(p) {
+    const model = p.model_used || "No model response";
+    const label = (p.fallback_used ? "Fallback | " : "") + model;
+    const ms = p.model_used === "Local" ? p.exec_ms : p.llm_ms;
+    const metric = document.getElementById("liveMetric");
+    metric.textContent = (ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + "s") + " · " + label;
+    const row = document.createElement("li");
+    const phases = document.createElement("small");
+    phases.textContent = `Capture ${p.capture_ms} ms · UIA ${p.uia_ms} ms · LLM ${p.llm_ms} ms · Execute ${p.exec_ms} ms`;
+    metric.title = phases.textContent;
+    row.textContent = `Step ${p.step} · ${p.total_ms} ms · ${label}`;
+    row.append(phases);
+    document.getElementById("runSteps").prepend(row);
+    document.getElementById("runTimeline").hidden = false;
+    liveTask.steps = p.step;
+    renderLiveTask();
+  }
+
   function renderLiveTask() {
     const bar = document.getElementById("liveTaskBar");
     if (!bar) return;
@@ -133,6 +159,7 @@
   }
 
   function stopLiveTask() {
+    document.getElementById("runState").textContent = "Ended";
     if (liveTask.timerId) {
       clearInterval(liveTask.timerId);
       liveTask.timerId = null;
@@ -183,6 +210,7 @@
       s === "listening" ||
       s === "listening..." ||
       s === "error" ||
+      s.startsWith("step error:") ||
       s === "aborted" ||
       s.startsWith("done") ||
       s.includes("cancelled") ||
@@ -1202,6 +1230,25 @@
           renderRoute();
         }
         appendLog("error", `Submit goal failed: ${err}`);
+      }
+    });
+
+    document.getElementById("livePause").addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      const paused = button.dataset.paused !== "true";
+      button.disabled = true;
+      try {
+        await invoke("set_task_paused", { paused });
+        if (state.running && button.dataset.paused !== String(paused)) {
+          button.dataset.paused = String(paused);
+          button.textContent = paused ? "Resume" : "Pause";
+          button.title = paused ? "Cancel pending pause" : "Pause after the current step or batch";
+          document.getElementById("runState").textContent = paused ? "Pausing..." : "Running";
+        }
+      } catch (err) {
+        appendLog("error", `Pause failed: ${err}`);
+      } finally {
+        button.disabled = false;
       }
     });
 
@@ -2407,6 +2454,16 @@
       await listen("zerodrag://event", (ev) => {
         const p = ev.payload;
         if (!p) return;
+        if (p.kind === "run_started") {
+          document.getElementById("runSteps").replaceChildren();
+          document.getElementById("liveMetric").textContent = "";
+          document.getElementById("runTimeline").hidden = false;
+          liveTask.steps = 0;
+          showPauseState(false);
+          return;
+        }
+        if (p.kind === "run_paused") return showPauseState(p.paused);
+        if (p.kind === "step_timing") return recordStep(p);
         if (p.kind === "status") {
           document.getElementById("statusText").textContent = p.message;
           const planMatch = /^Planning\s*(?:\([^)]*\))?:\s*(.+?)\.{0,3}$/i.exec(String(p.message || ""));
@@ -2429,7 +2486,7 @@
           scheduleUsage();
           setAgentRunning(true);
           document.getElementById("statusText").textContent = "Running";
-          updateLiveTask(`Executed: ${p.line}`, true);
+          updateLiveTask(`Executed: ${p.line}`, false);
           appendLog("action", `Executed: ${p.line}`);
           refreshUia();
         } else if (p.kind === "error") {
