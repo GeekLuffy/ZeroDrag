@@ -67,8 +67,103 @@
     usageTimer = setTimeout(loadUsageSummary, 250);
   }
 
+  let liveTask = {
+    goal: "",
+    action: "",
+    steps: 0,
+    startedAt: 0,
+    timerId: null,
+  };
+
+  function formatElapsed(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${mins}:${String(secs).padStart(2, "0")}`;
+  }
+
+  function renderLiveTask() {
+    const bar = document.getElementById("liveTaskBar");
+    if (!bar) return;
+    if (!state.running && !liveTask.startedAt) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    const goalEl = document.getElementById("liveTaskGoal");
+    const stepEl = document.getElementById("liveTaskStepBadge");
+    const timeEl = document.getElementById("liveTaskElapsed");
+    const actEl = document.getElementById("liveTaskAction");
+    if (goalEl) goalEl.textContent = liveTask.goal || state.lastGoal || "Running task...";
+    if (stepEl) stepEl.textContent = `Step ${liveTask.steps}`;
+    if (timeEl) timeEl.textContent = liveTask.startedAt ? formatElapsed(Date.now() - liveTask.startedAt) : "0:00";
+    if (actEl) actEl.textContent = liveTask.action || "Thinking...";
+  }
+
+  function startLiveTask(goal, action) {
+    if (!liveTask.startedAt) {
+      liveTask.startedAt = Date.now();
+      liveTask.steps = 0;
+    }
+    if (goal) liveTask.goal = String(goal).trim();
+    if (action) liveTask.action = String(action).trim();
+    if (!liveTask.timerId) {
+      liveTask.timerId = setInterval(() => {
+        if (!state.running) {
+          clearInterval(liveTask.timerId);
+          liveTask.timerId = null;
+          return;
+        }
+        const timeEl = document.getElementById("liveTaskElapsed");
+        if (timeEl && liveTask.startedAt) {
+          timeEl.textContent = formatElapsed(Date.now() - liveTask.startedAt);
+        }
+      }, 1000);
+    }
+    renderLiveTask();
+  }
+
+  function updateLiveTask(action, incrementStep) {
+    if (!liveTask.startedAt) {
+      startLiveTask(state.lastGoal || "", action);
+    }
+    if (incrementStep) liveTask.steps += 1;
+    if (action) liveTask.action = String(action).trim();
+    renderLiveTask();
+  }
+
+  function stopLiveTask() {
+    if (liveTask.timerId) {
+      clearInterval(liveTask.timerId);
+      liveTask.timerId = null;
+    }
+    liveTask.startedAt = 0;
+    liveTask.goal = "";
+    liveTask.action = "";
+    liveTask.steps = 0;
+    const bar = document.getElementById("liveTaskBar");
+    if (bar) bar.classList.add("hidden");
+  }
+
+  function isRecoverableStepWarning(msg) {
+    const lower = String(msg || "").toLowerCase();
+    return (
+      lower.includes("does not support") ||
+      lower.includes("no enabled ui element") ||
+      lower.includes("no pixel change") ||
+      lower.includes("could not focus") ||
+      lower.includes("protected window layout") ||
+      lower.includes("foreground window changed")
+    );
+  }
+
   function setAgentRunning(running) {
-    if (state.running && !running) scheduleUsage();
+    if (state.running && !running) {
+      scheduleUsage();
+      stopLiveTask();
+    } else if (!state.running && running) {
+      startLiveTask(state.lastGoal || "", "Planning...");
+    }
     state.running = Boolean(running);
     const stopBtn = document.getElementById("stopAgentBtn");
     const runBtn = document.getElementById("runGoalBtn");
@@ -76,6 +171,7 @@
     if (stopBtn) stopBtn.classList.toggle("hidden", !state.running);
     if (runBtn) runBtn.classList.toggle("is-dim", state.running);
     if (pill) pill.classList.toggle("is-busy", state.running);
+    renderLiveTask();
   }
 
   function isIdleStatusMessage(msg) {
@@ -1092,7 +1188,10 @@
       pushGoalHistory(goal);
       goalInput.value = "";
       renderRoute();
+      state.lastGoal = goal;
+      stopLiveTask();
       setAgentRunning(true);
+      startLiveTask(goal, "Planning...");
       appendLog("info", `Goal: ${goal}`);
       try {
         await invoke("submit_goal", { goal });
@@ -1106,10 +1205,11 @@
       }
     });
 
-    document.getElementById("stopAgentBtn").addEventListener("click", async () => {
+    async function requestAbortAgent() {
       appendLog("abort", "Stop requested from UI");
       const statusText = document.getElementById("statusText");
       if (statusText) statusText.textContent = "Stopping...";
+      updateLiveTask("Stopping...", false);
       if (invoke) {
         try {
           await invoke("abort_agent");
@@ -1117,12 +1217,18 @@
           appendLog("error", `Abort failed: ${err}`);
         }
       }
-    });
+    }
+
+    document.getElementById("stopAgentBtn").addEventListener("click", requestAbortAgent);
+    document.getElementById("liveTaskStopBtn")?.addEventListener("click", requestAbortAgent);
 
     document.querySelectorAll(".chip[data-goal]").forEach((c) => {
       c.addEventListener("click", async () => {
         const goal = c.dataset.goal;
+        state.lastGoal = goal;
+        stopLiveTask();
         setAgentRunning(true);
+        startLiveTask(goal, "Planning...");
         appendLog("info", `Goal: ${goal}`);
         if (invoke) {
           try {
@@ -2303,10 +2409,16 @@
         if (!p) return;
         if (p.kind === "status") {
           document.getElementById("statusText").textContent = p.message;
+          const planMatch = /^Planning\s*(?:\([^)]*\))?:\s*(.+?)\.{0,3}$/i.exec(String(p.message || ""));
           if (isIdleStatusMessage(p.message)) {
             setAgentRunning(false);
           } else {
+            if (planMatch && planMatch[1]) {
+              state.lastGoal = planMatch[1].trim();
+              startLiveTask(state.lastGoal, p.message);
+            }
             setAgentRunning(true);
+            updateLiveTask(p.message, false);
           }
           if (p.message === "Approved action." || p.message === "Action cancelled.") {
             pendingActionId = null;
@@ -2315,13 +2427,21 @@
           appendLog("info", p.message);
         } else if (p.kind === "executed") {
           scheduleUsage();
+          setAgentRunning(true);
+          document.getElementById("statusText").textContent = "Running";
+          updateLiveTask(`Executed: ${p.line}`, true);
           appendLog("action", `Executed: ${p.line}`);
           refreshUia();
         } else if (p.kind === "error") {
           pendingActionId = null;
-          setAgentRunning(false);
           document.getElementById("approvalCard").classList.add("hidden");
-          document.getElementById("statusText").textContent = "Error";
+          if (state.running && isRecoverableStepWarning(p.message)) {
+            document.getElementById("statusText").textContent = "Recovering...";
+            updateLiveTask(`Warning: ${p.message}`, false);
+          } else {
+            setAgentRunning(false);
+            document.getElementById("statusText").textContent = "Error";
+          }
           appendLog("error", p.message);
         } else if (p.kind === "aborted") {
           pendingActionId = null;

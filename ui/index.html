@@ -138,6 +138,22 @@
               </div>
             </div>
 
+            <!-- Live Running Task Strip -->
+            <div id="liveTaskBar" class="live-task-bar hidden" role="status" aria-live="polite">
+              <div class="live-task-main">
+                <span class="live-task-pulse" aria-hidden="true"></span>
+                <div class="live-task-copy">
+                  <div class="live-task-title-row">
+                    <span id="liveTaskGoal" class="live-task-goal">Running task...</span>
+                    <span id="liveTaskStepBadge" class="live-task-badge">Step 0</span>
+                    <span id="liveTaskElapsed" class="live-task-timer">0:00</span>
+                  </div>
+                  <div id="liveTaskAction" class="live-task-action">Preparing...</div>
+                </div>
+              </div>
+              <button id="liveTaskStopBtn" type="button" class="btn btn-xs btn-danger" title="Stop current task (Esc×2)">Stop</button>
+            </div>
+
             <!-- Live Step Feed -->
             <div class="panel-subhead">
               <span class="activity-heading"><svg class="zd-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Activity</span>
