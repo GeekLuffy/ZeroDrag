@@ -378,6 +378,15 @@ where
             "graph",
             "canvas",
             "draw",
+            "paint",
+            "sketch",
+            "whiteboard",
+            "figma",
+            "excalidraw",
+            "diagram",
+            "design",
+            "layout",
+            "plot",
             "color",
             "colour",
             "map",
@@ -390,6 +399,33 @@ where
         ]
         .iter()
         .any(|kw| lower.contains(kw))
+    }
+
+    fn format_open_window(w: &crate::WindowInfo) -> String {
+        let width = (w.bounds[2] - w.bounds[0]).max(0);
+        let height = (w.bounds[3] - w.bounds[1]).max(0);
+        if w.is_foreground {
+            let cx = (w.bounds[0] + w.bounds[2]) / 2;
+            let cy = (w.bounds[1] + w.bounds[3]) / 2;
+            format!(
+                "- [{}] \"{}\" ({}x{} at {},{}..{},{}, center {},{}) [FOREGROUND]",
+                w.process_name,
+                w.title,
+                width,
+                height,
+                w.bounds[0],
+                w.bounds[1],
+                w.bounds[2],
+                w.bounds[3],
+                cx,
+                cy
+            )
+        } else {
+            format!(
+                "- [{}] \"{}\" ({}x{})",
+                w.process_name, w.title, width, height
+            )
+        }
     }
 
     fn is_mutating_command(cmd: &crate::ActionCommand) -> bool {
@@ -795,16 +831,7 @@ where
         let win_list = windows
             .iter()
             .take(16)
-            .map(|w| {
-                format!(
-                    "- [{}] \"{}\" ({}x{}){}",
-                    w.process_name,
-                    w.title,
-                    (w.bounds[2] - w.bounds[0]).max(0),
-                    (w.bounds[3] - w.bounds[1]).max(0),
-                    if w.is_foreground { " [FOREGROUND]" } else { "" }
-                )
-            })
+            .map(Self::format_open_window)
             .collect::<Vec<_>>()
             .join("\n");
 
@@ -3841,6 +3868,59 @@ mod tests {
         assert_eq!(
             *recorded,
             vec![Some([68, 168, 432, 332]), Some([18, -12, 182, 272]),]
+        );
+    }
+
+    #[test]
+    fn goal_requires_vision_triggers_for_visual_and_canvas_tasks() {
+        for goal in [
+            "open paint",
+            "sketch a flowchart",
+            "open whiteboard",
+            "inspect figma frame",
+            "open excalidraw",
+            "build a system diagram",
+            "review page design",
+            "check the layout",
+            "plot quarterly sales",
+        ] {
+            assert!(
+                AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::goal_requires_vision(
+                    goal
+                ),
+                "expected vision trigger for: {goal}"
+            );
+        }
+        assert!(
+            !AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::goal_requires_vision(
+                "open calculator"
+            )
+        );
+    }
+
+    #[test]
+    fn format_open_window_includes_bounds_and_center_only_for_foreground() {
+        let fg = crate::WindowInfo {
+            hwnd: 1,
+            title: "Untitled - Paint".to_string(),
+            process_name: "mspaint.exe".to_string(),
+            bounds: [100, 50, 1300, 850],
+            is_foreground: true,
+        };
+        let bg = crate::WindowInfo {
+            hwnd: 2,
+            title: "Notepad".to_string(),
+            process_name: "notepad.exe".to_string(),
+            bounds: [0, 0, 800, 600],
+            is_foreground: false,
+        };
+        assert_eq!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::format_open_window(&fg),
+            "- [mspaint.exe] \"Untitled - Paint\" (1200x800 at 100,50..1300,850, center 700,450) [FOREGROUND]"
+        );
+        assert_eq!(
+            AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::format_open_window(&bg),
+            "- [notepad.exe] \"Notepad\" (800x600)"
         );
     }
 }
