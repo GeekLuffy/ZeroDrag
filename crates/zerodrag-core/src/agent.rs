@@ -53,9 +53,9 @@ fn ranked_controls_with_prev<'a>(
             (true, true, false) => 0,
             (true, true, true) => 1,
             (false, true, false) => 2,
-            (true, false, _) => 3,
-            (false, false, false) => 4,
-            (false, true, true) => 5,
+            (false, true, true) => 3,
+            (true, false, _) => 4,
+            (false, false, false) => 5,
             (false, false, true) => 6,
         };
         if groups[priority].len() < LIMIT {
@@ -66,6 +66,27 @@ fn ranked_controls_with_prev<'a>(
         }
     }
     groups.into_iter().flatten().take(LIMIT).collect()
+}
+
+fn more_control_names<'a>(elements: &'a [UiElement], shown_ids: &HashSet<usize>) -> Vec<&'a str> {
+    const MORE_LIMIT: usize = 60;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for (idx, e) in elements.iter().enumerate() {
+        if shown_ids.contains(&idx) || e.is_password || !is_primary_control(e.control_type.as_str())
+        {
+            continue;
+        }
+        let name = e.name.trim();
+        if name.is_empty() || !seen.insert(name) {
+            continue;
+        }
+        out.push(name);
+        if out.len() == MORE_LIMIT {
+            break;
+        }
+    }
+    out
 }
 
 /// Per-step phase durations captured during [`AgentLoop::run_step`].
@@ -629,6 +650,10 @@ where
             let phase_start = Instant::now();
             windows = self.uia.list_windows().await?;
             if strict && !windows.iter().any(|w| w.is_foreground) {
+                if capture_attempt == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    continue;
+                }
                 return Err("Cannot verify foreground window for private capture".into());
             }
             masks = self.excluded_rects.clone();
@@ -803,7 +828,9 @@ where
             } else {
                 HashSet::new()
             };
-            let ui_list = ranked_controls_with_prev(elements, &prev_keys)
+            let ranked = ranked_controls_with_prev(elements, &prev_keys);
+            let shown_ids: HashSet<usize> = ranked.iter().map(|(idx, _, _)| *idx).collect();
+            let ui_list = ranked
                 .into_iter()
                 .map(|(idx, e, is_new)| {
                     let line = uia_diff::format_element_line(idx + 1, e);
@@ -819,9 +846,15 @@ where
             if ui_list.is_empty() {
                 None
             } else {
-                Some(format!(
-                    "<foreground_elements>\n{ui_list}\n</foreground_elements>"
-                ))
+                let mut block = format!("<foreground_elements>\n{ui_list}\n</foreground_elements>");
+                let more = more_control_names(elements, &shown_ids);
+                if !more.is_empty() {
+                    block.push_str(&format!(
+                        "\n<more_controls>{}</more_controls>",
+                        more.join(", ")
+                    ));
+                }
+                Some(block)
             }
         };
 
@@ -903,7 +936,7 @@ where
             Ok(plan) => plan,
             Err(parse_err) => {
                 let retry_summary = format!(
-                    "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line.]"
+                    "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line. For drag_path resend 2-64 complete x,y pairs, check the final y and use normalized n for intentional canvas edges.]"
                 );
                 let Some(retry_line) = self
                     .plan_with_abort(goal, frame.as_ref(), &retry_summary)
@@ -1341,11 +1374,12 @@ where
                 Ok(c) => c,
                 Err(parse_err) => {
                     if executed > 0 {
+                        self.push_feedback(format!("Skipped invalid stroke or command: {parse_err}. Recheck the canvas and resend only missing complete x,y pairs."));
                         return Ok(true);
                     }
                     drop(rx);
                     let retry_summary = format!(
-                        "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line.]"
+                        "{ui_summary}\n\n[Syntax error in previous output `{line}`: {parse_err}. Emit ONE valid command line. For drag_path resend 2-64 complete x,y pairs, check the final y and use normalized n for intentional canvas edges.]"
                     );
                     let Some(mut retry_line) =
                         self.plan_with_abort(goal, frame, &retry_summary).await?
@@ -1515,6 +1549,24 @@ where
                     .await;
                 return Ok(false);
             }
+            self.push_feedback(if self.last_mutating_no_change {
+                format!(
+                    "Command `{line}` repeated with no visible screen change ({}/2). Try a different action.",
+                    self.repeat_streak
+                )
+            } else {
+                format!(
+                    "Command `{line}` already ran in the previous step. Do not repeat it (e.g. avoid duplicate Enter/downloads); verify state or emit done."
+                )
+            });
+            let _ = self
+                .events
+                .send(AgentEvent::Status(format!(
+                    "Warning: `{line}` repeated ({}/2)",
+                    self.repeat_streak
+                )))
+                .await;
+            return Ok(true);
         } else {
             self.repeat_streak = 0;
         }
@@ -2008,8 +2060,8 @@ mod tests {
                 .collect();
             ids.sort_by_key(|&i| {
                 (
-                    items[i].bounds[1] < 120,
                     matches!(items[i].control_type.as_str(), "Text" | "Image"),
+                    items[i].bounds[1] < 120,
                     i,
                 )
             });
@@ -2489,6 +2541,7 @@ mod tests {
             screen: SequenceScreen {
                 frames: VecDeque::from([
                     Some(CapturedFrame {
+                        origin: [0, 0],
                         width: 100,
                         height: 100,
                         jpeg_bytes: bytes::Bytes::from_static(b"frame-1"),
@@ -2901,12 +2954,14 @@ mod tests {
             screen: SequenceScreen {
                 frames: VecDeque::from([
                     Some(CapturedFrame {
+                        origin: [0, 0],
                         width: 100,
                         height: 100,
                         jpeg_bytes: bytes::Bytes::from(vec![0u8; 100]),
                         secure_desktop_active: false,
                     }),
                     Some(CapturedFrame {
+                        origin: [0, 0],
                         width: 100,
                         height: 100,
                         jpeg_bytes: bytes::Bytes::from(vec![0u8; 140]),
@@ -2954,6 +3009,7 @@ mod tests {
         impl ScreenSource for ConstantScreen {
             async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
                 Ok(Some(CapturedFrame {
+                    origin: [0, 0],
                     width: 100,
                     height: 100,
                     jpeg_bytes: bytes::Bytes::from_static(b"same-frame"),
@@ -3020,6 +3076,7 @@ mod tests {
         impl ScreenSource for ConstantScreen {
             async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
                 Ok(Some(CapturedFrame {
+                    origin: [0, 0],
                     width: 100,
                     height: 100,
                     jpeg_bytes: bytes::Bytes::from_static(b"same-frame"),
@@ -3254,6 +3311,7 @@ mod tests {
             async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(Some(CapturedFrame {
+                    origin: [0, 0],
                     width: 1280,
                     height: 720,
                     jpeg_bytes: bytes::Bytes::from_static(b"fake-jpeg"),
@@ -3922,5 +3980,299 @@ mod tests {
             AgentLoop::<MockScreen, MockUia, MockPlanner, MockInjector>::format_open_window(&bg),
             "- [notepad.exe] \"Notepad\" (800x600)"
         );
+    }
+
+    #[tokio::test]
+    async fn privacy_preflight_retries_once_when_foreground_is_transiently_missing() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct StrictScreen;
+        #[async_trait::async_trait]
+        impl ScreenSource for StrictScreen {
+            fn requires_privacy_preflight(&self) -> bool {
+                true
+            }
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(None)
+            }
+        }
+
+        struct FlakyForegroundUia {
+            calls: AtomicUsize,
+            always_missing: bool,
+        }
+        #[async_trait::async_trait]
+        impl UiaProvider for FlakyForegroundUia {
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.always_missing || n == 0 {
+                    return Ok(vec![crate::WindowInfo {
+                        hwnd: 1,
+                        title: "Paint".into(),
+                        process_name: "mspaint.exe".into(),
+                        bounds: [0, 0, 1280, 720],
+                        is_foreground: false,
+                    }]);
+                }
+                Ok(vec![crate::WindowInfo {
+                    hwnd: 1,
+                    title: "Paint".into(),
+                    process_name: "mspaint.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            StrictScreen,
+            FlakyForegroundUia {
+                calls: AtomicUsize::new(0),
+                always_missing: false,
+            },
+            MockPlanner("click 10 10"),
+            mock_injector(),
+        );
+        assert!(agent.run_step("draw").await.unwrap());
+        // 1st empty + 2nd foreground ok + verify_foreground_not_changed before click.
+        assert_eq!(agent.uia.calls.load(Ordering::SeqCst), 3);
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+
+        let (mut agent_fail, _rx2) = test_agent(
+            StrictScreen,
+            FlakyForegroundUia {
+                calls: AtomicUsize::new(0),
+                always_missing: true,
+            },
+            MockPlanner("click 10 10"),
+            mock_injector(),
+        );
+        let err = agent_fail.run_step("draw").await.unwrap_err();
+        assert_eq!(err, "Cannot verify foreground window for private capture");
+        assert_eq!(agent_fail.uia.calls.load(Ordering::SeqCst), 2);
+        assert!(agent_fail.injector.executed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ranked_controls_keeps_top_toolbar_above_non_primary_and_emits_more_controls() {
+        let existing_toolbar = UiElement {
+            name: "Pencil".into(),
+            control_type: "Button".into(),
+            bounds: [10, 60, 40, 90],
+            is_enabled: true,
+            is_password: false,
+        };
+        let new_static_text = UiElement {
+            name: "Status hint".into(),
+            control_type: "Text".into(),
+            bounds: [10, 300, 140, 320],
+            is_enabled: true,
+            is_password: false,
+        };
+        let existing_image = UiElement {
+            name: "Canvas bg".into(),
+            control_type: "Image".into(),
+            bounds: [10, 200, 500, 500],
+            is_enabled: true,
+            is_password: false,
+        };
+        let elements = vec![existing_image, new_static_text, existing_toolbar];
+        let mut prev_keys = HashSet::new();
+        prev_keys.insert(("Button", "Pencil"));
+        prev_keys.insert(("Image", "Canvas bg"));
+
+        let ranked = ranked_controls_with_prev(&elements, &prev_keys);
+        assert_eq!(
+            ranked.iter().map(|(idx, _, _)| *idx).collect::<Vec<_>>(),
+            vec![2, 1, 0],
+            "existing primary toolbar control at y<120 must rank above non-primary Text/Image"
+        );
+
+        // Overflow test: >64 primary controls plus duplicates, whitespace, empty, password, and non-primary.
+        struct OverflowUia(Vec<UiElement>);
+        #[async_trait::async_trait]
+        impl UiaProvider for OverflowUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(self.0.clone())
+            }
+        }
+        struct RecordingPlanner(Mutex<Vec<String>>);
+        #[async_trait::async_trait]
+        impl PlannerBackend for RecordingPlanner {
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                ui_summary: &str,
+            ) -> Result<String, String> {
+                self.0.lock().unwrap().push(ui_summary.to_string());
+                Ok("wait 10".into())
+            }
+        }
+
+        let mut many = Vec::new();
+        for i in 0..64 {
+            many.push(UiElement {
+                name: format!("Main {i}"),
+                control_type: "Button".into(),
+                bounds: [0, 200 + i, 50, 220 + i],
+                is_enabled: true,
+                is_password: false,
+            });
+        }
+        // Non-primary overflow should be excluded from <more_controls>.
+        many.push(UiElement {
+            name: "Ignored Label".into(),
+            control_type: "Text".into(),
+            bounds: [0, 300, 50, 320],
+            is_enabled: true,
+            is_password: false,
+        });
+        // Password field overflow should be excluded.
+        many.push(UiElement {
+            name: "secret".into(),
+            control_type: "Edit".into(),
+            bounds: [0, 320, 50, 340],
+            is_enabled: true,
+            is_password: true,
+        });
+        // Duplicate / trimmed / empty overflow names + enough to exceed cap of 60.
+        many.push(UiElement {
+            name: "  Pencil  ".into(),
+            control_type: "Button".into(),
+            bounds: [10, 40, 40, 70],
+            is_enabled: true,
+            is_password: false,
+        });
+        many.push(UiElement {
+            name: "Pencil".into(),
+            control_type: "MenuItem".into(),
+            bounds: [50, 40, 80, 70],
+            is_enabled: true,
+            is_password: false,
+        });
+        many.push(UiElement {
+            name: "   ".into(),
+            control_type: "Edit".into(),
+            bounds: [90, 40, 120, 70],
+            is_enabled: true,
+            is_password: false,
+        });
+        for i in 0..65 {
+            many.push(UiElement {
+                name: format!("Extra {i}"),
+                control_type: "Button".into(),
+                bounds: [i, 40, i + 20, 70],
+                is_enabled: true,
+                is_password: false,
+            });
+        }
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            OverflowUia(many),
+            RecordingPlanner(Mutex::new(Vec::new())),
+            mock_injector(),
+        );
+        assert!(agent.run_step("paint").await.unwrap());
+        let summary = agent.planner.0.lock().unwrap()[0].clone();
+        let start = summary
+            .find("<more_controls>")
+            .expect("expected <more_controls> line on overflow");
+        let end = summary[start..].find("</more_controls>").unwrap() + start;
+        let inner = &summary[start + "<more_controls>".len()..end];
+        let names: Vec<&str> = inner.split(", ").collect();
+        assert_eq!(names.len(), 60);
+        assert_eq!(names[0], "Pencil");
+        assert_eq!(names[1], "Extra 0");
+        assert_eq!(names[59], "Extra 58");
+        assert!(!inner.contains("Ignored Label"));
+        assert!(!inner.contains("[REDACTED]"));
+        assert!(!inner.contains('\n'));
+    }
+
+    #[tokio::test]
+    async fn streaming_exact_repeat_warns_and_skips_first_then_pauses_on_second() {
+        struct RepeatStreamPlanner(&'static str);
+        #[async_trait::async_trait]
+        impl PlannerBackend for RepeatStreamPlanner {
+            fn start_plan_stream(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Option<mpsc::Receiver<Result<String, String>>> {
+                let (tx, rx) = mpsc::channel(2);
+                let line = self.0.to_string();
+                tokio::spawn(async move {
+                    let _ = tx.send(Ok(line)).await;
+                });
+                Some(rx)
+            }
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                unreachable!("start_plan_stream must be called")
+            }
+        }
+
+        let (mut agent, mut rx) = test_agent(
+            MockScreen,
+            MockUia,
+            RepeatStreamPlanner("click 225 72"),
+            mock_injector(),
+        );
+        // Turn 1: executes normally.
+        assert!(agent.run_step("draw mouse").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+        assert_eq!(agent.repeat_streak, 0);
+
+        // Turn 2: 1st exact consecutive repeat warns and skips execution.
+        assert!(agent.run_step("draw mouse").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+        assert_eq!(agent.repeat_streak, 1);
+        assert_eq!(agent.feedback.len(), 1);
+        assert!(agent.feedback[0].contains("click 225 72"));
+        let mut saw_warning = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Status(msg) = ev
+                && msg.starts_with("Warning:")
+            {
+                saw_warning = true;
+            }
+        }
+        assert!(saw_warning);
+
+        // Turn 3: 2nd exact consecutive repeat pauses via repeat_streak >= 2 guard.
+        assert!(!agent.run_step("draw mouse").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+        assert_eq!(agent.repeat_streak, 2);
+        let mut saw_paused = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Status(msg) = ev
+                && msg.starts_with("Paused: repeated")
+            {
+                saw_paused = true;
+            }
+        }
+        assert!(saw_paused);
+
+        // Repeat-exempt scroll still executes consecutively when progress is not stalled.
+        let (mut scroll_agent, _rx2) = test_agent(
+            MockScreen,
+            MockUia,
+            RepeatStreamPlanner("scroll 0 -360"),
+            mock_injector(),
+        );
+        assert!(scroll_agent.run_step("scroll down").await.unwrap());
+        assert!(scroll_agent.run_step("scroll down").await.unwrap());
+        assert_eq!(scroll_agent.injector.executed.lock().unwrap().len(), 2);
+        assert_eq!(scroll_agent.repeat_streak, 0);
     }
 }
