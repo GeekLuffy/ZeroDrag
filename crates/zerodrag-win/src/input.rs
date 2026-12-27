@@ -1127,7 +1127,12 @@ impl InputInjector for WinInputInjector {
                 self.send_vk_combo(&[0x12, 0x73]).await // VK_MENU + VK_F4
             }
             ActionCommand::InvokeElement { name } => {
-                crate::uia::invoke_element_by_name(name).map(|_| ())
+                match crate::uia::invoke_or_locate_element_by_name(name)? {
+                    crate::uia::InvokeOutcome::Invoked(_) => Ok(()),
+                    crate::uia::InvokeOutcome::ClickAt { x, y, .. } => {
+                        Box::pin(self.execute(&ActionCommand::Click { x, y })).await
+                    }
+                }
             }
             ActionCommand::OpenUrl { url } => {
                 validate_open_url(url)?;

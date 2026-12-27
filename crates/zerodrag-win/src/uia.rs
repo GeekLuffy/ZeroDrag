@@ -23,6 +23,13 @@ pub fn sanitize_ui_elements(elements: Vec<UiElement>) -> Vec<UiElement> {
     elements.into_iter().map(sanitize_ui_element).collect()
 }
 
+/// Outcome of invoking a foreground UI Automation element by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InvokeOutcome {
+    Invoked(String),
+    ClickAt { name: String, x: i32, y: i32 },
+}
+
 enum UiaCommand {
     FocusedEdit(oneshot::Sender<Option<(String, Option<String>)>>),
     SnapshotForeground(oneshot::Sender<Result<Vec<UiElement>, String>>),
@@ -35,7 +42,7 @@ enum UiaCommand {
     InvokeByName {
         query: String,
         needle: String,
-        reply: mpsc::SyncSender<Result<String, String>>,
+        reply: mpsc::SyncSender<Result<InvokeOutcome, String>>,
     },
 }
 
@@ -513,14 +520,15 @@ pub fn focus_window_by_query(query: &str) -> Result<WindowInfo, String> {
 
 /// Finds an enabled UI Automation element in the foreground window whose `Name`
 /// matches `query` (case-insensitive exact match first, then substring) and
-/// invokes its `IUIAutomationInvokePattern` without moving the physical cursor.
-pub fn invoke_element_by_name(query: &str) -> Result<String, String> {
+/// invokes it via `InvokePattern`, `TogglePattern`, or `SelectionItemPattern`,
+/// returning center screen bounds as a click fallback when no pattern applies.
+pub fn invoke_or_locate_element_by_name(query: &str) -> Result<InvokeOutcome, String> {
     let needle = query.trim().to_ascii_lowercase();
     if needle.is_empty() {
         return Err("invoke element query cannot be empty".into());
     }
 
-    let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<String, String>>(1);
+    let (reply_tx, reply_rx) = mpsc::sync_channel::<Result<InvokeOutcome, String>>(1);
     {
         let tx = shared_uia_tx()?
             .lock()
@@ -538,15 +546,28 @@ pub fn invoke_element_by_name(query: &str) -> Result<String, String> {
         .map_err(|_| "UIA STA thread dropped invoke response".to_string())?
 }
 
+/// invokes its `IUIAutomationInvokePattern` (or compatible toggle/selection pattern)
+/// without moving the physical cursor.
+pub fn invoke_element_by_name(query: &str) -> Result<String, String> {
+    match invoke_or_locate_element_by_name(query)? {
+        InvokeOutcome::Invoked(name) => Ok(name),
+        InvokeOutcome::ClickAt { name, .. } => Err(format!(
+            "element \"{name}\" does not support Invoke/Toggle/Selection pattern"
+        )),
+    }
+}
+
 #[cfg(windows)]
 fn invoke_foreground_element_by_name(
     automation: &windows::Win32::UI::Accessibility::IUIAutomation,
     cache_req: &windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
     query: &str,
     needle: &str,
-) -> Result<String, String> {
+) -> Result<InvokeOutcome, String> {
     use windows::Win32::UI::Accessibility::{
-        IUIAutomationElement, IUIAutomationInvokePattern, UIA_InvokePatternId,
+        IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern,
+        IUIAutomationTogglePattern, UIA_InvokePatternId, UIA_SelectionItemPatternId,
+        UIA_TogglePatternId,
     };
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     use windows::core::Interface;
@@ -623,15 +644,42 @@ fn invoke_foreground_element_by_name(
         .or(state.substring)
         .ok_or_else(|| format!("no enabled UI element matching \"{query}\""))?;
 
-    let pattern = unsafe { target.GetCurrentPattern(UIA_InvokePatternId) }
-        .map_err(|e| format!("element \"{matched_name}\" does not support InvokePattern: {e}"))?;
-    let invoke: IUIAutomationInvokePattern = pattern
-        .cast()
-        .map_err(|e| format!("failed to cast InvokePattern for \"{matched_name}\": {e}"))?;
-    unsafe { invoke.Invoke() }
-        .map_err(|e| format!("Invoke() failed for \"{matched_name}\": {e}"))?;
+    if let Ok(pattern) = unsafe { target.GetCurrentPattern(UIA_InvokePatternId) }
+        && let Ok(invoke) = pattern.cast::<IUIAutomationInvokePattern>()
+        && unsafe { invoke.Invoke() }.is_ok()
+    {
+        return Ok(InvokeOutcome::Invoked(matched_name));
+    }
 
-    Ok(matched_name)
+    if let Ok(pattern) = unsafe { target.GetCurrentPattern(UIA_TogglePatternId) }
+        && let Ok(toggle) = pattern.cast::<IUIAutomationTogglePattern>()
+        && unsafe { toggle.Toggle() }.is_ok()
+    {
+        return Ok(InvokeOutcome::Invoked(matched_name));
+    }
+
+    if let Ok(pattern) = unsafe { target.GetCurrentPattern(UIA_SelectionItemPatternId) }
+        && let Ok(sel) = pattern.cast::<IUIAutomationSelectionItemPattern>()
+        && unsafe { sel.Select() }.is_ok()
+    {
+        return Ok(InvokeOutcome::Invoked(matched_name));
+    }
+
+    if let Ok(rect) = unsafe { target.CurrentBoundingRectangle() } {
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w > 0 && h > 0 {
+            return Ok(InvokeOutcome::ClickAt {
+                name: matched_name,
+                x: rect.left + w / 2,
+                y: rect.top + h / 2,
+            });
+        }
+    }
+
+    Err(format!(
+        "element \"{matched_name}\" does not support Invoke/Toggle/Selection pattern and has no clickable bounds"
+    ))
 }
 
 static SUPERVISED_UIA_ENABLED: std::sync::atomic::AtomicBool =
