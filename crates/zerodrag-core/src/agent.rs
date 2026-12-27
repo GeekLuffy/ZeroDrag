@@ -358,6 +358,8 @@ where
                 | crate::ActionCommand::Press { .. }
                 | crate::ActionCommand::DoubleClick { .. }
                 | crate::ActionCommand::RightClick { .. }
+                | crate::ActionCommand::Drag { .. }
+                | crate::ActionCommand::DragPath { .. }
                 | crate::ActionCommand::Scroll { .. }
                 | crate::ActionCommand::LaunchApp { .. }
                 | crate::ActionCommand::FocusWindow { .. }
@@ -421,6 +423,8 @@ where
                     | "pause"
                     | "create"
                     | "move"
+                    | "drag"
+                    | "draw"
                     | "delete"
                     | "set"
                     | "search"
@@ -918,10 +922,11 @@ where
                 self.repeat_streak = 0;
             }
 
-            let mut decision = self.gate.evaluate_with_permission(
+            let mut decision = self.gate.evaluate_with_exclusions(
                 self.mode,
                 crate::safety::active_permission_mode(),
                 &cmd,
+                &masks,
             );
             if decision == SafetyDecision::Allow {
                 let matched_el = match &cmd {
@@ -1083,20 +1088,7 @@ where
                         return Ok(true);
                     }
                     if mutating {
-                        use crate::ActionCommand::*;
-                        let bounds = match &cmd {
-                            ClickElement { id } | TypeElement { id, .. } => id
-                                .checked_sub(1)
-                                .and_then(|i| self.cached_elements.get(i))
-                                .map(|e| e.bounds),
-                            Click { x, y } | DoubleClick { x, y } | RightClick { x, y } => Some([
-                                x.saturating_sub(32),
-                                y.saturating_sub(32),
-                                x.saturating_add(32),
-                                y.saturating_add(32),
-                            ]),
-                            _ => None,
-                        };
+                        let bounds = self.command_progress_bounds(&cmd);
                         self.screen.watch_progress(bounds);
                     }
                     self.consecutive_errors = 0;
@@ -1127,6 +1119,41 @@ where
             }
         }
         Ok(true)
+    }
+
+    fn command_progress_bounds(&self, cmd: &crate::ActionCommand) -> Option<[i32; 4]> {
+        use crate::ActionCommand::*;
+        let pad_bbox = |points: &[(i32, i32)]| -> Option<[i32; 4]> {
+            let &(first_x, first_y) = points.first()?;
+            let (mut min_x, mut min_y, mut max_x, mut max_y) = (first_x, first_y, first_x, first_y);
+            for &(x, y) in &points[1..] {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+            Some([
+                min_x.saturating_sub(32),
+                min_y.saturating_sub(32),
+                max_x.saturating_add(32),
+                max_y.saturating_add(32),
+            ])
+        };
+        match cmd {
+            ClickElement { id } | TypeElement { id, .. } => id
+                .checked_sub(1)
+                .and_then(|i| self.cached_elements.get(i))
+                .map(|e| e.bounds),
+            Click { x, y } | DoubleClick { x, y } | RightClick { x, y } => Some([
+                x.saturating_sub(32),
+                y.saturating_sub(32),
+                x.saturating_add(32),
+                y.saturating_add(32),
+            ]),
+            Drag { x1, y1, x2, y2 } => pad_bbox(&[(*x1, *y1), (*x2, *y2)]),
+            DragPath { points } => pad_bbox(points),
+            _ => None,
+        }
     }
 
     fn point_in_rects(x: i32, y: i32, rects: &[[i32; 4]]) -> bool {
@@ -1387,10 +1414,11 @@ where
             self.repeat_streak = 0;
         }
 
-        let mut decision = self.gate.evaluate_with_permission(
+        let mut decision = self.gate.evaluate_with_exclusions(
             self.mode,
             crate::safety::active_permission_mode(),
             &cmd,
+            masks,
         );
         if decision == SafetyDecision::Allow {
             let matched_el = match &cmd {
@@ -1548,20 +1576,7 @@ where
                     return Ok(true);
                 }
                 if mutating {
-                    use crate::ActionCommand::*;
-                    let bounds = match &cmd {
-                        ClickElement { id } | TypeElement { id, .. } => id
-                            .checked_sub(1)
-                            .and_then(|i| self.cached_elements.get(i))
-                            .map(|e| e.bounds),
-                        Click { x, y } | DoubleClick { x, y } | RightClick { x, y } => Some([
-                            x.saturating_sub(32),
-                            y.saturating_sub(32),
-                            x.saturating_add(32),
-                            y.saturating_add(32),
-                        ]),
-                        _ => None,
-                    };
+                    let bounds = self.command_progress_bounds(&cmd);
                     self.screen.watch_progress(bounds);
                 }
                 self.consecutive_errors = 0;
@@ -1725,6 +1740,31 @@ where
             | crate::ActionCommand::Move { x, y } => {
                 if Self::point_in_rects(*x, *y, excluded_rects) {
                     return Err("aborted: target coordinate is inside an excluded window".into());
+                }
+                self.verify_foreground_not_changed().await?;
+                self.injector.execute(cmd).await
+            }
+            crate::ActionCommand::Drag { x1, y1, x2, y2 } => {
+                if Self::point_in_rects(*x1, *y1, excluded_rects)
+                    || Self::point_in_rects(*x2, *y2, excluded_rects)
+                {
+                    return Err("aborted: drag endpoint is inside an excluded window".into());
+                }
+                self.verify_foreground_not_changed().await?;
+                self.injector.execute(cmd).await
+            }
+            crate::ActionCommand::DragPath { points } => {
+                if !(2..=64).contains(&points.len()) {
+                    return Err(format!(
+                        "aborted: drag_path requires 2..=64 points, got {}",
+                        points.len()
+                    ));
+                }
+                if points
+                    .iter()
+                    .any(|&(x, y)| Self::point_in_rects(x, y, excluded_rects))
+                {
+                    return Err("aborted: drag_path waypoint is inside an excluded window".into());
                 }
                 self.verify_foreground_not_changed().await?;
                 self.injector.execute(cmd).await
@@ -3557,5 +3597,152 @@ mod tests {
         let executed = agent.injector.executed.lock().unwrap();
         assert_eq!(executed.len(), 1);
         assert!(matches!(executed[0], ActionCommand::Click { .. }));
+    }
+
+    #[tokio::test]
+    async fn drag_and_drag_path_check_excluded_rects_and_foreground_change() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct SwitchUia(AtomicUsize);
+        #[async_trait::async_trait]
+        impl UiaProvider for SwitchUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![crate::WindowInfo {
+                    hwnd: if n == 0 { 10 } else { 99 },
+                    title: "Canvas".into(),
+                    process_name: "mspaint.exe".into(),
+                    bounds: [0, 0, 1280, 720],
+                    is_foreground: true,
+                }])
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            SwitchUia(AtomicUsize::new(0)),
+            MockPlanner("done"),
+            mock_injector(),
+        );
+        agent.last_fg_hwnd = Some(10);
+        let rects = [[100, 100, 300, 300]];
+
+        let err_drag_start = agent
+            .execute_command(
+                &ActionCommand::Drag {
+                    x1: 150,
+                    y1: 150,
+                    x2: 400,
+                    y2: 400,
+                },
+                &[],
+                &rects,
+            )
+            .await
+            .expect_err("drag start inside excluded rect must abort");
+        assert!(err_drag_start.contains("excluded"));
+
+        let err_drag_end = agent
+            .execute_command(
+                &ActionCommand::Drag {
+                    x1: 20,
+                    y1: 20,
+                    x2: 250,
+                    y2: 250,
+                },
+                &[],
+                &rects,
+            )
+            .await
+            .expect_err("drag end inside excluded rect must abort");
+        assert!(err_drag_end.contains("excluded"));
+
+        let err_path_mid = agent
+            .execute_command(
+                &ActionCommand::DragPath {
+                    points: vec![(10, 10), (200, 200), (500, 500)],
+                },
+                &[],
+                &rects,
+            )
+            .await
+            .expect_err("drag_path waypoint inside excluded rect must abort");
+        assert!(err_path_mid.contains("excluded"));
+
+        let err_short = agent
+            .execute_command(
+                &ActionCommand::DragPath {
+                    points: vec![(10, 10)],
+                },
+                &[],
+                &[],
+            )
+            .await
+            .expect_err("drag_path with <2 points must abort");
+        assert!(err_short.contains("2..=64"));
+
+        // Clear drag succeeds when foreground matches (call 0 -> hwnd 10).
+        agent
+            .execute_command(
+                &ActionCommand::Drag {
+                    x1: 10,
+                    y1: 20,
+                    x2: 80,
+                    y2: 90,
+                },
+                &[],
+                &rects,
+            )
+            .await
+            .unwrap();
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+
+        // Next clear drag_path fails closed because foreground changed (call 1 -> hwnd 99).
+        let err_fg = agent
+            .execute_command(
+                &ActionCommand::DragPath {
+                    points: vec![(10, 10), (50, 50), (90, 90)],
+                },
+                &[],
+                &rects,
+            )
+            .await
+            .expect_err("foreground change must abort drag_path");
+        assert!(err_fg.contains("foreground window changed"));
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn drag_and_drag_path_are_mutating_and_watch_padded_bbox() {
+        struct RecordingScreen(Arc<Mutex<Vec<Option<[i32; 4]>>>>);
+        #[async_trait::async_trait]
+        impl ScreenSource for RecordingScreen {
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(None)
+            }
+            fn watch_progress(&mut self, bounds: Option<[i32; 4]>) {
+                self.0.lock().unwrap().push(bounds);
+            }
+        }
+
+        let watched = Arc::new(Mutex::new(Vec::new()));
+        let (mut agent, _rx) = test_agent(
+            RecordingScreen(Arc::clone(&watched)),
+            MockUia,
+            MockPlanner("drag 400,300 -> 100,200"),
+            mock_injector(),
+        );
+        assert!(agent.run_step("draw line").await.unwrap());
+        agent.planner = MockPlanner("drag_path 50,60 -> 150,20 -> 120,240");
+        assert!(agent.run_step("draw triangle").await.unwrap());
+
+        let recorded = watched.lock().unwrap();
+        assert_eq!(
+            *recorded,
+            vec![Some([68, 168, 432, 332]), Some([18, -12, 182, 272]),]
+        );
     }
 }

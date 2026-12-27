@@ -1308,6 +1308,15 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
         ActionCommand::ClickElement { id } => format!("click #{id}"),
         ActionCommand::TypeElement { id, text } => format!("type #{id} \"{text}\""),
         ActionCommand::Move { x, y } => format!("move {x} {y}"),
+        ActionCommand::Drag { x1, y1, x2, y2 } => format!("drag {x1},{y1} -> {x2},{y2}"),
+        ActionCommand::DragPath { points } => format!(
+            "drag_path {}",
+            points
+                .iter()
+                .map(|(x, y)| format!("{x},{y}"))
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        ),
         ActionCommand::Scroll { dx, dy } => format!("scroll {dx} {dy}"),
         ActionCommand::Type { text } => format!("type \"{text}\""),
         ActionCommand::Press { combo } => format!("press {combo}"),

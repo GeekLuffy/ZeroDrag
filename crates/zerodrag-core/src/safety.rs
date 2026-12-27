@@ -112,6 +112,13 @@ impl SafetyGate {
         {
             return SafetyDecision::Block { reason };
         }
+        if let ActionCommand::DragPath { points } = cmd
+            && !(2..=64).contains(&points.len())
+        {
+            return SafetyDecision::Block {
+                reason: format!("drag_path requires 2..=64 points, got {}", points.len()),
+            };
+        }
         let (tier, reason) = classify_risk(cmd);
 
         #[cfg(target_os = "linux")]
@@ -141,6 +148,57 @@ impl SafetyGate {
                 }
             },
         }
+    }
+
+    pub fn evaluate_with_exclusions(
+        &self,
+        mode: AgentMode,
+        permission: PermissionMode,
+        cmd: &ActionCommand,
+        excluded_rects: &[[i32; 4]],
+    ) -> SafetyDecision {
+        let decision = self.evaluate_with_permission(mode, permission, cmd);
+        if !matches!(decision, SafetyDecision::Allow) {
+            return decision;
+        }
+        if let Some((x, y)) = command_hits_excluded_rect(cmd, excluded_rects) {
+            return SafetyDecision::Block {
+                reason: format!("Target coordinate ({x}, {y}) is inside an excluded window"),
+            };
+        }
+        decision
+    }
+}
+
+/// Returns the first coordinate in `cmd` that lies inside any rect in `excluded_rects`.
+pub fn command_hits_excluded_rect(
+    cmd: &ActionCommand,
+    excluded_rects: &[[i32; 4]],
+) -> Option<(i32, i32)> {
+    if excluded_rects.is_empty() {
+        return None;
+    }
+    let in_rects = |x: i32, y: i32| {
+        excluded_rects
+            .iter()
+            .any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])
+    };
+    match cmd {
+        ActionCommand::Click { x, y }
+        | ActionCommand::DoubleClick { x, y }
+        | ActionCommand::RightClick { x, y }
+        | ActionCommand::Move { x, y } => in_rects(*x, *y).then_some((*x, *y)),
+        ActionCommand::Drag { x1, y1, x2, y2 } => {
+            if in_rects(*x1, *y1) {
+                Some((*x1, *y1))
+            } else if in_rects(*x2, *y2) {
+                Some((*x2, *y2))
+            } else {
+                None
+            }
+        }
+        ActionCommand::DragPath { points } => points.iter().copied().find(|&(x, y)| in_rects(x, y)),
+        _ => None,
     }
 }
 
@@ -485,7 +543,9 @@ fn classify_risk(cmd: &ActionCommand) -> (RiskTier, String) {
         ActionCommand::Click { .. }
         | ActionCommand::ClickElement { .. }
         | ActionCommand::DoubleClick { .. }
-        | ActionCommand::RightClick { .. } => (RiskTier::Tier1Low, "UI interaction".into()),
+        | ActionCommand::RightClick { .. }
+        | ActionCommand::Drag { .. }
+        | ActionCommand::DragPath { .. } => (RiskTier::Tier1Low, "UI interaction".into()),
         ActionCommand::Wait { .. }
         | ActionCommand::Look { .. }
         | ActionCommand::ExpectWindow { .. }
@@ -870,6 +930,130 @@ mod tests {
         assert!(!is_irreversible_control("Payments"));
         assert!(!is_irreversible_control("Cancel Send"));
         assert!(!is_irreversible_control("Pay Later"));
+    }
+
+    #[test]
+    fn drag_and_drag_path_are_tier1_and_blocked_in_guide_or_invalid_len() {
+        let gate = SafetyGate;
+        let drag = ActionCommand::Drag {
+            x1: 10,
+            y1: 20,
+            x2: 200,
+            y2: 220,
+        };
+        let path = ActionCommand::DragPath {
+            points: vec![(10, 20), (100, 120), (200, 220)],
+        };
+        assert_eq!(
+            gate.evaluate(AgentMode::Drive, &drag),
+            SafetyDecision::Allow
+        );
+        assert_eq!(
+            gate.evaluate(AgentMode::Drive, &path),
+            SafetyDecision::Allow
+        );
+        assert!(matches!(
+            gate.evaluate(AgentMode::Guide, &drag),
+            SafetyDecision::Block { .. }
+        ));
+        assert!(matches!(
+            gate.evaluate(AgentMode::Guide, &path),
+            SafetyDecision::Block { .. }
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::DragPath {
+                    points: vec![(10, 20)],
+                }
+            ),
+            SafetyDecision::Block { .. }
+        ));
+        assert!(matches!(
+            gate.evaluate(
+                AgentMode::Drive,
+                &ActionCommand::DragPath {
+                    points: (0..65).map(|i| (i, i)).collect(),
+                }
+            ),
+            SafetyDecision::Block { .. }
+        ));
+    }
+
+    #[test]
+    fn excluded_rects_block_drag_endpoints_and_drag_path_waypoints() {
+        let gate = SafetyGate;
+        let rects = [[100, 100, 300, 300]];
+
+        // Clear drag and path pass.
+        assert_eq!(
+            gate.evaluate_with_exclusions(
+                AgentMode::Drive,
+                PermissionMode::Auto,
+                &ActionCommand::Drag {
+                    x1: 10,
+                    y1: 10,
+                    x2: 80,
+                    y2: 80,
+                },
+                &rects,
+            ),
+            SafetyDecision::Allow
+        );
+        // Drag start inside excluded rect is blocked.
+        assert!(matches!(
+            gate.evaluate_with_exclusions(
+                AgentMode::Drive,
+                PermissionMode::Turbo,
+                &ActionCommand::Drag {
+                    x1: 150,
+                    y1: 150,
+                    x2: 400,
+                    y2: 400,
+                },
+                &rects,
+            ),
+            SafetyDecision::Block { .. }
+        ));
+        // Drag end inside excluded rect is blocked.
+        assert!(matches!(
+            gate.evaluate_with_exclusions(
+                AgentMode::Drive,
+                PermissionMode::Turbo,
+                &ActionCommand::Drag {
+                    x1: 10,
+                    y1: 10,
+                    x2: 300,
+                    y2: 300,
+                },
+                &rects,
+            ),
+            SafetyDecision::Block { .. }
+        ));
+        // DragPath middle waypoint inside excluded rect is blocked.
+        assert!(matches!(
+            gate.evaluate_with_exclusions(
+                AgentMode::Drive,
+                PermissionMode::Turbo,
+                &ActionCommand::DragPath {
+                    points: vec![(10, 10), (200, 200), (400, 400)],
+                },
+                &rects,
+            ),
+            SafetyDecision::Block { .. }
+        ));
+        // Clear DragPath passes.
+        assert_eq!(
+            gate.evaluate_with_exclusions(
+                AgentMode::Drive,
+                PermissionMode::Auto,
+                &ActionCommand::DragPath {
+                    points: vec![(10, 10), (50, 50), (90, 90)],
+                },
+                &rects,
+            ),
+            SafetyDecision::Allow
+        );
     }
 }
 
