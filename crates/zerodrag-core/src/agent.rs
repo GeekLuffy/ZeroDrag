@@ -126,6 +126,21 @@ pub trait PlannerBackend: Send + Sync {
     ) -> Result<String, String>;
 }
 
+enum RepeatDecision {
+    Allow,
+    SkipAndReplan,
+    Stop,
+}
+
+fn is_repeat_exempt(cmd: &crate::ActionCommand) -> bool {
+    matches!(
+        cmd,
+        crate::ActionCommand::Scroll { .. }
+            | crate::ActionCommand::Wait { .. }
+            | crate::ActionCommand::SetVolume { .. }
+    )
+}
+
 fn is_independent_batch_cmd(cmd: &crate::ActionCommand) -> bool {
     use crate::ActionCommand::*;
     let independent = match cmd {
@@ -306,6 +321,88 @@ where
         // Ignore sub-1.5% JPEG size jitter (e.g. blinking cursors/clock ticks)
         // when the foreground HWND and UIA snapshot are unchanged.
         diff.saturating_mul(1000) > max_len.saturating_mul(15)
+    }
+
+    fn same_command_entry(prev_entry: &str, line: &str, cmd: &crate::ActionCommand) -> bool {
+        let prev_raw = Self::raw_step_line(prev_entry);
+        prev_raw == line || parse_action_line(prev_raw).ok().as_ref() == Some(cmd)
+    }
+
+    async fn check_repeat_guard(
+        &mut self,
+        line: &str,
+        cmd: &crate::ActionCommand,
+        window_changed: bool,
+        frame_changed: bool,
+        has_frame: bool,
+    ) -> RepeatDecision {
+        let is_exact_repeat = self
+            .step_history
+            .last()
+            .is_some_and(|prev| Self::same_command_entry(prev, line, cmd));
+        let n = self.step_history.len();
+        let dead_end = n >= 2
+            && !is_exact_repeat
+            && !window_changed
+            && (!has_frame || !frame_changed)
+            && Self::same_command_entry(&self.step_history[n - 2], line, cmd);
+        if dead_end {
+            self.remember_failure(line);
+        }
+        if self
+            .failed_attempts
+            .iter()
+            .any(|prev| parse_action_line(prev).ok().as_ref() == Some(cmd))
+        {
+            self.push_feedback(format!(
+                "Already failed: `{line}`. Choose a different approach."
+            ));
+            let _ = self
+                .events
+                .send(AgentEvent::Status(format!(
+                    "Stopped: avoided repeating `{line}`"
+                )))
+                .await;
+            return RepeatDecision::Stop;
+        }
+
+        if is_exact_repeat && (!frame_changed || !is_repeat_exempt(cmd)) {
+            self.repeat_streak += 1;
+            let max_repeats = if !frame_changed { 3 } else { 2 };
+            if self.repeat_streak >= max_repeats {
+                let msg = if !frame_changed {
+                    format!("Stopped: stuck repeating `{line}` with no screen change")
+                } else {
+                    format!("Stopped: avoided repeating `{line}` multiple times in a row")
+                };
+                self.push_feedback(format!(
+                    "Repeated `{line}` without progress. Choose a different action or ask the user."
+                ));
+                let _ = self.events.send(AgentEvent::Status(msg)).await;
+                return RepeatDecision::Stop;
+            }
+            self.push_feedback(if !frame_changed {
+                format!(
+                    "Command `{line}` repeated with no visible screen change ({}/{max_repeats}). Try a different action.",
+                    self.repeat_streak
+                )
+            } else {
+                format!(
+                    "Command `{line}` already ran in the previous step. Do not repeat it (e.g. avoid duplicate Enter/downloads/toggles); verify state or emit done."
+                )
+            });
+            let _ = self
+                .events
+                .send(AgentEvent::Status(format!(
+                    "Warning: `{line}` repeated ({}/{max_repeats})",
+                    self.repeat_streak
+                )))
+                .await;
+            return RepeatDecision::SkipAndReplan;
+        }
+
+        self.repeat_streak = 0;
+        RepeatDecision::Allow
     }
 
     fn raw_step_line(entry: &str) -> &str {
@@ -779,6 +876,8 @@ where
                     remaining,
                     fg_proc,
                     &masks,
+                    window_changed,
+                    frame_changed,
                     capture_ms,
                     uia_ms,
                     llm_start,
@@ -847,75 +946,13 @@ where
                 return Ok(false);
             }
             let line = text.to_owned();
-            let is_exact_repeat = self
-                .step_history
-                .last()
-                .is_some_and(|prev| Self::raw_step_line(prev) == line);
-            let n = self.step_history.len();
-            let dead_end = n >= 2
-                && !is_exact_repeat
-                && !window_changed
-                && (frame.is_none() || !frame_changed)
-                && Self::raw_step_line(&self.step_history[n - 2]) == line;
-            if dead_end {
-                self.remember_failure(&line);
-            }
-            if self
-                .failed_attempts
-                .iter()
-                .any(|prev| parse_action_line(prev).ok().as_ref() == Some(&cmd))
+            match self
+                .check_repeat_guard(&line, &cmd, window_changed, frame_changed, frame.is_some())
+                .await
             {
-                let _ = self
-                    .events
-                    .send(AgentEvent::Status(format!(
-                        "Stopped: avoided repeating `{line}`"
-                    )))
-                    .await;
-                return Ok(false);
-            }
-
-            let repeat_exempt = matches!(
-                cmd,
-                crate::ActionCommand::Scroll { .. }
-                    | crate::ActionCommand::Wait { .. }
-                    | crate::ActionCommand::SetVolume { .. }
-            );
-            if is_exact_repeat {
-                if !frame_changed || !repeat_exempt {
-                    self.repeat_streak += 1;
-                    let max_repeats = if !frame_changed { 3 } else { 2 };
-                    if self.repeat_streak >= max_repeats {
-                        let msg = if !frame_changed {
-                            format!("Stopped: stuck repeating `{line}` with no screen change")
-                        } else {
-                            format!("Stopped: avoided repeating `{line}` multiple times in a row")
-                        };
-                        let _ = self.events.send(AgentEvent::Status(msg)).await;
-                        return Ok(false);
-                    }
-                    self.push_feedback(if !frame_changed {
-                    format!(
-                        "Command `{line}` repeated with no visible screen change ({}/{max_repeats}). Try a different action.",
-                        self.repeat_streak
-                    )
-                } else {
-                    format!(
-                        "Command `{line}` already ran in the previous step. Do not repeat it (e.g. avoid duplicate Enter/downloads); verify state or emit done."
-                    )
-                });
-                    let _ = self
-                        .events
-                        .send(AgentEvent::Status(format!(
-                            "Warning: `{line}` repeated ({}/{max_repeats})",
-                            self.repeat_streak
-                        )))
-                        .await;
-                    return Ok(true);
-                } else {
-                    self.repeat_streak = 0;
-                }
-            } else {
-                self.repeat_streak = 0;
+                RepeatDecision::Allow => {}
+                RepeatDecision::SkipAndReplan => return Ok(true),
+                RepeatDecision::Stop => return Ok(false),
             }
 
             let mut decision = self.gate.evaluate_with_permission(
@@ -1156,6 +1193,8 @@ where
         remaining: usize,
         fg_proc: &str,
         masks: &[[i32; 4]],
+        window_changed: bool,
+        frame_changed: bool,
         capture_ms: u64,
         uia_ms: u64,
         llm_start: Instant,
@@ -1244,7 +1283,7 @@ where
                         retry_line = fb;
                     }
                     let retry_cmd = parse_action_line(&retry_line).map_err(|e| e.to_string())?;
-                    return self
+                    let outcome = self
                         .execute_single_streamed_cmd(
                             goal,
                             frame,
@@ -1252,6 +1291,8 @@ where
                             retry_cmd,
                             fg_proc,
                             masks,
+                            window_changed,
+                            frame_changed,
                             capture_ms,
                             uia_ms,
                             llm_start.elapsed().as_millis() as u64,
@@ -1259,7 +1300,8 @@ where
                             &mut changed_context,
                             false,
                         )
-                        .await;
+                        .await?;
+                    return Ok(!matches!(outcome, RepeatDecision::Stop));
                 }
             };
 
@@ -1280,7 +1322,7 @@ where
 
             let was_expect = is_expect_command(&cmd);
             seen_cmds.push(cmd.clone());
-            let cont = self
+            let outcome = self
                 .execute_single_streamed_cmd(
                     goal,
                     frame,
@@ -1288,6 +1330,8 @@ where
                     cmd,
                     fg_proc,
                     masks,
+                    window_changed,
+                    frame_changed,
                     capture_ms,
                     uia_ms,
                     llm_ms,
@@ -1296,10 +1340,12 @@ where
                     executed > 0,
                 )
                 .await?;
-            executed += 1;
-            if !cont {
-                return Ok(false);
+            match outcome {
+                RepeatDecision::Stop => return Ok(false),
+                RepeatDecision::SkipAndReplan => return Ok(true),
+                RepeatDecision::Allow => {}
             }
+            executed += 1;
             if was_expect {
                 saw_expect_passed = true;
             }
@@ -1318,73 +1364,24 @@ where
         cmd: crate::ActionCommand,
         fg_proc: &str,
         masks: &[[i32; 4]],
+        window_changed: bool,
+        frame_changed: bool,
         capture_ms: u64,
         uia_ms: u64,
         llm_ms: u64,
         total_exec: &mut std::time::Duration,
         changed_context: &mut bool,
         batching: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<RepeatDecision, String> {
         if self.stop_if_aborted().await {
-            return Ok(false);
+            return Ok(RepeatDecision::Stop);
         }
-        let is_exact_repeat = self
-            .step_history
-            .last()
-            .is_some_and(|prev| Self::raw_step_line(prev) == line);
-        let is_alternating = self.step_history.len() >= 2
-            && Self::raw_step_line(&self.step_history[self.step_history.len() - 2]) == line
-            && !is_exact_repeat;
-        if is_alternating
-            && self.last_mutating_no_change
-            && !matches!(
-                cmd,
-                crate::ActionCommand::Done { .. } | crate::ActionCommand::AskUser { .. }
-            )
+        match self
+            .check_repeat_guard(&line, &cmd, window_changed, frame_changed, frame.is_some())
+            .await
         {
-            self.push_feedback(
-                "Dead-end oscillation detected without visible change. Try a different approach or ask the user.",
-            );
-            let _ = self
-                .events
-                .send(AgentEvent::Status(
-                    "Paused: alternating actions produced no progress.".into(),
-                ))
-                .await;
-            return Ok(false);
-        }
-        if self.failed_attempts.iter().any(|prev| prev == &line) {
-            self.push_feedback(format!(
-                "Already failed: `{line}`. Choose a different approach."
-            ));
-            let _ = self
-                .events
-                .send(AgentEvent::Status(format!("Skipped failed repeat: {line}")))
-                .await;
-            return Ok(true);
-        }
-        let allow_repeat_when_changed = matches!(
-            cmd,
-            crate::ActionCommand::Scroll { .. }
-                | crate::ActionCommand::Wait { .. }
-                | crate::ActionCommand::SetVolume { .. }
-        );
-        if is_exact_repeat && (!allow_repeat_when_changed || self.last_mutating_no_change) {
-            self.repeat_streak += 1;
-            if self.repeat_streak >= 2 {
-                self.push_feedback(format!(
-                    "Repeated `{line}` without progress. Choose a different action or ask the user."
-                ));
-                let _ = self
-                    .events
-                    .send(AgentEvent::Status(format!(
-                        "Paused: repeated `{line}` without progress."
-                    )))
-                    .await;
-                return Ok(false);
-            }
-        } else {
-            self.repeat_streak = 0;
+            RepeatDecision::Allow => {}
+            other => return Ok(other),
         }
 
         let mut decision = self.gate.evaluate_with_permission(
@@ -1441,7 +1438,7 @@ where
                     if !self.verify_goal_done(goal) {
                         self.push_feedback("Completion unverified. Perform the requested action or ask for clarification.");
                         let _ = self.events.send(AgentEvent::Status("Deferred done: no successful action since the last error or request".into())).await;
-                        return Ok(true);
+                        return Ok(RepeatDecision::Allow);
                     }
                     if self.last_mutating_no_change && !self.done_rejected_once {
                         self.done_rejected_once = true;
@@ -1454,20 +1451,20 @@ where
                                 "Deferred done: last action produced no visible change".into(),
                             ))
                             .await;
-                        return Ok(true);
+                        return Ok(RepeatDecision::Allow);
                     }
                     let _ = self
                         .events
                         .send(AgentEvent::Status(format!("Done: {summary}")))
                         .await;
-                    return Ok(false);
+                    return Ok(RepeatDecision::Stop);
                 }
                 if let crate::ActionCommand::AskUser { question } = &cmd {
                     let _ = self
                         .events
                         .send(AgentEvent::Status(format!("Ask: {question}")))
                         .await;
-                    return Ok(false);
+                    return Ok(RepeatDecision::Stop);
                 }
                 if let crate::ActionCommand::Look { reason } = &cmd {
                     if frame.is_some() {
@@ -1481,7 +1478,7 @@ where
                         };
                         let _ = self.events.send(AgentEvent::Status(status)).await;
                     }
-                    return Ok(true);
+                    return Ok(RepeatDecision::Allow);
                 }
                 if is_expect_command(&cmd) {
                     let exec_start = Instant::now();
@@ -1501,7 +1498,7 @@ where
                             self.step_history
                                 .push(format!("{step_num}. [{fg_proc}] {line}"));
                             let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
-                            Ok(true)
+                            Ok(RepeatDecision::Allow)
                         }
                         Err(reason) => {
                             if Self::is_fatal_exec_error(&reason)
@@ -1514,12 +1511,12 @@ where
                                 .events
                                 .send(AgentEvent::Status(format!("Check failed: {reason}")))
                                 .await;
-                            Ok(true)
+                            Ok(RepeatDecision::Allow)
                         }
                     };
                 }
                 if self.stop_if_aborted().await {
-                    return Ok(false);
+                    return Ok(RepeatDecision::Stop);
                 }
                 let mutating = Self::is_mutating_command(&cmd);
                 let hash_before_exec = self.last_frame_hash;
@@ -1545,7 +1542,7 @@ where
                     }
                     self.push_feedback(format!("Previous command failed: {e}"));
                     let _ = self.events.send(AgentEvent::Error(e)).await;
-                    return Ok(true);
+                    return Ok(RepeatDecision::Allow);
                 }
                 if mutating {
                     use crate::ActionCommand::*;
@@ -1579,13 +1576,13 @@ where
                 self.step_history
                     .push(format!("{step_num}. [{fg_proc}] {line}"));
                 let _ = self.events.send(AgentEvent::ExecutedAction { line }).await;
-                Ok(true)
+                Ok(RepeatDecision::Allow)
             }
             SafetyDecision::Block { reason } => {
                 let _ = self.events.send(AgentEvent::Status(reason)).await;
-                Ok(false)
+                Ok(RepeatDecision::Stop)
             }
-            SafetyDecision::RequireConfirm { .. } => Ok(false),
+            SafetyDecision::RequireConfirm { .. } => Ok(RepeatDecision::Stop),
         }
     }
 
