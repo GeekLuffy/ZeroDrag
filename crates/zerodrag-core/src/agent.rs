@@ -3302,6 +3302,112 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn streaming_planner_does_not_execute_duplicate_press_twice() {
+        struct RepeatHotkeyPlanner;
+        #[async_trait::async_trait]
+        impl PlannerBackend for RepeatHotkeyPlanner {
+            fn start_plan_stream(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Option<mpsc::Receiver<Result<String, String>>> {
+                let (tx, rx) = mpsc::channel(2);
+                tokio::spawn(async move {
+                    tx.send(Ok("press \"ctrl+shift+i\"".into())).await.unwrap();
+                });
+                Some(rx)
+            }
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                unreachable!("start_plan_stream must be called")
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            MockUia,
+            RepeatHotkeyPlanner,
+            MockInjector {
+                executed: Mutex::new(Vec::new()),
+                released: AtomicBool::new(false),
+            },
+        );
+        // Step 1: opens DevTools once
+        assert!(agent.run_step("open devtools").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+
+        // Step 2: planner mistakenly repeats `press "ctrl+shift+i"` — MUST NOT execute a 2nd time!
+        assert!(agent.run_step("open devtools").await.unwrap());
+        assert_eq!(
+            agent.injector.executed.lock().unwrap().len(),
+            1,
+            "duplicate press hotkey must be skipped instead of toggling DevTools back off"
+        );
+        assert!(
+            agent
+                .feedback
+                .iter()
+                .any(|f| f.contains("already ran") || f.contains("repeated")),
+            "expected actionable anti-repeat feedback, got {:?}",
+            agent.feedback
+        );
+
+        // Step 3: planner insists on repeating past max_repeats (2) — pauses cleanly without double-executing
+        assert!(!agent.run_step("open devtools").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn semantic_repeat_with_extra_whitespace_is_blocked() {
+        struct WhitespaceRepeatPlanner(Mutex<Vec<&'static str>>);
+        #[async_trait::async_trait]
+        impl PlannerBackend for WhitespaceRepeatPlanner {
+            fn start_plan_stream(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Option<mpsc::Receiver<Result<String, String>>> {
+                let line = self.0.lock().unwrap().remove(0);
+                let (tx, rx) = mpsc::channel(2);
+                tokio::spawn(async move {
+                    tx.send(Ok(line.into())).await.unwrap();
+                });
+                Some(rx)
+            }
+            async fn plan_next_line(
+                &self,
+                _goal: &str,
+                _frame: Option<&CapturedFrame>,
+                _ui_summary: &str,
+            ) -> Result<String, String> {
+                unreachable!()
+            }
+        }
+
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            MockUia,
+            WhitespaceRepeatPlanner(Mutex::new(vec![
+                "press \"ctrl+shift+i\"",
+                "press   \"ctrl+shift+i\"",
+            ])),
+            MockInjector {
+                executed: Mutex::new(Vec::new()),
+                released: AtomicBool::new(false),
+            },
+        );
+        assert!(agent.run_step("open devtools").await.unwrap());
+        assert!(agent.run_step("open devtools").await.unwrap());
+        assert_eq!(agent.injector.executed.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn surfaces_newly_appeared_controls_first_with_new_prefix_on_same_window() {
         use std::collections::VecDeque;
 
