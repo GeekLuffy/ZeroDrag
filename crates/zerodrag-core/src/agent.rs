@@ -792,7 +792,29 @@ where
                     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
                     continue;
                 }
-                return Err("Cannot verify foreground window for private capture".into());
+                if let Some(fg) = self.uia.foreground_window().await? {
+                    if self.excludes(&fg) {
+                        return Err("Foreground app excluded from capture".into());
+                    }
+                    if fg.title.is_empty()
+                        && fg.process_name.is_empty()
+                        && !self.screen.excluded_apps().is_empty()
+                    {
+                        return Err(
+                            "Cannot verify untitled or elevated foreground window against excluded apps"
+                                .into(),
+                        );
+                    }
+                    if fg.title == "Program Manager" && self.screen.private_capture() {
+                        return Err(
+                            "Desktop is focused; switch to an app window for private capture"
+                                .into(),
+                        );
+                    }
+                    windows.push(fg);
+                } else {
+                    return Err("Cannot verify foreground window for private capture".into());
+                }
             }
             masks = self.excluded_rects.clone();
             for w in windows.iter().filter(|w| self.excludes(w)) {
@@ -4379,6 +4401,115 @@ mod tests {
         assert_eq!(err, "Cannot verify foreground window for private capture");
         assert_eq!(agent_fail.uia.calls.load(Ordering::SeqCst), 2);
         assert!(agent_fail.injector.executed.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn foreground_window_fallback_keeps_privacy_fail_closed() {
+        struct PolicyScreen {
+            private_capture: bool,
+            excluded: Vec<String>,
+        }
+        #[async_trait::async_trait]
+        impl ScreenSource for PolicyScreen {
+            fn requires_privacy_preflight(&self) -> bool {
+                true
+            }
+            fn private_capture(&self) -> bool {
+                self.private_capture
+            }
+            fn excluded_apps(&self) -> &[String] {
+                &self.excluded
+            }
+            async fn next_frame(&mut self) -> Result<Option<CapturedFrame>, String> {
+                Ok(None)
+            }
+        }
+        struct FallbackOnlyUia(Option<crate::WindowInfo>);
+        #[async_trait::async_trait]
+        impl UiaProvider for FallbackOnlyUia {
+            async fn list_windows(&self) -> Result<Vec<crate::WindowInfo>, String> {
+                Ok(Vec::new())
+            }
+            async fn foreground_window(&self) -> Result<Option<crate::WindowInfo>, String> {
+                Ok(self.0.clone())
+            }
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(Vec::new())
+            }
+        }
+
+        let desktop = crate::WindowInfo {
+            hwnd: 1,
+            title: "Program Manager".into(),
+            process_name: "explorer.exe".into(),
+            bounds: [0, 0, 1920, 1080],
+            is_foreground: true,
+        };
+        let untitled = crate::WindowInfo {
+            hwnd: 2,
+            title: String::new(),
+            process_name: String::new(),
+            bounds: [0, 0, 800, 600],
+            is_foreground: true,
+        };
+        let excluded_win = crate::WindowInfo {
+            hwnd: 3,
+            title: "KeePassXC".into(),
+            process_name: "keepassxc.exe".into(),
+            bounds: [0, 0, 800, 600],
+            is_foreground: true,
+        };
+
+        // Desktop focused without private_capture proceeds safely.
+        let (mut agent_ok, _rx) = test_agent(
+            PolicyScreen {
+                private_capture: false,
+                excluded: Vec::new(),
+            },
+            FallbackOnlyUia(Some(desktop.clone())),
+            MockPlanner("wait 10"),
+            mock_injector(),
+        );
+        assert!(agent_ok.run_step("wait").await.unwrap());
+
+        // Desktop focused with private_capture fails closed with clear message.
+        let (mut agent_priv, _rx2) = test_agent(
+            PolicyScreen {
+                private_capture: true,
+                excluded: Vec::new(),
+            },
+            FallbackOnlyUia(Some(desktop)),
+            MockPlanner("wait 10"),
+            mock_injector(),
+        );
+        let err = agent_priv.run_step("wait").await.unwrap_err();
+        assert!(err.contains("Desktop is focused"), "got {err}");
+
+        // Untitled/elevated window with excluded_apps fails closed.
+        let (mut agent_elevated, _rx3) = test_agent(
+            PolicyScreen {
+                private_capture: false,
+                excluded: vec!["keepassxc".into()],
+            },
+            FallbackOnlyUia(Some(untitled)),
+            MockPlanner("wait 10"),
+            mock_injector(),
+        );
+        let err = agent_elevated.run_step("wait").await.unwrap_err();
+        assert!(err.contains("excluded apps"), "got {err}");
+
+        // Excluded foreground window fails closed.
+        let (mut agent_excl, _rx4) = test_agent(
+            PolicyScreen {
+                private_capture: false,
+                excluded: vec!["keepassxc".into()],
+            },
+            FallbackOnlyUia(Some(excluded_win)),
+            MockPlanner("wait 10"),
+            mock_injector(),
+        );
+        let err = agent_excl.run_step("wait").await.unwrap_err();
+        assert_eq!(err, "Foreground app excluded from capture");
     }
 
     #[tokio::test]

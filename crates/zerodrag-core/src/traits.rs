@@ -59,6 +59,11 @@ pub trait UiaProvider: Send + Sync {
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, String> {
         Ok(Vec::new())
     }
+    /// Returns the resolved foreground window even when filtered out of `list_windows`
+    /// (for example desktop shell or elevated/untitled windows). Defaults to `Ok(None)`.
+    async fn foreground_window(&self) -> Result<Option<WindowInfo>, String> {
+        Ok(None)
+    }
     async fn verify_element_bounds(
         &self,
         _name: &str,

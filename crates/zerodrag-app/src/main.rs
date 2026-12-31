@@ -437,6 +437,22 @@ async fn save_routine(
 }
 
 #[tauri::command]
+async fn save_last_routine() -> Result<String, String> {
+    blocking(move || {
+        let Some(routine) = crate::runtime::last_recorded_routine() else {
+            return Err(
+                "No savable routine from the last run. Only completed runs without passwords or free-form typing can be saved as routines."
+                    .to_string(),
+            );
+        };
+        let label = routine.request.clone();
+        crate::config::save_routine(routine)?;
+        Ok(label)
+    })
+    .await
+}
+
+#[tauri::command]
 fn run_routine(index: usize, state: tauri::State<'_, AppState>) -> Result<(), String> {
     let routines = crate::config::load_routines();
     let routine = routines
@@ -1319,6 +1335,7 @@ fn run_gui() {
             list_routines,
             delete_routine,
             save_routine,
+            save_last_routine,
             run_routine,
             submit_goal,
             set_mode,

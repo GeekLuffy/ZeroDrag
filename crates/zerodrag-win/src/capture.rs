@@ -101,7 +101,7 @@ fn foreground_window_rect() -> Option<[i32; 4]> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
     unsafe {
-        let hwnd = GetForegroundWindow();
+        let hwnd = crate::uia::resolve_foreground_owner(GetForegroundWindow());
         if hwnd.is_invalid() {
             return None;
         }

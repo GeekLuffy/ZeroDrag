@@ -179,7 +179,6 @@
       lower.includes("no enabled ui element") ||
       lower.includes("no pixel change") ||
       lower.includes("could not focus") ||
-      lower.includes("protected window layout") ||
       lower.includes("foreground window changed")
     );
   }
@@ -1986,10 +1985,9 @@
     });
 
     document.getElementById("saveLastRoutineBtn")?.addEventListener("click", async () => {
-      if (!state.lastGoal) return;
       try {
-        await invoke("save_routine", { request: state.lastGoal, target: "Command", steps: [] });
-        appendLog("info", `Saved routine: "${state.lastGoal}"`);
+        const label = await invoke("save_last_routine");
+        appendLog("info", `Saved routine: "${label}"`);
         refreshRoutines();
       } catch (err) {
         appendLog("error", `Routine save failed: ${err}`);

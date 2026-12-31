@@ -149,6 +149,10 @@ impl UiaProvider for WinUiaProvider {
         Ok(enumerate_visible_windows())
     }
 
+    async fn foreground_window(&self) -> Result<Option<WindowInfo>, String> {
+        Ok(foreground_window_info())
+    }
+
     async fn verify_element_bounds(
         &self,
         name: &str,
@@ -195,7 +199,7 @@ const MAX_FOREGROUND_OWNER_HOPS: usize = 6;
 // foreground focus without appearing as captioned top-level windows. Walk
 // visible same-PID owners without bypassing titled or cross-process windows.
 #[cfg(windows)]
-unsafe fn resolve_foreground_owner(
+pub(crate) unsafe fn resolve_foreground_owner(
     fg: windows::Win32::Foundation::HWND,
 ) -> windows::Win32::Foundation::HWND {
     use windows::Win32::UI::WindowsAndMessaging::{

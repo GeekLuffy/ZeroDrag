@@ -34,6 +34,23 @@ pub fn set_mic_sink(sink: impl Fn(MicLevel) + Send + Sync + 'static) {
     let _ = MIC_SINK.set(Box::new(sink));
 }
 
+static LAST_RECORDED_ROUTINE: std::sync::OnceLock<Mutex<Option<zerodrag_core::Routine>>> =
+    std::sync::OnceLock::new();
+
+fn last_routine_slot() -> &'static Mutex<Option<zerodrag_core::Routine>> {
+    LAST_RECORDED_ROUTINE.get_or_init(|| Mutex::new(None))
+}
+
+fn set_last_recorded_routine(routine: Option<zerodrag_core::Routine>) {
+    if let Ok(mut guard) = last_routine_slot().lock() {
+        *guard = routine;
+    }
+}
+
+pub fn last_recorded_routine() -> Option<zerodrag_core::Routine> {
+    last_routine_slot().lock().ok().and_then(|g| g.clone())
+}
+
 fn needs_rest(text: &str, pcm: &[i16], threshold: f32) -> bool {
     text.trim().is_empty() && has_enough_speech_energy(pcm, threshold)
 }
@@ -1064,6 +1081,7 @@ pub fn spawn_runtime_workers(
                 let mut last_local_cmd: Option<(zerodrag_core::ActionCommand, std::time::Instant)> =
                     None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
+                    set_last_recorded_routine(None);
                     worker_safety.pause_requested.store(false, Ordering::SeqCst);
                     let _ = ui_tx.send(UiEvent::RunStarted);
                     let mut turn = 0;
@@ -1453,9 +1471,11 @@ pub fn spawn_runtime_workers(
                     if succeeded
                         && !worker_safety.is_aborted()
                         && let Some(routine) = routine_recorder.and_then(|recorder| recorder.finish(true))
-                        && let Err(err) = crate::config::save_routine(routine)
                     {
-                        append_log("WARN", &format!("Failed to save routine: {err}"));
+                        set_last_recorded_routine(Some(routine.clone()));
+                        if let Err(err) = crate::config::save_routine(routine) {
+                            append_log("WARN", &format!("Failed to save routine: {err}"));
+                        }
                     }
                     if succeeded && quit_after && !worker_safety.is_aborted() {
                         append_log("INFO", "Quit requested after goal completion");
