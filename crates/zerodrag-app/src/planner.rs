@@ -113,10 +113,10 @@ const GUIDE_DOCS_SLIDES: &str = "\
 - Editing Word / Google Docs & PowerPoint / Google Slides: click #ID inside the document canvas or slide text box to focus, type text (or use clipboard_write + press \"ctrl+v\" for multi-line blocks), and verify before saving or emitting done \"...\".";
 
 const GUIDE_CANVAS: &str = "\
-- Select tools (Pencil/Brush/Shape) or colors via click #ID from <foreground_elements>/<more_controls> (you can put the safe tool click right before drag_path strokes in the same turn). Avoid Save/toolbar clicks while drawing.
-- A fresh screenshot is attached automatically on every canvas turn, so do not emit standalone look. Keep strokes strictly inside the white canvas below the toolbar (click n x,y is supported for a canvas point).
-- Use drag_path n x,y -> ... for freehand strokes, or drag n x1,y1 -> x2,y2 across opposite corners with a shape tool.
-- Sketch in layers (outline -> interior -> details), up to 12 strokes per batch, and check proportions against the screenshot before emitting done.";
+- Select tools/colors via click #ID from <foreground_elements>/<more_controls> (never invoke or raw ribbon coords; safe tool click can precede strokes). Avoid Save/toolbar clicks.
+- A fresh screenshot is attached each turn; skip standalone look. Keep strokes in the white canvas below the toolbar (click n x,y works).
+- Use drag_path n x,y -> ... for freehand, or drag n x1,y1 -> x2,y2 across opposite corners for shapes.
+- Sketch outline -> interior -> details (up to 12 strokes/batch). Check proportions before done.";
 
 const GUIDE_CODING_IDES: &str = "\
 - Coding IDEs & AI coding agents (Antigravity, Cursor, Codex, Claude Code, Windsurf, VS Code):
@@ -1239,12 +1239,12 @@ fn ground_stroke(map: Option<CanvasMap>, line: &str) -> String {
         return line.into();
     };
     let verb = verb_raw.to_ascii_lowercase();
-    let strip_n = |s: &str| {
+    fn strip_n(s: &str) -> Option<&str> {
         let t = s.trim_start();
         t.strip_prefix("n ")
             .or_else(|| t.strip_prefix("N "))
             .map(str::trim_start)
-    };
+    }
     if verb == "click" {
         if let Some(rest) = strip_n(args) {
             let trimmed = rest.trim();
@@ -2116,7 +2116,6 @@ impl MultiProviderPlanner {
         );
         let mut reported_usage: Option<ReportedUsage> = None;
         let can_switch = cloud_alternate(&cfg).is_some();
-        let budget = FirstToken::new(&cfg, can_switch, idle_timeout);
         let mut used_model = cfg.model.clone();
         let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
         let raw = match cfg.provider {
@@ -2156,7 +2155,6 @@ impl MultiProviderPlanner {
 
                 'models: for (model_idx, candidate_model) in candidates.into_iter().enumerate() {
                     let has_more_models = model_idx + 1 < total_candidates;
-                    let budget = FirstToken::new(&cfg, has_more_models, idle_timeout);
                     let client = cached_gemini_client(
                         key,
                         &candidate_model,
@@ -3175,7 +3173,7 @@ mod tests {
             "add a triangle",
             "<open_windows>\n- [FOREGROUND] Untitled - Paint\n</open_windows>",
         );
-        assert!(by_fg.contains("drag x1 y1 x2 y2"));
+        assert!(by_fg.contains("drag n x1,y1 -> x2,y2"));
 
         for unrelated in ["mute audio", "withdraw money from bank", "open notepad"] {
             let hints = build_dynamic_hints(unrelated, "");
