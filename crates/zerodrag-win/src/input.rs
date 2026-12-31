@@ -233,10 +233,12 @@ pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
 /// Uses `(vw - 1).max(1)` / `(vh - 1).max(1)` so the rightmost/bottommost pixel
 /// maps cleanly across 1366x768, 1080p, 4K, ultrawide, and multi-monitor layouts.
 pub fn normalize_virtual_coord(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
-    let denom_x = (vw - 1).max(1) as i64;
-    let denom_y = (vh - 1).max(1) as i64;
-    let norm_x = (((x - vx) as i64 * 65535) / denom_x).clamp(0, 65535) as i32;
-    let norm_y = (((y - vy) as i64 * 65535) / denom_y).clamp(0, 65535) as i32;
+    let denom_x = (vw as i64 - 1).max(1);
+    let denom_y = (vh as i64 - 1).max(1);
+    let num_x = (x as i64 - vx as i64) * 65535 + denom_x / 2;
+    let num_y = (y as i64 - vy as i64) * 65535 + denom_y / 2;
+    let norm_x = (num_x / denom_x).clamp(0, 65535) as i32;
+    let norm_y = (num_y / denom_y).clamp(0, 65535) as i32;
     (norm_x, norm_y)
 }
 
@@ -687,18 +689,46 @@ impl WinInputInjector {
             };
 
             let waypoints = interpolate_drag_path(points);
+            #[link(name = "winmm")]
+            unsafe extern "system" {
+                fn timeBeginPeriod(period: u32) -> u32;
+                fn timeEndPeriod(period: u32) -> u32;
+            }
+            struct TimerPeriodGuard;
+            impl TimerPeriodGuard {
+                fn new() -> Self {
+                    unsafe {
+                        let _ = timeBeginPeriod(1);
+                    }
+                    Self
+                }
+            }
+            impl Drop for TimerPeriodGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        let _ = timeEndPeriod(1);
+                    }
+                }
+            }
+
+            let _timer_guard = TimerPeriodGuard::new();
             let (start_x, start_y) = waypoints[0];
             let (start_nx, start_ny) = normalize_virtual_coord(start_x, start_y, vx, vy, vw, vh);
 
             // Position cursor at drag start before pressing left button.
             let mv_start = [make_mouse_at(start_nx, start_ny, MOUSEEVENTF_MOVE)];
             let sent = unsafe { SendInput(&mv_start, std::mem::size_of::<INPUT>() as i32) };
-            if sent == 0 {
+            if sent as usize != mv_start.len() {
                 return Err("SendInput drag move blocked (UIPI/elevation)".into());
             }
             tokio::time::sleep(Duration::from_millis(8)).await;
             self.ensure_safe()?;
 
+            let down = [make_mouse_at(start_nx, start_ny, MOUSEEVENTF_LEFTDOWN)];
+            let sent = unsafe { SendInput(&down, std::mem::size_of::<INPUT>() as i32) };
+            if sent as usize != down.len() {
+                return Err("SendInput drag mousedown blocked (UIPI/elevation)".into());
+            }
             self.record_mouse_press(1, start_x, start_y);
             let mut guard = DragReleaseGuard {
                 injector: self,
@@ -706,17 +736,10 @@ impl WinInputInjector {
                 press_nx: start_nx,
                 press_ny: start_ny,
             };
-
-            let down = [make_mouse_at(start_nx, start_ny, MOUSEEVENTF_LEFTDOWN)];
-            let sent = unsafe { SendInput(&down, std::mem::size_of::<INPUT>() as i32) };
-            if sent == 0 {
-                guard.armed = false;
-                let _ = self.release_all_modifiers().await;
-                return Err("SendInput drag mousedown blocked (UIPI/elevation)".into());
-            }
             tokio::time::sleep(Duration::from_millis(10)).await;
 
             let step_delay = Duration::from_millis(if waypoints.len() > 100 { 3 } else { 5 });
+            let mut prev_norm = (start_nx, start_ny);
             for &(wx, wy) in &waypoints[1..] {
                 if let Err(err) = self.ensure_safe() {
                     guard.armed = false;
@@ -724,9 +747,13 @@ impl WinInputInjector {
                     return Err(err);
                 }
                 let (nx, ny) = normalize_virtual_coord(wx, wy, vx, vy, vw, vh);
+                if (nx, ny) == prev_norm {
+                    continue;
+                }
+                prev_norm = (nx, ny);
                 let step = [make_mouse_at(nx, ny, MOUSEEVENTF_MOVE)];
                 let sent = unsafe { SendInput(&step, std::mem::size_of::<INPUT>() as i32) };
-                if sent == 0 {
+                if sent as usize != step.len() {
                     guard.armed = false;
                     let _ = self.release_all_modifiers().await;
                     return Err("SendInput drag move blocked (UIPI/elevation)".into());
@@ -745,7 +772,7 @@ impl WinInputInjector {
             tokio::time::sleep(Duration::from_millis(10)).await;
             let up = [make_mouse_at(end_nx, end_ny, MOUSEEVENTF_LEFTUP)];
             let sent = unsafe { SendInput(&up, std::mem::size_of::<INPUT>() as i32) };
-            if sent == 0 {
+            if sent as usize != up.len() {
                 guard.armed = false;
                 let _ = self.release_all_modifiers().await;
                 return Err("SendInput drag mouseup blocked (UIPI/elevation)".into());
@@ -817,10 +844,7 @@ impl InputInjector for WinInputInjector {
         self.ensure_safe()?;
 
         match cmd {
-            ActionCommand::Wait { ms } => {
-                tokio::time::sleep(Duration::from_millis(*ms)).await;
-                Ok(())
-            }
+            ActionCommand::Wait { ms } => self.safe_delay(*ms).await,
             ActionCommand::Type { text } => {
                 #[cfg(windows)]
                 {

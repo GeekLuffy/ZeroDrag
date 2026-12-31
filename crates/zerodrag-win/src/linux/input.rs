@@ -357,13 +357,12 @@ impl WinInputInjector {
     }
 
     async fn force_mouse_up(&self, wl: bool) {
-        self.mouse_down.store(false, Ordering::SeqCst);
         let (tool, args): (&str, &[&str]) = if wl {
             ("ydotool", &["click", "0x80"])
         } else {
             ("xdotool", &["mouseup", "1"])
         };
-        if let Ok(mut child) = Command::new(tool)
+        let released = match Command::new(tool)
             .args(args)
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -371,11 +370,45 @@ impl WinInputInjector {
             .stderr(Stdio::null())
             .spawn()
         {
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            Ok(mut child) => tokio::time::timeout(Duration::from_secs(2), child.wait())
+                .await
+                .is_ok_and(|res| res.is_ok_and(|status| status.success())),
+            Err(_) => false,
+        };
+        if released {
+            self.mouse_down.store(false, Ordering::SeqCst);
         }
     }
 
     async fn drag_path(&self, points: &[(i32, i32)]) -> Result<(), String> {
+        struct LinuxMouseGuard<'a> {
+            injector: &'a WinInputInjector,
+            wl: bool,
+            armed: bool,
+        }
+        impl Drop for LinuxMouseGuard<'_> {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let (tool, args): (&str, &[&str]) = if self.wl {
+                    ("ydotool", &["click", "0x80"])
+                } else {
+                    ("xdotool", &["mouseup", "1"])
+                };
+                if std::process::Command::new(tool)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+                {
+                    self.injector.mouse_down.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+
         if points.len() < 2 {
             return Err("drag_path requires at least 2 points".into());
         }
@@ -392,54 +425,77 @@ impl WinInputInjector {
         if wl {
             self.run(
                 "ydotool",
-                &["mousemove", "--absolute", "-x", &sx, "-y", &sy],
+                &["mousemove", "--absolute", "--", "-x", &sx, "-y", &sy],
                 None,
             )
             .await?;
-            self.mouse_down.store(true, Ordering::SeqCst);
-            if let Err(err) = self.run("ydotool", &["click", "0x40"], None).await {
-                self.force_mouse_up(true).await;
-                return Err(err);
-            }
+            self.run("ydotool", &["click", "0x40"], None).await?;
         } else {
             self.run("xdotool", &["mousemove", "--", &sx, &sy], None)
                 .await?;
-            self.mouse_down.store(true, Ordering::SeqCst);
-            if let Err(err) = self.run("xdotool", &["mousedown", "1"], None).await {
-                self.force_mouse_up(false).await;
-                return Err(err);
-            }
+            self.run("xdotool", &["mousedown", "1"], None).await?;
         }
+        self.mouse_down.store(true, Ordering::SeqCst);
+        let mut guard = LinuxMouseGuard {
+            injector: self,
+            wl,
+            armed: true,
+        };
+        let _ = self.safe_delay(8).await;
 
         let delay_ms = if waypoints.len() > 100 { 3 } else { 5 };
-        for &(wx, wy) in &waypoints[1..] {
-            let (xs, ys) = (wx.to_string(), wy.to_string());
-            let step_res = if wl {
-                self.run(
-                    "ydotool",
-                    &["mousemove", "--absolute", "-x", &xs, "-y", &ys],
-                    None,
-                )
-                .await
-            } else {
-                self.run("xdotool", &["mousemove", "--", &xs, &ys], None)
+        if wl {
+            for &(wx, wy) in &waypoints[1..] {
+                let (xs, ys) = (wx.to_string(), wy.to_string());
+                if let Err(err) = self
+                    .run(
+                        "ydotool",
+                        &["mousemove", "--absolute", "--", "-x", &xs, "-y", &ys],
+                        None,
+                    )
                     .await
-            };
-            if let Err(err) = step_res {
-                self.force_mouse_up(wl).await;
-                return Err(err);
+                {
+                    guard.armed = false;
+                    self.force_mouse_up(true).await;
+                    return Err(err);
+                }
+                if let Err(err) = self.safe_delay(delay_ms).await {
+                    guard.armed = false;
+                    self.force_mouse_up(true).await;
+                    return Err(err);
+                }
             }
-            if let Err(err) = self.safe_delay(delay_ms).await {
-                self.force_mouse_up(wl).await;
-                return Err(err);
+        } else {
+            // Batch X11 moves into small chunks to cut subprocess spawn overhead while staying abort-responsive.
+            for chunk in waypoints[1..].chunks(10) {
+                let mut args: Vec<String> = Vec::with_capacity(chunk.len() * 4);
+                for &(wx, wy) in chunk {
+                    args.push("mousemove".into());
+                    args.push("--".into());
+                    args.push(wx.to_string());
+                    args.push(wy.to_string());
+                }
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                if let Err(err) = self.run("xdotool", &refs, None).await {
+                    guard.armed = false;
+                    self.force_mouse_up(false).await;
+                    return Err(err);
+                }
+                if let Err(err) = self.safe_delay(delay_ms).await {
+                    guard.armed = false;
+                    self.force_mouse_up(false).await;
+                    return Err(err);
+                }
             }
         }
 
+        let _ = self.safe_delay(8).await;
         let up_res = if wl {
             self.run("ydotool", &["click", "0x80"], None).await
         } else {
             self.run("xdotool", &["mouseup", "1"], None).await
         };
+        guard.armed = false;
         if up_res.is_ok() {
             self.mouse_down.store(false, Ordering::SeqCst);
             Ok(())
@@ -814,10 +870,20 @@ impl InputInjector for WinInputInjector {
         }
     }
     async fn release_all_modifiers(&self) -> Result<(), String> {
+        let wl = wayland();
         if self.mouse_down.load(Ordering::SeqCst) {
-            self.force_mouse_up(wayland()).await;
+            self.force_mouse_up(wl).await;
         }
-        // Key combinations always include matching release events.
+        if !wl && installed("xdotool") {
+            let _ = Command::new("xdotool")
+                .args(["keyup", "Control_L", "Shift_L", "Alt_L", "Super_L"])
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await;
+        }
         Ok(())
     }
 }

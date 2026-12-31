@@ -1336,9 +1336,10 @@ pub fn spawn_runtime_workers(
                     let mut routine_recorder = None;
                     let mut succeeded = false;
 
+                    let max_total_actions = max_agent_steps.saturating_mul(6).max(60);
                     let mut consumed = 0usize;
-                    while consumed < max_agent_steps {
-                        let step = consumed;
+                    let mut turns_used = 0usize;
+                    while turns_used < max_agent_steps && consumed < max_total_actions {
                         wait_if_paused(&worker_safety, start_gen, &ui_tx).await;
                         if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                             agent.abort_flag.store(true, Ordering::SeqCst);
@@ -1362,10 +1363,11 @@ pub fn spawn_runtime_workers(
                             &mut succeeded,
                             &ui_tx,
                         );
+                        let step_remaining = max_total_actions.saturating_sub(consumed).max(1);
                         let step_res = drive_step_with_live_events(
                             agent.run_step_with_context(
                                 &base_goal,
-                                max_agent_steps - step,
+                                step_remaining,
                                 |title| {
                                     let target = if title.is_empty() { "desktop" } else { title };
                                     routine_recorder.get_or_insert_with(|| {
@@ -1388,12 +1390,13 @@ pub fn spawn_runtime_workers(
                         let total_ms = step_t0.elapsed().as_millis();
                         let actions = agent.step_history.len().saturating_sub(before);
                         consumed = consumed.saturating_add(actions.max(1));
+                        turns_used = turns_used.saturating_add(1);
+                        turn += 1;
                         if actions > 1 {
-                            append_log("BATCH", &format!("step={step} actions={actions}"));
+                            append_log("BATCH", &format!("turn={turn} actions={actions}"));
                         }
                         let t = agent.last_step_timing.unwrap_or_default();
                         let (model_used, fallback_used) = agent.planner.answer();
-                        turn += 1;
                         let _ = ui_tx.send(UiEvent::StepTiming {
                             step: turn, total_ms: total_ms as u64,
                             capture_ms: t.capture_ms, uia_ms: t.uia_ms,
@@ -1404,12 +1407,12 @@ pub fn spawn_runtime_workers(
                             append_log(
                                 "TIMING",
                                 &format!(
-                                    "step={} total_ms={} capture_ms={} uia_ms={} llm_ms={} exec_ms={}",
-                                    step, total_ms, t.capture_ms, t.uia_ms, t.llm_ms, t.exec_ms
+                                    "turn={} total_ms={} capture_ms={} uia_ms={} llm_ms={} exec_ms={}",
+                                    turn, total_ms, t.capture_ms, t.uia_ms, t.llm_ms, t.exec_ms
                                 ),
                             );
                         } else {
-                            append_log("TIMING", &format!("step={} total_ms={}", step, total_ms));
+                            append_log("TIMING", &format!("turn={} total_ms={}", turn, total_ms));
                         }
                         sink.flush(
                             &agent.cached_elements,
@@ -1418,7 +1421,7 @@ pub fn spawn_runtime_workers(
                         );
                         match step_res {
                             Ok(true) => {
-                                if consumed >= max_agent_steps {
+                                if turns_used >= max_agent_steps || consumed >= max_total_actions {
                                     let _ = ui_tx.send(UiEvent::Status {
                                         message: format!("Stopped at the {max_agent_steps}-step limit. Completion unverified."),
                                     });

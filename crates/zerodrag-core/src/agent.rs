@@ -196,13 +196,133 @@ fn same_action_command(a: &crate::ActionCommand, b: &crate::ActionCommand) -> bo
     }
 }
 
-fn is_repeat_exempt(cmd: &crate::ActionCommand) -> bool {
+fn is_tool_setup_click(cmd: &crate::ActionCommand) -> bool {
     matches!(
         cmd,
+        crate::ActionCommand::ClickElement { .. } | crate::ActionCommand::Click { .. }
+    ) && SafetyGate.evaluate(AgentMode::Drive, cmd) == SafetyDecision::Allow
+}
+
+fn union_progress_bounds(
+    acc: Option<Option<[i32; 4]>>,
+    next: Option<[i32; 4]>,
+) -> Option<Option<[i32; 4]>> {
+    match (acc, next) {
+        (None, b) => Some(b),
+        (Some(None), _) | (_, None) => Some(None),
+        (Some(Some(a)), Some(b)) => Some(Some([
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ])),
+    }
+}
+
+fn render_recent_steps(history: &[String]) -> String {
+    const MAX_VISIBLE_LINES: usize = 12;
+    if history.is_empty() {
+        return String::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < history.len() {
+        let entry = &history[i];
+        let raw = entry
+            .split_once("] ")
+            .map(|(_, rest)| rest)
+            .unwrap_or(entry);
+        if raw.starts_with("drag ") || raw.starts_with("drag_path ") {
+            let proc_tag = entry
+                .split_once(". [")
+                .and_then(|(_, r)| r.split_once("] ").map(|(p, _)| p))
+                .unwrap_or("app");
+            let start = i;
+            while i < history.len() {
+                let e = &history[i];
+                let r = e.split_once("] ").map(|(_, rest)| rest).unwrap_or(e);
+                let p = e
+                    .split_once(". [")
+                    .and_then(|(_, rest)| rest.split_once("] ").map(|(p, _)| p))
+                    .unwrap_or("app");
+                if p == proc_tag && (r.starts_with("drag ") || r.starts_with("drag_path ")) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let count = i - start;
+            if count >= 3 {
+                lines.push(format!(
+                    "{}-{}. [{proc_tag}] {count} strokes drawn",
+                    start + 1,
+                    i
+                ));
+                continue;
+            }
+            for item in &history[start..i] {
+                lines.push(item.clone());
+            }
+            continue;
+        }
+        lines.push(entry.clone());
+        i += 1;
+    }
+    if lines.len() <= MAX_VISIBLE_LINES {
+        return lines.join("\n");
+    }
+    let head_keep = 2;
+    let tail_keep = MAX_VISIBLE_LINES - head_keep - 1;
+    let tail_start = lines.len() - tail_keep;
+    let mut out = Vec::with_capacity(MAX_VISIBLE_LINES + 1);
+    out.extend_from_slice(&lines[..head_keep]);
+    out.push(format!(
+        "(earlier steps omitted: {} entries)",
+        tail_start - head_keep
+    ));
+    out.extend_from_slice(&lines[tail_start..]);
+    out.join("\n")
+}
+
+fn is_repeat_exempt(cmd: &crate::ActionCommand) -> bool {
+    match cmd {
         crate::ActionCommand::Scroll { .. }
-            | crate::ActionCommand::Wait { .. }
-            | crate::ActionCommand::SetVolume { .. }
-    )
+        | crate::ActionCommand::Wait { .. }
+        | crate::ActionCommand::SetVolume { .. }
+        | crate::ActionCommand::MediaKey {
+            action: crate::MediaAction::Next | crate::MediaAction::Prev,
+        } => true,
+        crate::ActionCommand::Press { combo } => {
+            let tokens = canonical_press_combo(combo);
+            let single = matches!(
+                tokens.as_slice(),
+                [k] if matches!(
+                    k.as_str(),
+                    "up" | "down"
+                        | "left"
+                        | "right"
+                        | "tab"
+                        | "pgup"
+                        | "pageup"
+                        | "pgdn"
+                        | "pagedown"
+                        | "home"
+                        | "end"
+                        | "backspace"
+                        | "volume_up"
+                        | "volume_down"
+                )
+            );
+            let chord = matches!(
+                tokens.as_slice(),
+                [a, b] if (a == "shift" && b == "tab")
+                    || (a == "ctrl"
+                        && matches!(b.as_str(), "z" | "y" | "=" | "+" | "plus" | "-" | "minus"))
+            );
+            single || chord
+        }
+        _ => false,
+    }
 }
 
 fn is_independent_batch_cmd(cmd: &crate::ActionCommand) -> bool {
@@ -279,37 +399,44 @@ fn parse_plan(output: &str, remaining: usize) -> Result<Vec<(&str, crate::Action
 
     let first_is_drag = is_drag_command(&actions[0].1)
         && SafetyGate.evaluate(AgentMode::Drive, &actions[0].1) == SafetyDecision::Allow;
-    if first_is_drag {
-        let mut valid_tail = Vec::new();
-        let mut saw_look = false;
-        let mut ok = true;
+    let first_is_setup_then_drag = is_tool_setup_click(&actions[0].1)
+        && tail_lines.iter().take(2).any(|l| {
+            parse_action_line(l).is_ok_and(|c| {
+                is_drag_command(&c)
+                    && SafetyGate.evaluate(AgentMode::Drive, &c) == SafetyDecision::Allow
+            })
+        });
+    if first_is_drag || first_is_setup_then_drag {
+        let mut strokes = usize::from(first_is_drag);
+        let mut setup_clicks = usize::from(first_is_setup_then_drag);
         for line in lines {
             let Ok(cmd) = parse_action_line(line) else {
-                ok = false;
+                // Keep the valid prefix on a malformed trailing stroke.
                 break;
             };
-            if saw_look || actions.len() + valid_tail.len() >= MAX_DRAG_BATCH {
-                ok = false;
-                break;
-            }
-            if is_drag_command(&cmd)
-                && SafetyGate.evaluate(AgentMode::Drive, &cmd) == SafetyDecision::Allow
-                && !actions.iter().any(|(_, prev)| prev == &cmd)
-                && !valid_tail.iter().any(|(_, prev)| prev == &cmd)
+            if actions
+                .iter()
+                .any(|(_, prev)| same_action_command(prev, &cmd))
             {
-                valid_tail.push((line, cmd));
-            } else if matches!(cmd, Look { .. }) {
-                saw_look = true;
-                valid_tail.push((line, cmd));
+                break;
+            }
+            if strokes == 0 && setup_clicks < 2 && is_tool_setup_click(&cmd) {
+                setup_clicks += 1;
+                actions.push((line, cmd));
+            } else if is_drag_command(&cmd)
+                && SafetyGate.evaluate(AgentMode::Drive, &cmd) == SafetyDecision::Allow
+                && strokes < MAX_DRAG_BATCH
+            {
+                strokes += 1;
+                actions.push((line, cmd));
+            } else if strokes > 0 && matches!(cmd, Look { .. }) {
+                actions.push((line, cmd));
+                break;
             } else {
-                ok = false;
                 break;
             }
         }
-        if ok && !valid_tail.is_empty() {
-            actions.extend(valid_tail);
-            actions.truncate(remaining.max(2));
-        }
+        actions.truncate(remaining.min(MAX_DRAG_BATCH + 3));
         return Ok(actions);
     }
 
@@ -948,9 +1075,19 @@ where
             .zip(self.last_frame_hash)
             .map(|(a, b)| Self::frame_signature_changed(a, b))
             .unwrap_or(true);
+        let uia_changed = self
+            .prev_frame_hash
+            .zip(self.last_frame_hash)
+            .is_some_and(|(a, b)| (a >> 32) != (b >> 32));
         let pixels = self.screen.take_progress();
-        let frame_changed = window_changed || pixels.unwrap_or(signature_changed);
-        if window_changed || (frame.is_some() && self.prev_frame_hash.is_some() && frame_changed) {
+        let frame_changed = window_changed
+            || pixels
+                .map(|p| p || uia_changed)
+                .unwrap_or(signature_changed);
+        if window_changed
+            || uia_changed
+            || (frame.is_some() && self.prev_frame_hash.is_some() && frame_changed)
+        {
             self.failed_attempts.clear();
         }
         if pixels.is_some() {
@@ -1030,16 +1167,7 @@ where
 
         let mut sections = Vec::new();
         if !self.step_history.is_empty() {
-            const MAX_VISIBLE_STEPS: usize = 12;
-            let rendered_steps = if self.step_history.len() > MAX_VISIBLE_STEPS {
-                let omitted = self.step_history.len() - MAX_VISIBLE_STEPS;
-                format!(
-                    "(earlier steps 1..{omitted} omitted)\n{}",
-                    self.step_history[omitted..].join("\n")
-                )
-            } else {
-                self.step_history.join("\n")
-            };
+            let rendered_steps = render_recent_steps(&self.step_history);
             sections.push(format!("<recent_steps>\n{rendered_steps}\n</recent_steps>"));
         }
         if !win_list.is_empty() {
@@ -1136,7 +1264,7 @@ where
             exec_ms: 0,
         });
 
-        let batching = actions.len() > 1;
+        let _batching = actions.len() > 1;
         let mut changed_context = false;
         let mut total_exec = std::time::Duration::ZERO;
         for (text, cmd) in actions {
@@ -1237,12 +1365,14 @@ where
                         return Ok(false);
                     }
                     if let crate::ActionCommand::Look { reason } = &cmd {
-                        if frame.is_some() {
+                        if frame.is_some() && !changed_context {
                             self.push_feedback(
                                 "Screenshot already attached; emit an action or done.",
                             );
                         } else {
-                            self.vision_requested = true;
+                            if frame.is_none() {
+                                self.vision_requested = true;
+                            }
                             let status = if reason.is_empty() {
                                 "Look: capturing screenshot".to_string()
                             } else {
@@ -1266,6 +1396,7 @@ where
                         match check_res {
                             Ok(()) => {
                                 self.consecutive_errors = 0;
+                                self.stalled_actions = 0;
                                 self.last_mutating_no_change = false;
                                 let step_num = self.step_history.len() + 1;
                                 self.step_history
@@ -1292,6 +1423,14 @@ where
                         return Ok(false);
                     }
                     let mutating = Self::is_mutating_command(&cmd);
+                    let focus_may_change = matches!(
+                        cmd,
+                        crate::ActionCommand::LaunchApp { .. }
+                            | crate::ActionCommand::OpenUrl { .. }
+                            | crate::ActionCommand::FocusWindow { .. }
+                            | crate::ActionCommand::CloseWindow { .. }
+                            | crate::ActionCommand::WindowSnap { .. }
+                    );
                     let hash_before_exec = self.last_frame_hash;
                     let exec_start = Instant::now();
                     let exec_res = self
@@ -1323,17 +1462,17 @@ where
                         self.screen.watch_progress(bounds);
                     }
                     self.consecutive_errors = 0;
-                    let fg_proc = if changed_context { "system" } else { fg_proc };
+                    let fg_proc = if changed_context && focus_may_change {
+                        "system"
+                    } else {
+                        fg_proc
+                    };
                     changed_context |= mutating;
                     self.prev_frame_hash = if changed_context {
                         hash_before_exec
                     } else {
                         None
                     };
-                    if batching && mutating {
-                        // A launch can change focus; refresh element IDs next turn.
-                        self.cached_elements.clear();
-                    }
                     let step_num = self.step_history.len() + 1;
                     self.step_history
                         .push(format!("{step_num}. [{fg_proc}] {line}"));
@@ -1424,6 +1563,10 @@ where
         let mut seen_cmds: Vec<crate::ActionCommand> = Vec::new();
         let mut first_was_independent = false;
         let mut first_was_drag = false;
+        let mut first_was_setup = false;
+        let mut strokes = 0usize;
+        let mut setup_clicks = 0usize;
+        let mut batch_bounds: Option<Option<[i32; 4]>> = None;
         let mut saw_expect_passed = false;
         let mut changed_context = false;
         let mut total_exec = std::time::Duration::ZERO;
@@ -1529,11 +1672,17 @@ where
             };
 
             if executed > 0 {
-                let drag_tail = first_was_drag
-                    && executed < remaining.min(MAX_DRAG_BATCH)
-                    && (is_drag_command(&cmd) || matches!(cmd, crate::ActionCommand::Look { .. }));
+                let allow_setup_click = first_was_setup
+                    && strokes == 0
+                    && setup_clicks < 2
+                    && is_tool_setup_click(&cmd);
+                let drag_tail = (first_was_drag || first_was_setup)
+                    && strokes < MAX_DRAG_BATCH
+                    && (is_drag_command(&cmd)
+                        || (strokes > 0 && matches!(cmd, crate::ActionCommand::Look { .. })));
                 let allowed_tail = !seen_cmds.iter().any(|prev| same_action_command(prev, &cmd))
-                    && (drag_tail
+                    && (allow_setup_click
+                        || drag_tail
                         || (executed < remaining.min(4)
                             && (is_expect_command(&cmd)
                                 || (saw_expect_passed
@@ -1544,11 +1693,23 @@ where
                 if !allowed_tail {
                     return Ok(true);
                 }
+                if allow_setup_click {
+                    setup_clicks += 1;
+                } else if is_drag_command(&cmd) {
+                    strokes += 1;
+                }
             } else {
                 first_was_independent = is_independent_batch_cmd(&cmd);
                 first_was_drag = is_drag_command(&cmd);
+                first_was_setup = is_tool_setup_click(&cmd);
+                strokes = usize::from(first_was_drag);
+                setup_clicks = usize::from(first_was_setup);
             }
 
+            if Self::is_mutating_command(&cmd) {
+                batch_bounds =
+                    union_progress_bounds(batch_bounds, self.command_progress_bounds(&cmd));
+            }
             seen_cmds.push(cmd.clone());
             let outcome = self
                 .execute_single_streamed_cmd(
@@ -1568,6 +1729,9 @@ where
                     executed > 0,
                 )
                 .await?;
+            if let Some(bounds) = batch_bounds {
+                self.screen.watch_progress(bounds);
+            }
             match outcome {
                 StreamOutcome::Stop => return Ok(false),
                 StreamOutcome::BreakAndReplan => return Ok(true),
@@ -1699,10 +1863,12 @@ where
                     return Ok(StreamOutcome::Stop);
                 }
                 if let crate::ActionCommand::Look { reason } = &cmd {
-                    if frame.is_some() {
+                    if frame.is_some() && !*changed_context {
                         self.push_feedback("Screenshot already attached; emit an action or done.");
                     } else {
-                        self.vision_requested = true;
+                        if frame.is_none() {
+                            self.vision_requested = true;
+                        }
                         let status = if reason.is_empty() {
                             "Look: capturing screenshot".to_string()
                         } else {
@@ -1725,6 +1891,7 @@ where
                     return match check_res {
                         Ok(()) => {
                             self.consecutive_errors = 0;
+                            self.stalled_actions = 0;
                             self.last_mutating_no_change = false;
                             let step_num = self.step_history.len() + 1;
                             self.step_history
@@ -1751,6 +1918,14 @@ where
                     return Ok(StreamOutcome::Stop);
                 }
                 let mutating = Self::is_mutating_command(&cmd);
+                let focus_may_change = matches!(
+                    cmd,
+                    crate::ActionCommand::LaunchApp { .. }
+                        | crate::ActionCommand::OpenUrl { .. }
+                        | crate::ActionCommand::FocusWindow { .. }
+                        | crate::ActionCommand::CloseWindow { .. }
+                        | crate::ActionCommand::WindowSnap { .. }
+                );
                 let hash_before_exec = self.last_frame_hash;
                 let exec_start = Instant::now();
                 let exec_res = self
@@ -1781,16 +1956,18 @@ where
                     self.screen.watch_progress(bounds);
                 }
                 self.consecutive_errors = 0;
-                let fg_proc = if *changed_context { "system" } else { fg_proc };
+                let fg_proc = if *changed_context && focus_may_change {
+                    "system"
+                } else {
+                    fg_proc
+                };
                 *changed_context |= mutating;
                 self.prev_frame_hash = if *changed_context {
                     hash_before_exec
                 } else {
                     None
                 };
-                if batching && mutating {
-                    self.cached_elements.clear();
-                }
+                let _ = batching;
                 let step_num = self.step_history.len() + 1;
                 self.step_history
                     .push(format!("{step_num}. [{fg_proc}] {line}"));
@@ -1923,7 +2100,7 @@ where
         if let Some(expected_hwnd) = self.last_fg_hwnd
             && fg.hwnd != expected_hwnd
         {
-            return Err("aborted: foreground window changed during planning".to_string());
+            return Err("recoverable: foreground window changed during planning".to_string());
         }
         Ok(())
     }
@@ -1935,21 +2112,25 @@ where
         excluded_rects: &[[i32; 4]],
     ) -> Result<(), String> {
         match cmd {
-            crate::ActionCommand::Click { x, y }
-            | crate::ActionCommand::DoubleClick { x, y }
-            | crate::ActionCommand::RightClick { x, y }
-            | crate::ActionCommand::Move { x, y } => {
-                if Self::point_in_rects(*x, *y, excluded_rects) {
-                    return Err("aborted: target coordinate is inside an excluded window".into());
+            crate::ActionCommand::Click { .. }
+            | crate::ActionCommand::DoubleClick { .. }
+            | crate::ActionCommand::RightClick { .. }
+            | crate::ActionCommand::Move { .. } => {
+                if let Some((x, y)) = crate::safety::command_hits_excluded_rect(cmd, excluded_rects)
+                {
+                    return Err(format!(
+                        "recoverable: target coordinate ({x}, {y}) is inside an excluded window"
+                    ));
                 }
                 self.verify_foreground_not_changed().await?;
                 self.injector.execute(cmd).await
             }
-            crate::ActionCommand::Drag { x1, y1, x2, y2 } => {
-                if Self::point_in_rects(*x1, *y1, excluded_rects)
-                    || Self::point_in_rects(*x2, *y2, excluded_rects)
+            crate::ActionCommand::Drag { .. } => {
+                if let Some((x, y)) = crate::safety::command_hits_excluded_rect(cmd, excluded_rects)
                 {
-                    return Err("aborted: drag endpoint is inside an excluded window".into());
+                    return Err(format!(
+                        "recoverable: drag crosses excluded window at ({x}, {y})"
+                    ));
                 }
                 self.verify_foreground_not_changed().await?;
                 self.injector.execute(cmd).await
@@ -1957,15 +2138,15 @@ where
             crate::ActionCommand::DragPath { points } => {
                 if !(2..=64).contains(&points.len()) {
                     return Err(format!(
-                        "aborted: drag_path requires 2..=64 points, got {}",
+                        "recoverable: drag_path requires 2..=64 points, got {}",
                         points.len()
                     ));
                 }
-                if points
-                    .iter()
-                    .any(|&(x, y)| Self::point_in_rects(x, y, excluded_rects))
+                if let Some((x, y)) = crate::safety::command_hits_excluded_rect(cmd, excluded_rects)
                 {
-                    return Err("aborted: drag_path waypoint is inside an excluded window".into());
+                    return Err(format!(
+                        "recoverable: drag_path crosses excluded window at ({x}, {y})"
+                    ));
                 }
                 self.verify_foreground_not_changed().await?;
                 self.injector.execute(cmd).await
@@ -1991,7 +2172,7 @@ where
                 self.verify_foreground_not_changed().await?;
                 let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
                 if Self::point_in_rects(cx, cy, excluded_rects) {
-                    return Err("aborted: target element is inside an excluded window".into());
+                    return Err("recoverable: target element is inside an excluded window".into());
                 }
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
@@ -2001,7 +2182,7 @@ where
                 self.verify_foreground_not_changed().await?;
                 let (cx, cy) = self.resolve_verified_center(*id, snapshot).await?;
                 if Self::point_in_rects(cx, cy, excluded_rects) {
-                    return Err("aborted: target element is inside an excluded window".into());
+                    return Err("recoverable: target element is inside an excluded window".into());
                 }
                 self.injector
                     .execute(&crate::ActionCommand::Click { x: cx, y: cy })
@@ -2050,7 +2231,7 @@ where
                     || (new_cy - old_cy).abs() > 48
                 {
                     return Err(format!(
-                        "aborted: element #{id} ({}) shifted by ({dx}, {dy})px before action",
+                        "recoverable: element #{id} ({}) shifted by ({dx}, {dy})px before action",
                         initial.name
                     ));
                 }
@@ -2058,13 +2239,13 @@ where
             }
             Ok(None) => {
                 return Err(format!(
-                    "aborted: element #{id} ({}) could not be re-verified before action",
+                    "recoverable: element #{id} ({}) could not be re-verified before action",
                     initial.name
                 ));
             }
             Err(err) => {
                 return Err(format!(
-                    "aborted: bounds verification failed for element #{id} ({}): {err}",
+                    "recoverable: bounds verification failed for element #{id} ({}): {err}",
                     initial.name
                 ));
             }
@@ -4730,5 +4911,111 @@ mod tests {
         assert!(scroll_agent.run_step("scroll down").await.unwrap());
         assert_eq!(scroll_agent.injector.executed.lock().unwrap().len(), 2);
         assert_eq!(scroll_agent.repeat_streak, 0);
+    }
+
+    #[test]
+    fn parse_plan_supports_tool_setup_plus_12_strokes_and_trailing_look() {
+        let mut lines = vec!["click 50 50".to_string()];
+        for i in 0..12 {
+            lines.push(format!(
+                "drag {} {} {} {}",
+                100 + i * 5,
+                200,
+                120 + i * 5,
+                250
+            ));
+        }
+        lines.push("look \"check\"".to_string());
+        let raw = lines.join("\n");
+        let parsed = parse_plan(&raw, 30).unwrap();
+        assert_eq!(parsed.len(), 14);
+        assert!(matches!(parsed[0].1, crate::ActionCommand::Click { .. }));
+        assert!(matches!(parsed[13].1, crate::ActionCommand::Look { .. }));
+    }
+
+    #[test]
+    fn parse_plan_keeps_valid_drag_prefix_on_trailing_syntax_error() {
+        let raw = "drag 100,200 -> 150,250\ndrag 160,200 -> 210,250\ndrag_path broken";
+        let parsed = parse_plan(raw, 12).unwrap();
+        assert_eq!(parsed.len(), 2);
+    }
+
+    #[test]
+    fn render_recent_steps_preserves_setup_and_collapses_drag_runs() {
+        let mut history = vec![
+            "1. [desktop] launch \"mspaint\"".to_string(),
+            "2. [mspaint.exe] click #3".to_string(),
+        ];
+        for i in 0..12 {
+            history.push(format!(
+                "{}. [mspaint.exe] drag_path {},200 -> {},260",
+                i + 3,
+                100 + i * 10,
+                120 + i * 10
+            ));
+        }
+        let rendered = render_recent_steps(&history);
+        assert!(rendered.contains("launch \"mspaint\""));
+        assert!(rendered.contains("click #3"));
+        assert!(rendered.contains("3-14. [mspaint.exe] 12 strokes drawn"));
+    }
+
+    #[test]
+    fn repeat_exempt_allows_nav_and_undo_but_keeps_toggles_guarded() {
+        assert!(is_repeat_exempt(
+            &parse_action_line("press \"down\"").unwrap()
+        ));
+        assert!(is_repeat_exempt(
+            &parse_action_line("press \"ctrl+z\"").unwrap()
+        ));
+        assert!(is_repeat_exempt(
+            &parse_action_line("press \"SHIFT+Tab\"").unwrap()
+        ));
+        assert!(!is_repeat_exempt(
+            &parse_action_line("press \"ctrl+shift+i\"").unwrap()
+        ));
+        assert!(!is_repeat_exempt(
+            &parse_action_line("press \"enter\"").unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn recoverable_guard_error_feeds_back_instead_of_killing_run() {
+        struct ShiftedUia;
+        #[async_trait::async_trait]
+        impl UiaProvider for ShiftedUia {
+            async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String> {
+                Ok(vec![UiElement {
+                    name: "Pencil".into(),
+                    control_type: "Button".into(),
+                    bounds: [10, 10, 50, 50],
+                    is_enabled: true,
+                    is_password: false,
+                }])
+            }
+            async fn verify_element_bounds(
+                &self,
+                _name: &str,
+                _control_type: &str,
+                _expected_bounds: Option<[i32; 4]>,
+            ) -> Result<Option<[i32; 4]>, String> {
+                // Element shifted by >48px before click — must recover and replan.
+                Ok(Some([120, 10, 160, 50]))
+            }
+        }
+        let (mut agent, _rx) = test_agent(
+            MockScreen,
+            ShiftedUia,
+            MockPlanner("click #1"),
+            mock_injector(),
+        );
+        let keep_going = agent.run_step("select pencil").await.unwrap();
+        assert!(
+            keep_going,
+            "shifted element pre-exec guard must recover and replan"
+        );
+        assert!(agent.injector.executed.lock().unwrap().is_empty());
+        assert_eq!(agent.consecutive_errors, 1);
+        assert!(agent.feedback.iter().any(|f| f.contains("shifted by")));
     }
 }

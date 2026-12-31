@@ -170,7 +170,47 @@ impl SafetyGate {
     }
 }
 
-/// Returns the first coordinate in `cmd` that lies inside any rect in `excluded_rects`.
+fn segment_hits_rect(x1: i32, y1: i32, x2: i32, y2: i32, r: [i32; 4]) -> Option<(i32, i32)> {
+    let (min_x, min_y, max_x, max_y) = (r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64);
+    let (ax, ay) = (x1 as f64, y1 as f64);
+    let dx = x2 as f64 - ax;
+    let dy = y2 as f64 - ay;
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    for (p, q) in [
+        (-dx, ax - min_x),
+        (dx, max_x - ax),
+        (-dy, ay - min_y),
+        (dy, max_y - ay),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                if t > t1 {
+                    return None;
+                }
+                if t > t0 {
+                    t0 = t;
+                }
+            } else {
+                if t < t0 {
+                    return None;
+                }
+                if t < t1 {
+                    t1 = t;
+                }
+            }
+        }
+    }
+    Some(((ax + t0 * dx).round() as i32, (ay + t0 * dy).round() as i32))
+}
+
+/// Returns the first coordinate in `cmd` (including drag segment interiors)
+/// that lies inside any rect in `excluded_rects`.
 pub fn command_hits_excluded_rect(
     cmd: &ActionCommand,
     excluded_rects: &[[i32; 4]],
@@ -183,21 +223,27 @@ pub fn command_hits_excluded_rect(
             .iter()
             .any(|r| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])
     };
+    let seg_in_rects = |x1: i32, y1: i32, x2: i32, y2: i32| {
+        excluded_rects
+            .iter()
+            .find_map(|&r| segment_hits_rect(x1, y1, x2, y2, r))
+    };
     match cmd {
         ActionCommand::Click { x, y }
         | ActionCommand::DoubleClick { x, y }
         | ActionCommand::RightClick { x, y }
         | ActionCommand::Move { x, y } => in_rects(*x, *y).then_some((*x, *y)),
-        ActionCommand::Drag { x1, y1, x2, y2 } => {
-            if in_rects(*x1, *y1) {
-                Some((*x1, *y1))
-            } else if in_rects(*x2, *y2) {
-                Some((*x2, *y2))
-            } else {
-                None
+        ActionCommand::Drag { x1, y1, x2, y2 } => seg_in_rects(*x1, *y1, *x2, *y2),
+        ActionCommand::DragPath { points } => {
+            if let Some(&(x, y)) = points.first()
+                && in_rects(x, y)
+            {
+                return Some((x, y));
             }
+            points
+                .windows(2)
+                .find_map(|w| seg_in_rects(w[0].0, w[0].1, w[1].0, w[1].1))
         }
-        ActionCommand::DragPath { points } => points.iter().copied().find(|&(x, y)| in_rects(x, y)),
         _ => None,
     }
 }
@@ -1230,4 +1276,42 @@ fn privileged_shortcuts_shell_text_and_desktop_terminals_escalate() {
             }
         ));
     }
+}
+
+#[test]
+fn drag_segment_interior_hits_excluded_rect() {
+    let excluded = [[100, 100, 300, 300]];
+    assert!(
+        command_hits_excluded_rect(
+            &ActionCommand::Drag {
+                x1: 10,
+                y1: 200,
+                x2: 400,
+                y2: 200,
+            },
+            &excluded,
+        )
+        .is_some()
+    );
+    assert!(
+        command_hits_excluded_rect(
+            &ActionCommand::DragPath {
+                points: vec![(10, 10), (400, 400)],
+            },
+            &excluded,
+        )
+        .is_some()
+    );
+    assert_eq!(
+        command_hits_excluded_rect(
+            &ActionCommand::Drag {
+                x1: 10,
+                y1: 10,
+                x2: 400,
+                y2: 10,
+            },
+            &excluded,
+        ),
+        None
+    );
 }

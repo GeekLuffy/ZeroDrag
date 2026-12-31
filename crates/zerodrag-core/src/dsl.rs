@@ -491,6 +491,19 @@ fn parse_xy(verb: &str, rest: &str) -> Result<(i32, i32), DslError> {
     Ok((x, y))
 }
 
+fn parse_coord_i32(verb: &str, raw: &str, rest: &str) -> Result<i32, DslError> {
+    if let Ok(v) = raw.parse::<i32>() {
+        return Ok(v);
+    }
+    let f = raw
+        .parse::<f64>()
+        .map_err(|_| DslError::InvalidArgs(verb.into(), rest.to_string()))?;
+    if !f.is_finite() || f < i32::MIN as f64 || f > i32::MAX as f64 {
+        return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+    }
+    Ok(f.round() as i32)
+}
+
 fn parse_points(verb: &str, rest: &str) -> Result<Vec<(i32, i32)>, DslError> {
     let cleaned = strip_trailing_markup(rest);
     if cleaned.is_empty() {
@@ -502,9 +515,20 @@ fn parse_points(verb: &str, rest: &str) -> Result<Vec<(i32, i32)>, DslError> {
         if seg.is_empty() {
             return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
         }
+        if seg.starts_with(',') || seg.ends_with(',') || seg.contains(",,") {
+            return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+        }
         let mut pending_x: Option<i32> = None;
+        let mut expect_y_after_comma = false;
+        let mut vals = Vec::new();
         for token in seg.split_whitespace() {
-            if token.contains(',') {
+            if let Some(stripped) = token.strip_suffix(',') {
+                if pending_x.is_some() || stripped.contains(',') || stripped.is_empty() {
+                    return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+                }
+                pending_x = Some(parse_coord_i32(verb, stripped, rest)?);
+                expect_y_after_comma = true;
+            } else if token.contains(',') {
                 if pending_x.is_some() {
                     return Err(DslError::InvalidArgs(
                         verb.into(),
@@ -517,29 +541,27 @@ fn parse_points(verb: &str, rest: &str) -> Result<Vec<(i32, i32)>, DslError> {
                 if parts.next().is_some() || x_str.is_empty() || y_str.is_empty() {
                     return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
                 }
-                let x = x_str
-                    .parse::<i32>()
-                    .map_err(|_| DslError::InvalidArgs(verb.into(), rest.to_string()))?;
-                let y = y_str
-                    .parse::<i32>()
-                    .map_err(|_| DslError::InvalidArgs(verb.into(), rest.to_string()))?;
-                points.push((x, y));
+                vals.push(parse_coord_i32(verb, x_str, rest)?);
+                vals.push(parse_coord_i32(verb, y_str, rest)?);
             } else {
-                let val = token
-                    .parse::<i32>()
-                    .map_err(|_| DslError::InvalidArgs(verb.into(), rest.to_string()))?;
+                let v = parse_coord_i32(verb, token, rest)?;
                 if let Some(x) = pending_x.take() {
-                    points.push((x, val));
+                    expect_y_after_comma = false;
+                    vals.push(x);
+                    vals.push(v);
                 } else {
-                    pending_x = Some(val);
+                    pending_x = Some(v);
                 }
             }
         }
-        if pending_x.is_some() {
+        if pending_x.is_some() || expect_y_after_comma || vals.is_empty() {
             return Err(DslError::InvalidArgs(
                 verb.into(),
-                format!("odd number of coordinates: {rest}"),
+                format!("odd or missing coordinates: {rest}"),
             ));
+        }
+        for &[x, y] in vals.as_chunks::<2>().0 {
+            points.push((x, y));
         }
     }
     Ok(points)
@@ -954,5 +976,24 @@ mod tests {
                 "expected InvalidArgs for `{bad}`"
             );
         }
+    }
+
+    #[test]
+    fn parses_comma_space_and_float_drag_coords() {
+        assert_eq!(
+            parse_action_line("drag 100, 200 -> 300, 400").unwrap(),
+            ActionCommand::Drag {
+                x1: 100,
+                y1: 200,
+                x2: 300,
+                y2: 400,
+            }
+        );
+        assert_eq!(
+            parse_action_line("drag_path 100.4, 200.6 -> 300.2, 400.8").unwrap(),
+            ActionCommand::DragPath {
+                points: vec![(100, 201), (300, 401)],
+            }
+        );
     }
 }

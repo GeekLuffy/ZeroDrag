@@ -1,6 +1,5 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Unique tag stamped into `dwExtraInfo` on every synthetic `SendInput` call
 /// so low-level hooks can distinguish ZeroDrag's own input from physical user input.
@@ -202,10 +201,10 @@ impl SafetyHookState {
 }
 
 pub fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let start = START.get_or_init(std::time::Instant::now);
+    // Offset by 1 so timestamps are always non-zero (0 denotes "unset").
+    start.elapsed().as_millis() as u64 + 1
 }
 
 #[cfg(windows)]

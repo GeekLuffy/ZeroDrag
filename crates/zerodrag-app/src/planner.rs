@@ -113,10 +113,10 @@ const GUIDE_DOCS_SLIDES: &str = "\
 - Editing Word / Google Docs & PowerPoint / Google Slides: click #ID inside the document canvas or slide text box to focus, type text (or use clipboard_write + press \"ctrl+v\" for multi-line blocks), and verify before saving or emitting done \"...\".";
 
 const GUIDE_CANVAS: &str = "\
-- Select tools (Pencil/Brush/Shape) via click #ID from <foreground_elements>/<more_controls> (never raw ribbon pixel coords or invoke). Avoid Save/toolbar clicks while drawing.
-- Use look to inspect the uncovered canvas. Keep strokes strictly inside the white canvas below the toolbar (click n x,y is supported for a canvas point).
-- Use drag_path for freehand strokes, or drag x1 y1 x2 y2 across opposite corners with a shape tool.
-- Use separate strokes per part, up to 12 per batch. Check proportions and missing details with look before done.";
+- Select tools (Pencil/Brush/Shape) or colors via click #ID from <foreground_elements>/<more_controls> (you can put the safe tool click right before drag_path strokes in the same turn). Avoid Save/toolbar clicks while drawing.
+- A fresh screenshot is attached automatically on every canvas turn, so do not emit standalone look. Keep strokes strictly inside the white canvas below the toolbar (click n x,y is supported for a canvas point).
+- Use drag_path n x,y -> ... for freehand strokes, or drag n x1,y1 -> x2,y2 across opposite corners with a shape tool.
+- Sketch in layers (outline -> interior -> details), up to 12 strokes per batch, and check proportions against the screenshot before emitting done.";
 
 const GUIDE_CODING_IDES: &str = "\
 - Coding IDEs & AI coding agents (Antigravity, Cursor, Codex, Claude Code, Windsurf, VS Code):
@@ -143,10 +143,22 @@ fn is_canvas_task(goal: &str, ui_summary: &str) -> bool {
         || haystack.contains("paint")
         || haystack
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|w| w == "draw" || w == "drawing")
+            .any(|w| {
+                matches!(
+                    w,
+                    "draw" | "drawing" | "canva" | "diagram" | "doodle" | "scribble"
+                )
+            })
         || haystack.contains("sketch")
         || haystack.contains("whiteboard")
         || haystack.contains("excalidraw")
+        || haystack.contains("tldraw")
+        || haystack.contains("miro")
+        || haystack.contains("inkscape")
+        || haystack.contains("gimp")
+        || haystack.contains("krita")
+        || haystack.contains("photoshop")
+        || haystack.contains("photopea")
         || haystack.contains("figma")
         || haystack.contains("canvas")
 }
@@ -1203,7 +1215,16 @@ impl CanvasMap {
         i32::try_from(i64::from(self.origin[axis]) + offset).ok()
     }
     fn point(self, pair: &str) -> Option<String> {
-        let (x, y) = pair.trim().split_once(',')?;
+        let trimmed = pair.trim();
+        let (x, y) = if let Some(parts) = trimmed.split_once(',') {
+            parts
+        } else {
+            let mut ws = trimmed.split_whitespace();
+            match (ws.next(), ws.next(), ws.next()) {
+                (Some(a), Some(b), None) => (a, b),
+                _ => return None,
+            }
+        };
         let x = self.pixel(0, x.trim().parse().ok()?)?;
         let y = self.pixel(1, y.trim().parse().ok()?)?;
         Some(format!("{x},{y}"))
@@ -1214,11 +1235,18 @@ impl CanvasMap {
 // always refer to the same physical desktop coordinates.
 fn ground_stroke(map: Option<CanvasMap>, line: &str) -> String {
     let Some(map) = map else { return line.into() };
-    let Some((verb, args)) = line.split_once(' ') else {
+    let Some((verb_raw, args)) = line.split_once(' ') else {
         return line.into();
     };
+    let verb = verb_raw.to_ascii_lowercase();
+    let strip_n = |s: &str| {
+        let t = s.trim_start();
+        t.strip_prefix("n ")
+            .or_else(|| t.strip_prefix("N "))
+            .map(str::trim_start)
+    };
     if verb == "click" {
-        if let Some(rest) = args.trim_start().strip_prefix("n ") {
+        if let Some(rest) = strip_n(args) {
             let trimmed = rest.trim();
             let pair = if let Some((x, y)) = trimmed.split_once(',') {
                 Some((x.trim(), y.trim()))
@@ -1238,10 +1266,10 @@ fn ground_stroke(map: Option<CanvasMap>, line: &str) -> String {
         }
         return line.into();
     }
-    if !matches!(verb, "drag_path" | "drag") {
+    if !matches!(verb.as_str(), "drag_path" | "drag") {
         return line.into();
     }
-    if let Some(rest) = args.trim_start().strip_prefix("n ") {
+    if let Some(rest) = strip_n(args) {
         let points = rest
             .split("->")
             .map(|p| map.point(p))
@@ -1557,12 +1585,10 @@ impl PlannerBackend for MultiProviderPlanner {
 
             let canvas_mode = is_canvas_task(goal, ui_summary);
             let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
-            let max_tokens: u32 = if planner.recovery {
-                1024
-            } else if canvas_mode {
-                768
+            let max_tokens: u32 = if planner.recovery || canvas_mode {
+                1536
             } else {
-                256
+                512
             };
             let max_emitted: usize = if canvas_mode { 12 } else { 4 };
             let mut included_image = frame.is_some_and(|f| !f.jpeg_bytes.is_empty());
@@ -1582,6 +1608,7 @@ impl PlannerBackend for MultiProviderPlanner {
                 max_emitted: usize,
                 in_fence: bool,
                 raw_acc: String,
+                emitted_acc: String,
                 tx: tokio::sync::mpsc::Sender<Result<String, String>>,
             }
             impl LinePump {
@@ -1619,11 +1646,13 @@ impl PlannerBackend for MultiProviderPlanner {
                     if let Some(selection) = self.selection.take() {
                         self.answer.record(selection);
                     }
+                    self.emitted_acc.push_str(&line);
+                    self.emitted_acc.push('\n');
                     self.emitted += 1;
                     if self.tx.send(Ok(line)).await.is_err() {
                         return false;
                     }
-                    self.emitted < self.max_emitted && !should_stop_sse_early(&self.raw_acc)
+                    self.emitted < self.max_emitted && !should_stop_sse_early(&self.emitted_acc)
                 }
             }
 
@@ -1636,6 +1665,7 @@ impl PlannerBackend for MultiProviderPlanner {
                 max_emitted,
                 in_fence: false,
                 raw_acc: String::new(),
+                emitted_acc: String::new(),
                 tx: tx.clone(),
             };
 
@@ -2074,12 +2104,10 @@ impl MultiProviderPlanner {
 
         let canvas_mode = is_canvas_task(goal, ui_summary);
         let provider_label = format!("{:?}", cfg.provider).to_ascii_lowercase();
-        let max_tokens: u32 = if self.recovery {
-            1024
-        } else if canvas_mode {
-            768
+        let max_tokens: u32 = if self.recovery || canvas_mode {
+            1536
         } else {
-            256
+            512
         };
         let idle_timeout = effective_planner_timeout(
             &cfg.provider,
@@ -2161,6 +2189,7 @@ impl MultiProviderPlanner {
                     };
 
                     for attempt in 0..PLANNER_MAX_ATTEMPTS {
+                        let budget = FirstToken::new(&cfg, has_more_models, idle_timeout);
                         let streamed: Result<
                             (String, Option<zerodrag_llm::gemini::GeminiUsage>),
                             String,
@@ -2311,6 +2340,7 @@ impl MultiProviderPlanner {
                     redact_secrets,
                 );
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
+                    let budget = FirstToken::new(&cfg, can_switch, idle_timeout);
                     let opened = tokio::time::timeout(budget.wait(""), async {
                         if let Some(f) = frame
                             && !f.jpeg_bytes.is_empty()
@@ -2422,6 +2452,7 @@ impl MultiProviderPlanner {
                     redact_secrets,
                 );
                 for attempt in 0..PLANNER_MAX_ATTEMPTS {
+                    let budget = FirstToken::new(&cfg, can_switch, idle_timeout);
                     let mut fell_back_from_image = false;
                     let image_bytes = frame
                         .filter(|f| !f.jpeg_bytes.is_empty())
@@ -2530,6 +2561,7 @@ impl MultiProviderPlanner {
                     }
 
                     if image_bytes.is_none() || fell_back_from_image {
+                        let budget = FirstToken::new(&cfg, can_switch, idle_timeout);
                         let opened = tokio::time::timeout(
                             budget.wait(""),
                             client.stream_line_with_image_with_usage(
