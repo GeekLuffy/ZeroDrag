@@ -42,11 +42,13 @@ pub(crate) fn desktop(op: &str, argument: &str, input: &[u8]) -> Result<Vec<u8>,
     Ok(out.stdout)
 }
 
+pub fn enumerate_visible_windows_checked() -> Result<Vec<WindowInfo>, String> {
+    let bytes = desktop("windows", "", &[])?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("Failed to parse Linux window list: {e}"))
+}
+
 pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
-    desktop("windows", "", &[])
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    enumerate_visible_windows_checked().unwrap_or_default()
 }
 
 pub fn foreground_window_info() -> Option<WindowInfo> {
@@ -142,9 +144,9 @@ impl UiaProvider for WinUiaProvider {
     }
 
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, String> {
-        tokio::task::spawn_blocking(enumerate_visible_windows)
+        tokio::task::spawn_blocking(enumerate_visible_windows_checked)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?
     }
 
     async fn verify_element_bounds(

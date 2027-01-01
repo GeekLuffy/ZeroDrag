@@ -45,6 +45,15 @@ pub enum ActionCommand {
         x: i32,
         y: i32,
     },
+    Drag {
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+    },
+    DragPath {
+        points: Vec<(i32, i32)>,
+    },
     Scroll {
         dx: i32,
         dy: i32,
@@ -166,6 +175,31 @@ pub fn parse_action_line(line: &str) -> Result<ActionCommand, DslError> {
         "move" => {
             let (x, y) = parse_xy("move", rest)?;
             Ok(ActionCommand::Move { x, y })
+        }
+        "drag" => {
+            let points = parse_points("drag", rest)?;
+            if points.len() != 2 {
+                return Err(DslError::InvalidArgs(
+                    "drag".into(),
+                    format!("expected 2 coordinate pairs, got {}: {rest}", points.len()),
+                ));
+            }
+            Ok(ActionCommand::Drag {
+                x1: points[0].0,
+                y1: points[0].1,
+                x2: points[1].0,
+                y2: points[1].1,
+            })
+        }
+        "drag_path" => {
+            let points = parse_points("drag_path", rest)?;
+            if !(2..=64).contains(&points.len()) {
+                return Err(DslError::InvalidArgs(
+                    "drag_path".into(),
+                    format!("expected 2..=64 coordinate pairs, got {}", points.len()),
+                ));
+            }
+            Ok(ActionCommand::DragPath { points })
         }
         "scroll" => {
             let (dx, dy) = parse_xy("scroll", rest)?;
@@ -455,6 +489,82 @@ fn parse_xy(verb: &str, rest: &str) -> Result<(i32, i32), DslError> {
         .parse::<i32>()
         .map_err(|_| DslError::InvalidArgs(verb.into(), rest.to_string()))?;
     Ok((x, y))
+}
+
+fn parse_coord_i32(verb: &str, raw: &str, rest: &str) -> Result<i32, DslError> {
+    if let Ok(v) = raw.parse::<i32>() {
+        return Ok(v);
+    }
+    let f = raw
+        .parse::<f64>()
+        .map_err(|_| DslError::InvalidArgs(verb.into(), rest.to_string()))?;
+    if !f.is_finite() || f < i32::MIN as f64 || f > i32::MAX as f64 {
+        return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+    }
+    Ok(f.round() as i32)
+}
+
+fn parse_points(verb: &str, rest: &str) -> Result<Vec<(i32, i32)>, DslError> {
+    let cleaned = strip_trailing_markup(rest);
+    if cleaned.is_empty() {
+        return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+    }
+    let mut points = Vec::new();
+    for segment in cleaned.split("->") {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+        }
+        if seg.starts_with(',') || seg.ends_with(',') || seg.contains(",,") {
+            return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+        }
+        let mut pending_x: Option<i32> = None;
+        let mut expect_y_after_comma = false;
+        let mut vals = Vec::new();
+        for token in seg.split_whitespace() {
+            if let Some(stripped) = token.strip_suffix(',') {
+                if pending_x.is_some() || stripped.contains(',') || stripped.is_empty() {
+                    return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+                }
+                pending_x = Some(parse_coord_i32(verb, stripped, rest)?);
+                expect_y_after_comma = true;
+            } else if token.contains(',') {
+                if pending_x.is_some() {
+                    return Err(DslError::InvalidArgs(
+                        verb.into(),
+                        format!("unexpected coordinate pair after single value: {rest}"),
+                    ));
+                }
+                let mut parts = token.split(',');
+                let x_str = parts.next().unwrap_or_default();
+                let y_str = parts.next().unwrap_or_default();
+                if parts.next().is_some() || x_str.is_empty() || y_str.is_empty() {
+                    return Err(DslError::InvalidArgs(verb.into(), rest.to_string()));
+                }
+                vals.push(parse_coord_i32(verb, x_str, rest)?);
+                vals.push(parse_coord_i32(verb, y_str, rest)?);
+            } else {
+                let v = parse_coord_i32(verb, token, rest)?;
+                if let Some(x) = pending_x.take() {
+                    expect_y_after_comma = false;
+                    vals.push(x);
+                    vals.push(v);
+                } else {
+                    pending_x = Some(v);
+                }
+            }
+        }
+        if pending_x.is_some() || expect_y_after_comma || vals.is_empty() {
+            return Err(DslError::InvalidArgs(
+                verb.into(),
+                format!("odd or missing coordinates: {rest}"),
+            ));
+        }
+        for &[x, y] in vals.as_chunks::<2>().0 {
+            points.push((x, y));
+        }
+    }
+    Ok(points)
 }
 
 fn unquote(s: &str) -> String {
@@ -758,6 +868,132 @@ mod tests {
         assert_eq!(
             parse_action_line(r##"type "#2""##).unwrap(),
             ActionCommand::Type { text: "#2".into() }
+        );
+    }
+
+    #[test]
+    fn parses_valid_drag_variants_and_strips_markup() {
+        let expected = ActionCommand::Drag {
+            x1: 100,
+            y1: 200,
+            x2: 400,
+            y2: 500,
+        };
+        for line in [
+            "drag 100 200 400 500",
+            "drag 100 200 -> 400 500",
+            "drag 100,200 -> 400,500",
+            "drag 100,200->400,500",
+            "drag 100,200 400,500",
+            "drag 100,200 -> 400,500[/command]",
+        ] {
+            assert_eq!(parse_action_line(line).unwrap(), expected, "{line}");
+        }
+        assert_eq!(
+            parse_action_line("drag -100,200 -> 300,-400").unwrap(),
+            ActionCommand::Drag {
+                x1: -100,
+                y1: 200,
+                x2: 300,
+                y2: -400,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_valid_drag_path_and_bounds() {
+        assert_eq!(
+            parse_action_line("drag_path 100,200 -> 200,100 -> 300,200").unwrap(),
+            ActionCommand::DragPath {
+                points: vec![(100, 200), (200, 100), (300, 200)],
+            }
+        );
+        assert_eq!(
+            parse_action_line("drag_path 100 200 200 100 300 200[/action]").unwrap(),
+            ActionCommand::DragPath {
+                points: vec![(100, 200), (200, 100), (300, 200)],
+            }
+        );
+        assert_eq!(
+            parse_action_line("drag_path 10,20 -> 30,40").unwrap(),
+            ActionCommand::DragPath {
+                points: vec![(10, 20), (30, 40)],
+            }
+        );
+
+        let max_line = format!(
+            "drag_path {}",
+            (0..64)
+                .map(|i| format!("{i},{}", i * 2))
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        );
+        let parsed = parse_action_line(&max_line).unwrap();
+        assert!(matches!(parsed, ActionCommand::DragPath { ref points } if points.len() == 64));
+    }
+
+    #[test]
+    fn rejects_invalid_drag_and_drag_path_inputs() {
+        for bad in [
+            "drag",
+            "drag 100 200",
+            "drag 100 200 300",
+            "drag 100 -> 200 300 400",
+            "drag 100,200 ->",
+            "drag 100,200 -> -> 300,400",
+            "drag 100,200 300,400 500,600",
+            "drag 100,,200 300,400",
+            "drag 100,200,300 400,500",
+            "drag abc 200 300 400",
+            "drag 100 200,300 400",
+        ] {
+            assert!(
+                matches!(parse_action_line(bad), Err(DslError::InvalidArgs(ref cmd, _)) if cmd == "drag"),
+                "expected InvalidArgs for `{bad}`"
+            );
+        }
+
+        let too_many = format!(
+            "drag_path {}",
+            (0..65)
+                .map(|i| format!("{i},{i}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        for bad in [
+            "drag_path",
+            "drag_path 100,200",
+            "drag_path 100 200",
+            "drag_path 100 200 300",
+            "drag_path 100,200 -> 300",
+            "drag_path 100,200 -> foo,400",
+            "drag_path 100 200,300 400",
+            "drag_path 100,200 -> -> 300,400",
+            too_many.as_str(),
+        ] {
+            assert!(
+                matches!(parse_action_line(bad), Err(DslError::InvalidArgs(ref cmd, _)) if cmd == "drag_path"),
+                "expected InvalidArgs for `{bad}`"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_comma_space_and_float_drag_coords() {
+        assert_eq!(
+            parse_action_line("drag 100, 200 -> 300, 400").unwrap(),
+            ActionCommand::Drag {
+                x1: 100,
+                y1: 200,
+                x2: 300,
+                y2: 400,
+            }
+        );
+        assert_eq!(
+            parse_action_line("drag_path 100.4, 200.6 -> 300.2, 400.8").unwrap(),
+            ActionCommand::DragPath {
+                points: vec![(100, 201), (300, 401)],
+            }
         );
     }
 }

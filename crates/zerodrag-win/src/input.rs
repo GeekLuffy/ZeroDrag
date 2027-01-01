@@ -9,6 +9,15 @@ use zerodrag_core::fast_path::{FastPathStep, LocalGuard};
 /// Chunk size for batched Unicode `SendInput` typing (UTF-16 code units per call).
 const TYPE_BATCH_UNITS: usize = 32;
 
+/// Target pixel spacing between interpolated drag waypoints.
+const DRAG_STEP_PX: f64 = 14.0;
+/// Maximum interpolated steps for a single drag segment.
+const MAX_DRAG_STEPS_PER_SEGMENT: usize = 48;
+/// Maximum total interpolated steps across an entire multi-point drag path.
+const MAX_DRAG_TOTAL_STEPS: usize = 240;
+/// Maximum allowed vertices in a `DragPath` action.
+const MAX_DRAG_PATH_POINTS: usize = 64;
+
 /// Trims trailing horizontal whitespace and strips a trailing enter sequence
 /// (`\r\n`, `\n`, `\\r\\n`, `\\n`, or case-insensitive `{enter}`).
 fn strip_trailing_enter(text: &str) -> (&str, bool) {
@@ -26,6 +35,115 @@ fn strip_trailing_enter(text: &str) -> (&str, bool) {
         }
     }
     (trimmed, false)
+}
+
+/// Splits text into line segments for typing and reports whether a trailing
+/// submit `Enter` should be sent after the final line.
+pub fn split_type_lines(text: &str) -> (Vec<&str>, bool) {
+    let (body, press_enter_after) = strip_trailing_enter(text);
+    if body.is_empty() {
+        return (Vec::new(), press_enter_after);
+    }
+    let lines = body
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
+    (lines, press_enter_after)
+}
+
+fn contains_word_ci(haystack: &str, needle: &str) -> bool {
+    let mut start = 0;
+    while let Some(offset) = haystack[start..].find(needle) {
+        let idx = start + offset;
+        let end = idx + needle.len();
+        let left_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+/// Returns `true` when a window title or process name identifies a chat app or
+/// tab where raw `Enter` submits a message instead of inserting a newline.
+pub fn is_chat_window(title_or_proc: &str) -> bool {
+    let lower = title_or_proc.to_ascii_lowercase();
+    for marker in [
+        "slack",
+        "discord",
+        "whatsapp",
+        "telegram",
+        "microsoft teams",
+        "chatgpt",
+        "messenger",
+    ] {
+        if lower.contains(marker) {
+            return true;
+        }
+    }
+    contains_word_ci(&lower, "teams") || contains_word_ci(&lower, "signal")
+}
+
+/// Expands a polyline of `(x, y)` coordinates into smoothly interpolated drag
+/// waypoints (~14 px per step), preserving every vertex and capping step counts
+/// so long drags and multi-segment paths remain responsive.
+pub fn interpolate_drag_path(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    if points.len() < 2 {
+        return points.to_vec();
+    }
+    let raw_steps: Vec<usize> = points
+        .windows(2)
+        .map(|w| {
+            let dx = (w[1].0 as f64) - (w[0].0 as f64);
+            let dy = (w[1].1 as f64) - (w[0].1 as f64);
+            let dist = dx.hypot(dy);
+            if dist < 1.0 {
+                0
+            } else {
+                ((dist / DRAG_STEP_PX).ceil() as usize).clamp(1, MAX_DRAG_STEPS_PER_SEGMENT)
+            }
+        })
+        .collect();
+
+    let total_raw: usize = raw_steps.iter().sum();
+    let scale = if total_raw > MAX_DRAG_TOTAL_STEPS {
+        MAX_DRAG_TOTAL_STEPS as f64 / total_raw as f64
+    } else {
+        1.0
+    };
+
+    let mut out = Vec::with_capacity(total_raw.min(MAX_DRAG_TOTAL_STEPS) + 1);
+    out.push(points[0]);
+    for (w, &raw) in points.windows(2).zip(&raw_steps) {
+        if raw == 0 {
+            continue;
+        }
+        let steps = ((raw as f64 * scale).round() as usize).max(1);
+        let (x1, y1) = (w[0].0 as f64, w[0].1 as f64);
+        let (x2, y2) = (w[1].0 as f64, w[1].1 as f64);
+        for s in 1..=steps {
+            let t = s as f64 / steps as f64;
+            let ix = (x1 + (x2 - x1) * t).round() as i32;
+            let iy = (y1 + (y2 - y1) * t).round() as i32;
+            if out.last().copied() != Some((ix, iy)) {
+                out.push((ix, iy));
+            }
+        }
+    }
+    if let Some(&last) = points.last()
+        && out.last().copied() != Some(last)
+    {
+        out.push(last);
+    }
+    out
 }
 
 use zerodrag_core::safety::validate_open_url;
@@ -115,10 +233,12 @@ pub fn parse_key_combo(combo: &str) -> Result<Vec<u16>, String> {
 /// Uses `(vw - 1).max(1)` / `(vh - 1).max(1)` so the rightmost/bottommost pixel
 /// maps cleanly across 1366x768, 1080p, 4K, ultrawide, and multi-monitor layouts.
 pub fn normalize_virtual_coord(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
-    let denom_x = (vw - 1).max(1) as i64;
-    let denom_y = (vh - 1).max(1) as i64;
-    let norm_x = (((x - vx) as i64 * 65535) / denom_x).clamp(0, 65535) as i32;
-    let norm_y = (((y - vy) as i64 * 65535) / denom_y).clamp(0, 65535) as i32;
+    let denom_x = (vw as i64 - 1).max(1);
+    let denom_y = (vh as i64 - 1).max(1);
+    let num_x = (x as i64 - vx as i64) * 65535 + denom_x / 2;
+    let num_y = (y as i64 - vy as i64) * 65535 + denom_y / 2;
+    let norm_x = (num_x / denom_x).clamp(0, 65535) as i32;
+    let norm_y = (num_y / denom_y).clamp(0, 65535) as i32;
     (norm_x, norm_y)
 }
 
@@ -468,6 +588,206 @@ impl WinInputInjector {
         result
     }
 
+    async fn execute_drag_path(&self, points: &[(i32, i32)]) -> Result<(), String> {
+        if points.len() < 2 {
+            return Err("drag_path requires at least 2 points".into());
+        }
+        if points.len() > MAX_DRAG_PATH_POINTS {
+            return Err(format!(
+                "drag_path exceeds maximum of {MAX_DRAG_PATH_POINTS} points"
+            ));
+        }
+        if self.background_mode {
+            return Err("drag requires foreground Drive mode".into());
+        }
+        self.ensure_safe()?;
+
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+                MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+                SendInput,
+            };
+            use windows::Win32::UI::WindowsAndMessaging::{
+                GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+                SM_YVIRTUALSCREEN,
+            };
+
+            struct DragReleaseGuard<'a> {
+                injector: &'a WinInputInjector,
+                armed: bool,
+                press_nx: i32,
+                press_ny: i32,
+            }
+
+            impl Drop for DragReleaseGuard<'_> {
+                fn drop(&mut self) {
+                    if !self.armed {
+                        return;
+                    }
+                    self.injector.clear_mouse_press();
+                    let release = [
+                        INPUT {
+                            r#type: INPUT_MOUSE,
+                            Anonymous: INPUT_0 {
+                                mi: MOUSEINPUT {
+                                    dx: self.press_nx,
+                                    dy: self.press_ny,
+                                    mouseData: 0,
+                                    dwFlags: MOUSEEVENTF_MOVE
+                                        | MOUSEEVENTF_ABSOLUTE
+                                        | MOUSEEVENTF_VIRTUALDESK,
+                                    time: 0,
+                                    dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                },
+                            },
+                        },
+                        INPUT {
+                            r#type: INPUT_MOUSE,
+                            Anonymous: INPUT_0 {
+                                mi: MOUSEINPUT {
+                                    dx: self.press_nx,
+                                    dy: self.press_ny,
+                                    mouseData: 0,
+                                    dwFlags: MOUSEEVENTF_LEFTUP
+                                        | MOUSEEVENTF_ABSOLUTE
+                                        | MOUSEEVENTF_VIRTUALDESK,
+                                    time: 0,
+                                    dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                },
+                            },
+                        },
+                    ];
+                    unsafe {
+                        let _ = SendInput(&release, std::mem::size_of::<INPUT>() as i32);
+                    }
+                }
+            }
+
+            let (vx, vy, vw, vh) = unsafe {
+                (
+                    GetSystemMetrics(SM_XVIRTUALSCREEN),
+                    GetSystemMetrics(SM_YVIRTUALSCREEN),
+                    GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                    GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+                )
+            };
+
+            let make_mouse_at = |dx: i32, dy: i32, flags| INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx,
+                        dy,
+                        mouseData: 0,
+                        dwFlags: flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                        time: 0,
+                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                    },
+                },
+            };
+
+            let waypoints = interpolate_drag_path(points);
+            #[link(name = "winmm")]
+            unsafe extern "system" {
+                fn timeBeginPeriod(period: u32) -> u32;
+                fn timeEndPeriod(period: u32) -> u32;
+            }
+            struct TimerPeriodGuard;
+            impl TimerPeriodGuard {
+                fn new() -> Self {
+                    unsafe {
+                        let _ = timeBeginPeriod(1);
+                    }
+                    Self
+                }
+            }
+            impl Drop for TimerPeriodGuard {
+                fn drop(&mut self) {
+                    unsafe {
+                        let _ = timeEndPeriod(1);
+                    }
+                }
+            }
+
+            let _timer_guard = TimerPeriodGuard::new();
+            let (start_x, start_y) = waypoints[0];
+            let (start_nx, start_ny) = normalize_virtual_coord(start_x, start_y, vx, vy, vw, vh);
+
+            // Position cursor at drag start before pressing left button.
+            let mv_start = [make_mouse_at(start_nx, start_ny, MOUSEEVENTF_MOVE)];
+            let sent = unsafe { SendInput(&mv_start, std::mem::size_of::<INPUT>() as i32) };
+            if sent as usize != mv_start.len() {
+                return Err("SendInput drag move blocked (UIPI/elevation)".into());
+            }
+            tokio::time::sleep(Duration::from_millis(8)).await;
+            self.ensure_safe()?;
+
+            let down = [make_mouse_at(start_nx, start_ny, MOUSEEVENTF_LEFTDOWN)];
+            let sent = unsafe { SendInput(&down, std::mem::size_of::<INPUT>() as i32) };
+            if sent as usize != down.len() {
+                return Err("SendInput drag mousedown blocked (UIPI/elevation)".into());
+            }
+            self.record_mouse_press(1, start_x, start_y);
+            let mut guard = DragReleaseGuard {
+                injector: self,
+                armed: true,
+                press_nx: start_nx,
+                press_ny: start_ny,
+            };
+            tokio::time::sleep(Duration::from_millis(10)).await;
+
+            let step_delay = Duration::from_millis(if waypoints.len() > 100 { 3 } else { 5 });
+            let mut prev_norm = (start_nx, start_ny);
+            for &(wx, wy) in &waypoints[1..] {
+                if let Err(err) = self.ensure_safe() {
+                    guard.armed = false;
+                    let _ = self.release_all_modifiers().await;
+                    return Err(err);
+                }
+                let (nx, ny) = normalize_virtual_coord(wx, wy, vx, vy, vw, vh);
+                if (nx, ny) == prev_norm {
+                    continue;
+                }
+                prev_norm = (nx, ny);
+                let step = [make_mouse_at(nx, ny, MOUSEEVENTF_MOVE)];
+                let sent = unsafe { SendInput(&step, std::mem::size_of::<INPUT>() as i32) };
+                if sent as usize != step.len() {
+                    guard.armed = false;
+                    let _ = self.release_all_modifiers().await;
+                    return Err("SendInput drag move blocked (UIPI/elevation)".into());
+                }
+                tokio::time::sleep(step_delay).await;
+            }
+
+            if let Err(err) = self.ensure_safe() {
+                guard.armed = false;
+                let _ = self.release_all_modifiers().await;
+                return Err(err);
+            }
+
+            let &(end_x, end_y) = waypoints.last().unwrap();
+            let (end_nx, end_ny) = normalize_virtual_coord(end_x, end_y, vx, vy, vw, vh);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let up = [make_mouse_at(end_nx, end_ny, MOUSEEVENTF_LEFTUP)];
+            let sent = unsafe { SendInput(&up, std::mem::size_of::<INPUT>() as i32) };
+            if sent as usize != up.len() {
+                guard.armed = false;
+                let _ = self.release_all_modifiers().await;
+                return Err("SendInput drag mouseup blocked (UIPI/elevation)".into());
+            }
+            guard.armed = false;
+            self.clear_mouse_press();
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = points;
+            Err("SendInput requires Windows".into())
+        }
+    }
+
     async fn send_vk_combo(&self, vks: &[u16]) -> Result<(), String> {
         self.ensure_safe()?;
         #[cfg(windows)]
@@ -524,10 +844,7 @@ impl InputInjector for WinInputInjector {
         self.ensure_safe()?;
 
         match cmd {
-            ActionCommand::Wait { ms } => {
-                tokio::time::sleep(Duration::from_millis(*ms)).await;
-                Ok(())
-            }
+            ActionCommand::Wait { ms } => self.safe_delay(*ms).await,
             ActionCommand::Type { text } => {
                 #[cfg(windows)]
                 {
@@ -536,49 +853,67 @@ impl InputInjector for WinInputInjector {
                         KEYEVENTF_UNICODE, SendInput, VIRTUAL_KEY,
                     };
 
-                    let (clean_text, press_enter_after) = strip_trailing_enter(text);
-                    let units: Vec<u16> = clean_text.encode_utf16().collect();
+                    let (lines, press_enter_after) = split_type_lines(text);
+                    let use_shift_enter = lines.len() > 1
+                        && crate::uia::foreground_window_info().is_some_and(|w| {
+                            is_chat_window(&w.title) || is_chat_window(&w.process_name)
+                        });
                     let mut batch = Vec::with_capacity(TYPE_BATCH_UNITS * 2);
 
-                    for chunk in units.chunks(TYPE_BATCH_UNITS) {
-                        self.ensure_safe()?;
-                        batch.clear();
-                        for &unit in chunk {
-                            batch.push(INPUT {
-                                r#type: INPUT_KEYBOARD,
-                                Anonymous: INPUT_0 {
-                                    ki: KEYBDINPUT {
-                                        wVk: Default::default(),
-                                        wScan: unit,
-                                        dwFlags: KEYEVENTF_UNICODE,
-                                        time: 0,
-                                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                    for (line_idx, line) in lines.iter().enumerate() {
+                        let units: Vec<u16> = line.encode_utf16().collect();
+                        for chunk in units.chunks(TYPE_BATCH_UNITS) {
+                            self.ensure_safe()?;
+                            batch.clear();
+                            for &unit in chunk {
+                                batch.push(INPUT {
+                                    r#type: INPUT_KEYBOARD,
+                                    Anonymous: INPUT_0 {
+                                        ki: KEYBDINPUT {
+                                            wVk: Default::default(),
+                                            wScan: unit,
+                                            dwFlags: KEYEVENTF_UNICODE,
+                                            time: 0,
+                                            dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                        },
                                     },
-                                },
-                            });
-                            batch.push(INPUT {
-                                r#type: INPUT_KEYBOARD,
-                                Anonymous: INPUT_0 {
-                                    ki: KEYBDINPUT {
-                                        wVk: Default::default(),
-                                        wScan: unit,
-                                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
-                                        time: 0,
-                                        dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                });
+                                batch.push(INPUT {
+                                    r#type: INPUT_KEYBOARD,
+                                    Anonymous: INPUT_0 {
+                                        ki: KEYBDINPUT {
+                                            wVk: Default::default(),
+                                            wScan: unit,
+                                            dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                            time: 0,
+                                            dwExtraInfo: ZERODRAG_EXTRA_INFO,
+                                        },
                                     },
-                                },
-                            });
+                                });
+                            }
+                            let sent =
+                                unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
+                            if sent == 0 {
+                                let _ = self.release_all_modifiers().await;
+                                return Err(
+                                    "SendInput failed (target window may be elevated / UIPI)"
+                                        .into(),
+                                );
+                            }
+                            if chunk.len() == TYPE_BATCH_UNITS {
+                                tokio::time::sleep(Duration::from_millis(2)).await;
+                            }
                         }
-                        let sent =
-                            unsafe { SendInput(&batch, std::mem::size_of::<INPUT>() as i32) };
-                        if sent == 0 {
-                            let _ = self.release_all_modifiers().await;
-                            return Err(
-                                "SendInput failed (target window may be elevated / UIPI)".into()
-                            );
-                        }
-                        if chunk.len() == TYPE_BATCH_UNITS {
-                            tokio::time::sleep(Duration::from_millis(2)).await;
+
+                        if line_idx + 1 < lines.len() {
+                            self.ensure_safe()?;
+                            let nl_vks: &[u16] = if use_shift_enter {
+                                &[0x10, 0x0D] // Shift+Enter avoids sending chat messages early
+                            } else {
+                                &[0x0D]
+                            };
+                            self.send_vk_combo(nl_vks).await?;
+                            tokio::time::sleep(Duration::from_millis(4)).await;
                         }
                     }
 
@@ -624,6 +959,10 @@ impl InputInjector for WinInputInjector {
                     Err("SendInput requires Windows".into())
                 }
             }
+            ActionCommand::Drag { x1, y1, x2, y2 } => {
+                self.execute_drag_path(&[(*x1, *y1), (*x2, *y2)]).await
+            }
+            ActionCommand::DragPath { points } => self.execute_drag_path(points).await,
             ActionCommand::Click { x, y } if self.background_mode => {
                 post_click_at_screen_point(*x, *y)
             }
@@ -812,7 +1151,12 @@ impl InputInjector for WinInputInjector {
                 self.send_vk_combo(&[0x12, 0x73]).await // VK_MENU + VK_F4
             }
             ActionCommand::InvokeElement { name } => {
-                crate::uia::invoke_element_by_name(name).map(|_| ())
+                match crate::uia::invoke_or_locate_element_by_name(name)? {
+                    crate::uia::InvokeOutcome::Invoked(_) => Ok(()),
+                    crate::uia::InvokeOutcome::ClickAt { x, y, .. } => {
+                        Box::pin(self.execute(&ActionCommand::Click { x, y })).await
+                    }
+                }
             }
             ActionCommand::OpenUrl { url } => {
                 validate_open_url(url)?;
@@ -1338,6 +1682,106 @@ mod tests {
         assert_eq!(strip_trailing_enter("hello\n"), ("hello", true));
         assert_eq!(strip_trailing_enter("hello\\n"), ("hello", true));
         assert_eq!(strip_trailing_enter("hello   "), ("hello", false));
+    }
+
+    #[test]
+    fn split_type_lines_preserves_embedded_newlines_and_trailing_enter() {
+        assert_eq!(
+            split_type_lines("line1\nline2 {ENTER}"),
+            (vec!["line1", "line2"], true)
+        );
+        assert_eq!(
+            split_type_lines("a\r\nb\r\nc"),
+            (vec!["a", "b", "c"], false)
+        );
+        assert_eq!(split_type_lines("a\nb\n"), (vec!["a", "b"], true));
+        assert_eq!(split_type_lines("{ENTER}"), (Vec::<&str>::new(), true));
+        assert_eq!(split_type_lines(""), (Vec::<&str>::new(), false));
+    }
+
+    #[test]
+    fn is_chat_window_matches_chat_apps_and_skips_editors() {
+        for chat in [
+            "Slack - #general",
+            "slack.exe",
+            "Discord",
+            "WhatsApp Web - Google Chrome",
+            "Telegram Desktop",
+            "Microsoft Teams",
+            "ms-teams.exe",
+            "ChatGPT - Edge",
+            "Messenger | Facebook",
+            "Signal",
+        ] {
+            assert!(is_chat_window(chat), "expected chat window: {chat}");
+        }
+        for editor in [
+            "Untitled - Notepad",
+            "notepad.exe",
+            "Visual Studio Code",
+            "Windows PowerShell",
+            "Outlook - Mail",
+            "TeamSpeak 3",
+            "SignalProc Studio",
+        ] {
+            assert!(
+                !is_chat_window(editor),
+                "expected non-chat window: {editor}"
+            );
+        }
+    }
+
+    #[test]
+    fn interpolate_drag_path_preserves_endpoints_and_caps_long_drags() {
+        let short = interpolate_drag_path(&[(100, 100), (170, 100)]);
+        assert_eq!(short.first(), Some(&(100, 100)));
+        assert_eq!(short.last(), Some(&(170, 100)));
+        assert_eq!(short.len(), 6); // 70px / 14px = 5 steps + start
+
+        let poly = interpolate_drag_path(&[(0, 0), (100, 0), (100, 100)]);
+        assert_eq!(poly.first(), Some(&(0, 0)));
+        assert!(poly.contains(&(100, 0)));
+        assert_eq!(poly.last(), Some(&(100, 100)));
+
+        let long_diag = interpolate_drag_path(&[(0, 0), (3000, 2000)]);
+        assert_eq!(long_diag.first(), Some(&(0, 0)));
+        assert_eq!(long_diag.last(), Some(&(3000, 2000)));
+        assert!(long_diag.len() <= MAX_DRAG_STEPS_PER_SEGMENT + 1);
+
+        let huge_poly: Vec<(i32, i32)> = (0..64).map(|i| (i * 50, (i % 2) * 800)).collect();
+        let dense = interpolate_drag_path(&huge_poly);
+        assert_eq!(dense.first(), huge_poly.first());
+        assert_eq!(dense.last(), huge_poly.last());
+        assert!(dense.len() <= MAX_DRAG_TOTAL_STEPS + 64);
+
+        assert_eq!(interpolate_drag_path(&[(5, 5), (5, 5)]), vec![(5, 5)]);
+    }
+
+    #[tokio::test]
+    async fn drag_rejects_short_path_and_background_mode() {
+        let safety = SafetyHookState::new();
+        let injector = WinInputInjector::new(safety.clone());
+        assert!(
+            injector
+                .execute(&ActionCommand::DragPath {
+                    points: vec![(10, 10)]
+                })
+                .await
+                .unwrap_err()
+                .contains("at least 2")
+        );
+        let bg = WinInputInjector::new(safety).with_background_mode(true);
+        assert!(
+            bg.execute(&ActionCommand::Drag {
+                x1: 0,
+                y1: 0,
+                x2: 50,
+                y2: 50
+            })
+            .await
+            .unwrap_err()
+            .contains("foreground")
+        );
     }
 
     #[test]

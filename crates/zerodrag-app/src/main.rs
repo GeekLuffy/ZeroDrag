@@ -116,7 +116,7 @@ fn provider_vault_id(kind: &ProviderKind) -> &'static str {
 
 fn suggested_models_for(kind: &ProviderKind) -> Vec<&'static str> {
     match kind {
-        ProviderKind::Gemini => vec![DEFAULT_GEMINI_MODEL, "gemini-3.6-flash"],
+        ProviderKind::Gemini => vec![DEFAULT_GEMINI_MODEL, "gemini-3.6-flash", "gemini-3.8-flash"],
         ProviderKind::OpenAi => vec!["gpt-4.1-mini", "gpt-4.1"],
         ProviderKind::Anthropic => vec!["claude-haiku-5-5", "claude-sonnet-5-6"],
         ProviderKind::DeepSeek => vec!["deepseek-chat", "deepseek-reasoner"],
@@ -437,6 +437,22 @@ async fn save_routine(
 }
 
 #[tauri::command]
+async fn save_last_routine() -> Result<String, String> {
+    blocking(move || {
+        let Some(routine) = crate::runtime::last_recorded_routine() else {
+            return Err(
+                "No savable routine from the last run. Only completed runs without passwords or free-form typing can be saved as routines."
+                    .to_string(),
+            );
+        };
+        let label = routine.request.clone();
+        crate::config::save_routine(routine)?;
+        Ok(label)
+    })
+    .await
+}
+
+#[tauri::command]
 fn run_routine(index: usize, state: tauri::State<'_, AppState>) -> Result<(), String> {
     let routines = crate::config::load_routines();
     let routine = routines
@@ -460,6 +476,14 @@ fn toggle_voice(enabled: bool, state: tauri::State<'_, AppState>) -> Result<(), 
         message: if enabled { "Listening..." } else { "Paused" }.to_string(),
     });
     Ok(())
+}
+
+#[tauri::command]
+fn set_task_paused(paused: bool, state: tauri::State<'_, AppState>) {
+    state
+        .safety_state
+        .pause_requested
+        .store(paused, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -1311,10 +1335,12 @@ fn run_gui() {
             list_routines,
             delete_routine,
             save_routine,
+            save_last_routine,
             run_routine,
             submit_goal,
             set_mode,
             toggle_voice,
+            set_task_paused,
             abort_agent,
             approve_pending_action,
             reject_pending_action,
@@ -1411,6 +1437,10 @@ fn run_gui() {
                             let Ok(ev) = ui_rx.recv() else { break };
                             ev
                         };
+                        if matches!(ev, UiEvent::StepTiming { .. } | UiEvent::RunStarted | UiEvent::RunPaused { .. }) {
+                            let _ = bridge_handle.emit_to("main", "zerodrag://event", &ev);
+                            continue;
+                        }
                         if matches!(ev, UiEvent::Quit) {
                             bridge_handle.exit(0);
                             break;

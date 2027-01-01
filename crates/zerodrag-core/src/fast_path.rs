@@ -1032,11 +1032,8 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         return None;
     }
 
-    // YouTube search: "search youtube for <q>"
-    if let Some(query) = strip_prefix_ci(trimmed, &lower, "search youtube for ").map(str::trim)
-        && !query.is_empty()
-        && !query.to_ascii_lowercase().contains(" and ")
-    {
+    // YouTube search (checked before Google so "search for X on youtube" never misroutes to Google).
+    if let Some(query) = extract_youtube_query(trimmed, &lower) {
         return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
             url: format!(
                 "https://www.youtube.com/results?search_query={}",
@@ -1045,15 +1042,8 @@ fn try_resolve_single_local(goal: &str) -> Option<FastPathPlan> {
         }));
     }
 
-    // Google / web search: "google <q>" / "search google for <q>" / "search for <q>"
-    if let Some(query) = strip_prefix_ci(trimmed, &lower, "search google for ")
-        .or_else(|| strip_prefix_ci(trimmed, &lower, "search web for "))
-        .or_else(|| strip_prefix_ci(trimmed, &lower, "search for "))
-        .or_else(|| strip_prefix_ci(trimmed, &lower, "google "))
-        .map(str::trim)
-        && !query.is_empty()
-        && !query.to_ascii_lowercase().contains(" and ")
-    {
+    // Google / web search: "google <q>", "search [on] google for <q>", "search for <q> [on google]", etc.
+    if let Some(query) = extract_google_query(trimmed, &lower) {
         return Some(FastPathPlan::Single(ActionCommand::OpenUrl {
             url: format!(
                 "https://www.google.com/search?q={}",
@@ -1308,6 +1298,15 @@ pub fn format_action_command(cmd: &ActionCommand) -> String {
         ActionCommand::ClickElement { id } => format!("click #{id}"),
         ActionCommand::TypeElement { id, text } => format!("type #{id} \"{text}\""),
         ActionCommand::Move { x, y } => format!("move {x} {y}"),
+        ActionCommand::Drag { x1, y1, x2, y2 } => format!("drag {x1},{y1} -> {x2},{y2}"),
+        ActionCommand::DragPath { points } => format!(
+            "drag_path {}",
+            points
+                .iter()
+                .map(|(x, y)| format!("{x},{y}"))
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        ),
         ActionCommand::Scroll { dx, dy } => format!("scroll {dx} {dy}"),
         ActionCommand::Type { text } => format!("type \"{text}\""),
         ActionCommand::Press { combo } => format!("press {combo}"),
@@ -1386,6 +1385,111 @@ fn strip_prefix_ci<'a>(original: &'a str, lower: &str, prefix: &str) -> Option<&
     } else {
         None
     }
+}
+
+fn strip_suffix_ci<'a>(original: &'a str, suffix: &str) -> Option<&'a str> {
+    let lower = original.to_ascii_lowercase();
+    lower
+        .strip_suffix(suffix)
+        .map(|s| original[..s.len()].trim())
+}
+
+fn valid_search_query(query: &str) -> Option<&str> {
+    let q = query.trim();
+    if q.is_empty() || q.chars().any(char::is_control) || q.to_ascii_lowercase().contains(" and ") {
+        return None;
+    }
+    Some(q)
+}
+
+fn extract_youtube_query<'a>(trimmed: &'a str, lower: &str) -> Option<&'a str> {
+    // Longest / most specific prefixes first so "for " is never left inside the query.
+    const PREFIXES: &[&str] = &[
+        "search on youtube for ",
+        "search in youtube for ",
+        "open youtube and search for ",
+        "open youtube and search ",
+        "search youtube for ",
+        "on youtube search for ",
+        "youtube search for ",
+        "on youtube search ",
+        "youtube search ",
+        "search on youtube ",
+        "search in youtube ",
+        "search youtube ",
+    ];
+    for prefix in PREFIXES {
+        if let Some(q) = strip_prefix_ci(trimmed, lower, prefix) {
+            if !prefix.ends_with("for ") && q.eq_ignore_ascii_case("for") {
+                return None;
+            }
+            return valid_search_query(q);
+        }
+    }
+    for prefix in ["search for ", "search ", "look up "] {
+        if let Some(rest) = strip_prefix_ci(trimmed, lower, prefix) {
+            for suffix in [" on youtube", " in youtube"] {
+                if let Some(q) = strip_suffix_ci(rest, suffix) {
+                    return valid_search_query(q);
+                }
+            }
+            let rest_lower = rest.to_ascii_lowercase();
+            if rest_lower == "on youtube" || rest_lower == "in youtube" {
+                return None;
+            }
+        }
+    }
+    None
+}
+
+fn extract_google_query<'a>(trimmed: &'a str, lower: &str) -> Option<&'a str> {
+    const PREFIXES: &[&str] = &[
+        "search on google for ",
+        "search in google for ",
+        "open google and search for ",
+        "open google and search ",
+        "search on the web for ",
+        "search the web for ",
+        "search google for ",
+        "on google search for ",
+        "search web for ",
+        "search online for ",
+        "on google search ",
+        "search on google ",
+        "search in google ",
+        "search google ",
+        "search for ",
+        "google ",
+    ];
+    for prefix in PREFIXES {
+        if let Some(mut q) = strip_prefix_ci(trimmed, lower, prefix) {
+            if !prefix.ends_with("for ") && q.eq_ignore_ascii_case("for") {
+                return None;
+            }
+            for suffix in [" on google", " in google"] {
+                if let Some(stripped) = strip_suffix_ci(q, suffix) {
+                    q = stripped;
+                    break;
+                }
+            }
+            let q_lower = q.to_ascii_lowercase();
+            if matches!(
+                q_lower.as_str(),
+                "on google" | "in google" | "on youtube" | "in youtube"
+            ) {
+                return None;
+            }
+            return valid_search_query(q);
+        }
+    }
+    if let Some(rest) = strip_prefix_ci(trimmed, lower, "search ") {
+        for suffix in [" on google", " in google"] {
+            if let Some(q) = strip_suffix_ci(rest, suffix) {
+                return valid_search_query(q);
+            }
+        }
+    }
+    None
 }
 
 /// Parse "click [at] <x> <y>" / "mouse click [at] <x> <y>" into
@@ -1610,6 +1714,55 @@ mod tests {
                 url: "https://www.youtube.com/results?search_query=Rust+Async+%26+Tokio".into()
             }))
         );
+        for yt_phrase in [
+            "search on youtube for ronaldo videos",
+            "search in youtube for ronaldo videos",
+            "search for ronaldo videos on youtube",
+            "search youtube ronaldo videos",
+            "search on youtube ronaldo videos",
+            "youtube search ronaldo videos",
+            "on youtube search for ronaldo videos",
+            "on youtube search ronaldo videos",
+            "open youtube and search for ronaldo videos",
+            "open youtube and search ronaldo videos",
+            "look up ronaldo videos on youtube",
+        ] {
+            assert_eq!(
+                try_resolve_local(yt_phrase),
+                Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                    url: "https://www.youtube.com/results?search_query=ronaldo+videos".into()
+                })),
+                "phrase={yt_phrase}"
+            );
+        }
+        for google_phrase in [
+            "search on google for rust async",
+            "search for rust async on google",
+            "search google rust async",
+            "search on the web for rust async",
+            "search online for rust async",
+            "open google and search for rust async",
+        ] {
+            assert_eq!(
+                try_resolve_local(google_phrase),
+                Some(FastPathPlan::Single(ActionCommand::OpenUrl {
+                    url: "https://www.google.com/search?q=rust+async".into()
+                })),
+                "phrase={google_phrase}"
+            );
+        }
+        for empty_or_ambiguous in [
+            "search on youtube for",
+            "search for on youtube",
+            "search for on google",
+            "search on google for",
+        ] {
+            assert_eq!(
+                try_resolve_local(empty_or_ambiguous),
+                None,
+                "phrase={empty_or_ambiguous}"
+            );
+        }
         assert_eq!(try_resolve_local("youtube LoFi Beats"), None);
         assert_eq!(
             try_resolve_local("open https://example.com/MyPath"),

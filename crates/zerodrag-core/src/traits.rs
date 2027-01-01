@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 /// A captured desktop frame with metadata (already redacted for password fields).
 #[derive(Debug, Clone)]
 pub struct CapturedFrame {
+    /// Physical desktop pixel at the upper left of the captured output.
+    pub origin: [i32; 2],
     pub width: u32,
     pub height: u32,
     pub jpeg_bytes: Bytes,
@@ -56,6 +58,11 @@ pub trait UiaProvider: Send + Sync {
     async fn snapshot_foreground(&self) -> Result<Vec<UiElement>, String>;
     async fn list_windows(&self) -> Result<Vec<WindowInfo>, String> {
         Ok(Vec::new())
+    }
+    /// Returns the resolved foreground window even when filtered out of `list_windows`
+    /// (for example desktop shell or elevated/untitled windows). Defaults to `Ok(None)`.
+    async fn foreground_window(&self) -> Result<Option<WindowInfo>, String> {
+        Ok(None)
     }
     async fn verify_element_bounds(
         &self,

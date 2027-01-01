@@ -86,6 +86,7 @@ impl ScreenSource for DxgiScreenCapture {
             .map(|old| old.iter().zip(sample).any(|(a, b)| a.abs_diff(b) > 6))
             .or_else(|| prev_hash.map(|old| old != hash));
         Ok(Some(CapturedFrame {
+            origin: [0, 0],
             width,
             height,
             jpeg_bytes: data,
@@ -110,9 +111,18 @@ impl ScreenSource for DxgiScreenCapture {
         }
     }
     fn watch_progress(&mut self, bounds: Option<[i32; 4]>) {
-        if self.watch != bounds {
-            self.previous = None;
-            self.watch = bounds;
+        let next = match (self.watch, bounds) {
+            (Some(a), Some(b)) => Some([
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]),
+            (None, Some(b)) => Some(b),
+            (_, None) => None,
+        };
+        if self.watch != next {
+            self.watch = next;
         }
     }
     fn take_progress(&mut self) -> Option<bool> {

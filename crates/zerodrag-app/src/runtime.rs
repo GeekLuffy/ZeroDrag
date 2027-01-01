@@ -34,6 +34,23 @@ pub fn set_mic_sink(sink: impl Fn(MicLevel) + Send + Sync + 'static) {
     let _ = MIC_SINK.set(Box::new(sink));
 }
 
+static LAST_RECORDED_ROUTINE: std::sync::OnceLock<Mutex<Option<zerodrag_core::Routine>>> =
+    std::sync::OnceLock::new();
+
+fn last_routine_slot() -> &'static Mutex<Option<zerodrag_core::Routine>> {
+    LAST_RECORDED_ROUTINE.get_or_init(|| Mutex::new(None))
+}
+
+fn set_last_recorded_routine(routine: Option<zerodrag_core::Routine>) {
+    if let Ok(mut guard) = last_routine_slot().lock() {
+        *guard = routine;
+    }
+}
+
+pub fn last_recorded_routine() -> Option<zerodrag_core::Routine> {
+    last_routine_slot().lock().ok().and_then(|g| g.clone())
+}
+
 fn needs_rest(text: &str, pcm: &[i16], threshold: f32) -> bool {
     text.trim().is_empty() && has_enough_speech_energy(pcm, threshold)
 }
@@ -381,10 +398,56 @@ pub struct ConfirmTarget {
     pub hwnd: Option<isize>,
 }
 
+fn local_timing(step: usize, started: std::time::Instant) -> UiEvent {
+    let exec_ms = started.elapsed().as_millis() as u64;
+    UiEvent::StepTiming {
+        step,
+        total_ms: exec_ms,
+        capture_ms: 0,
+        uia_ms: 0,
+        llm_ms: 0,
+        exec_ms,
+        model_used: "Local".into(),
+        fallback_used: false,
+    }
+}
+
+async fn wait_if_paused(
+    safety: &SafetyHookState,
+    generation: u64,
+    tx: &std::sync::mpsc::Sender<UiEvent>,
+) {
+    if !safety.pause_requested.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = tx.send(UiEvent::RunPaused { paused: true });
+    while safety.pause_requested.load(Ordering::SeqCst)
+        && safety.abort_gen() == generation
+        && !safety.is_aborted()
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let _ = tx.send(UiEvent::RunPaused { paused: false });
+}
+
 /// Structured event streamed from the Rust runtime to the Tauri WebView.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum UiEvent {
+    RunStarted,
+    RunPaused {
+        paused: bool,
+    },
+    StepTiming {
+        step: usize,
+        total_ms: u64,
+        capture_ms: u64,
+        uia_ms: u64,
+        llm_ms: u64,
+        exec_ms: u64,
+        model_used: String,
+        fallback_used: bool,
+    },
     Status {
         message: String,
     },
@@ -1018,6 +1081,10 @@ pub fn spawn_runtime_workers(
                 let mut last_local_cmd: Option<(zerodrag_core::ActionCommand, std::time::Instant)> =
                     None;
                 while let Some((raw_goal, mode_label)) = goal_rx.recv().await {
+                    set_last_recorded_routine(None);
+                    worker_safety.pause_requested.store(false, Ordering::SeqCst);
+                    let _ = ui_tx.send(UiEvent::RunStarted);
+                    let mut turn = 0;
                     let live_cfg = crate::config::load_user_config();
                     zerodrag_core::set_active_permission_mode(live_cfg.permission_mode);
                     let fast_path_enabled = live_cfg.fast_path_enabled;
@@ -1034,15 +1101,17 @@ pub fn spawn_runtime_workers(
                         break;
                     }
                     let goal = goal_slice.to_string();
+                    let local_start = std::time::Instant::now();
                     if fast_path_enabled
                         && let Some(reply) =
                             try_local_clock_reply(&goal).or_else(|| try_local_math_reply(&goal))
                     {
+                        let _ = ui_tx.send(local_timing(1, local_start));
                         append_log("EXEC", &format!("{reply} (local)"));
                         let _ = ui_tx.send(UiEvent::Executed {
                             line: format!("{reply} (local)"),
                         });
-                        let _ = ui_tx.send(UiEvent::Status { message: reply.clone() });
+                        let _ = ui_tx.send(UiEvent::Status { message: format!("Done: {reply}") });
                         crate::usage::record_fast_path(&reply);
                         continue;
                     }
@@ -1087,6 +1156,7 @@ pub fn spawn_runtime_workers(
                         worker_safety.set_driving(effective_mode == AgentMode::Drive);
 
                         for (idx, step) in steps.into_iter().enumerate() {
+                            wait_if_paused(&worker_safety, start_gen, &ui_tx).await;
                             if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                                 let _ = ui_tx.send(UiEvent::Aborted {
                                     message: worker_safety.abort_message().to_string(),
@@ -1120,7 +1190,11 @@ pub fn spawn_runtime_workers(
                                 &step.command,
                             ) {
                                 SafetyDecision::Allow => {
-                                    match injector.execute_local_step(&step).await {
+                                    let started = std::time::Instant::now();
+                                    let result = injector.execute_local_step(&step).await;
+                                    turn += 1;
+                                    let _ = ui_tx.send(local_timing(turn, started));
+                                    match result {
                                         Ok(()) => {
                                             if total_steps > 1 || is_stateless_hardware_cmd(&step.command) {
                                                 last_local_cmd = None;
@@ -1262,9 +1336,11 @@ pub fn spawn_runtime_workers(
                     let mut routine_recorder = None;
                     let mut succeeded = false;
 
+                    let max_total_actions = max_agent_steps.saturating_mul(6).max(60);
                     let mut consumed = 0usize;
-                    while consumed < max_agent_steps {
-                        let step = consumed;
+                    let mut turns_used = 0usize;
+                    while turns_used < max_agent_steps && consumed < max_total_actions {
+                        wait_if_paused(&worker_safety, start_gen, &ui_tx).await;
                         if worker_safety.abort_gen() != start_gen || worker_safety.is_aborted() {
                             agent.abort_flag.store(true, Ordering::SeqCst);
                             let _ = ui_tx.send(UiEvent::Aborted {
@@ -1276,6 +1352,7 @@ pub fn spawn_runtime_workers(
                             .abort_flag
                             .store(worker_safety.is_aborted(), Ordering::SeqCst);
                         agent.last_step_timing = None;
+                        agent.planner.begin_step();
                         let agent_mode = agent.mode;
                         let step_t0 = std::time::Instant::now();
                         let before = agent.step_history.len();
@@ -1286,10 +1363,11 @@ pub fn spawn_runtime_workers(
                             &mut succeeded,
                             &ui_tx,
                         );
+                        let step_remaining = max_total_actions.saturating_sub(consumed).max(1);
                         let step_res = drive_step_with_live_events(
                             agent.run_step_with_context(
                                 &base_goal,
-                                max_agent_steps - step,
+                                step_remaining,
                                 |title| {
                                     let target = if title.is_empty() { "desktop" } else { title };
                                     routine_recorder.get_or_insert_with(|| {
@@ -1312,19 +1390,29 @@ pub fn spawn_runtime_workers(
                         let total_ms = step_t0.elapsed().as_millis();
                         let actions = agent.step_history.len().saturating_sub(before);
                         consumed = consumed.saturating_add(actions.max(1));
+                        turns_used = turns_used.saturating_add(1);
+                        turn += 1;
                         if actions > 1 {
-                            append_log("BATCH", &format!("step={step} actions={actions}"));
+                            append_log("BATCH", &format!("turn={turn} actions={actions}"));
                         }
+                        let t = agent.last_step_timing.unwrap_or_default();
+                        let (model_used, fallback_used) = agent.planner.answer();
+                        let _ = ui_tx.send(UiEvent::StepTiming {
+                            step: turn, total_ms: total_ms as u64,
+                            capture_ms: t.capture_ms, uia_ms: t.uia_ms,
+                            llm_ms: t.llm_ms, exec_ms: t.exec_ms,
+                            model_used, fallback_used,
+                        });
                         if let Some(t) = agent.last_step_timing.take() {
                             append_log(
                                 "TIMING",
                                 &format!(
-                                    "step={} total_ms={} capture_ms={} uia_ms={} llm_ms={} exec_ms={}",
-                                    step, total_ms, t.capture_ms, t.uia_ms, t.llm_ms, t.exec_ms
+                                    "turn={} total_ms={} capture_ms={} uia_ms={} llm_ms={} exec_ms={}",
+                                    turn, total_ms, t.capture_ms, t.uia_ms, t.llm_ms, t.exec_ms
                                 ),
                             );
                         } else {
-                            append_log("TIMING", &format!("step={} total_ms={}", step, total_ms));
+                            append_log("TIMING", &format!("turn={} total_ms={}", turn, total_ms));
                         }
                         sink.flush(
                             &agent.cached_elements,
@@ -1333,7 +1421,7 @@ pub fn spawn_runtime_workers(
                         );
                         match step_res {
                             Ok(true) => {
-                                if consumed >= max_agent_steps {
+                                if turns_used >= max_agent_steps || consumed >= max_total_actions {
                                     let _ = ui_tx.send(UiEvent::Status {
                                         message: format!("Stopped at the {max_agent_steps}-step limit. Completion unverified."),
                                     });
@@ -1373,6 +1461,7 @@ pub fn spawn_runtime_workers(
                             }
                             Ok(false) => break,
                             Err(err) => {
+                                append_log("ERR", &format!("Step error: {err}"));
                                 let _ = ui_tx.send(UiEvent::Error {
                                     message: format!("Step error: {err}"),
                                 });
@@ -1385,9 +1474,11 @@ pub fn spawn_runtime_workers(
                     if succeeded
                         && !worker_safety.is_aborted()
                         && let Some(routine) = routine_recorder.and_then(|recorder| recorder.finish(true))
-                        && let Err(err) = crate::config::save_routine(routine)
                     {
-                        append_log("WARN", &format!("Failed to save routine: {err}"));
+                        set_last_recorded_routine(Some(routine.clone()));
+                        if let Err(err) = crate::config::save_routine(routine) {
+                            append_log("WARN", &format!("Failed to save routine: {err}"));
+                        }
                     }
                     if succeeded && quit_after && !worker_safety.is_aborted() {
                         append_log("INFO", "Quit requested after goal completion");
@@ -1789,6 +1880,8 @@ fn check_fast_step_excluded_against_windows(
         | zerodrag_core::ActionCommand::Click { .. }
         | zerodrag_core::ActionCommand::DoubleClick { .. }
         | zerodrag_core::ActionCommand::RightClick { .. }
+        | zerodrag_core::ActionCommand::Drag { .. }
+        | zerodrag_core::ActionCommand::DragPath { .. }
         | zerodrag_core::ActionCommand::InvokeElement { .. } => {
             if let Some(fg) = windows.iter().find(|w| w.is_foreground)
                 && (matches_excluded(&fg.title) || matches_excluded(&fg.process_name))
@@ -1816,6 +1909,8 @@ pub(crate) fn check_fast_step_excluded(
             | zerodrag_core::ActionCommand::Click { .. }
             | zerodrag_core::ActionCommand::DoubleClick { .. }
             | zerodrag_core::ActionCommand::RightClick { .. }
+            | zerodrag_core::ActionCommand::Drag { .. }
+            | zerodrag_core::ActionCommand::DragPath { .. }
             | zerodrag_core::ActionCommand::InvokeElement { .. }
     );
     let windows: Vec<_> = if needs_fg_check {
@@ -1831,6 +1926,51 @@ pub(crate) fn check_fast_step_excluded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_event_serializes_for_webview() {
+        let event = UiEvent::StepTiming {
+            step: 2,
+            total_ms: 2050,
+            capture_ms: 80,
+            uia_ms: 50,
+            llm_ms: 1900,
+            exec_ms: 20,
+            model_used: "backup".into(),
+            fallback_used: true,
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({
+                "kind":"step_timing","step":2,"total_ms":2050,"capture_ms":80,"uia_ms":50,
+                "llm_ms":1900,"exec_ms":20,"model_used":"backup","fallback_used":true
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_interrupts_paused_run() {
+        let safety = SafetyHookState::default();
+        safety.pause_requested.store(true, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = async {
+            tokio::task::yield_now().await;
+            safety.aborted.store(true, Ordering::SeqCst);
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            tokio::join!(wait_if_paused(&safety, safety.abort_gen(), &tx), stop);
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiEvent::RunPaused { paused: true })
+        ));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiEvent::RunPaused { paused: false })
+        ));
+    }
 
     #[test]
     fn parses_agent_modes_cleanly() {

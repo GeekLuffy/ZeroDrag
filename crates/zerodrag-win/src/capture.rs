@@ -101,7 +101,7 @@ fn foreground_window_rect() -> Option<[i32; 4]> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
     unsafe {
-        let hwnd = GetForegroundWindow();
+        let hwnd = crate::uia::resolve_foreground_owner(GetForegroundWindow());
         if hwnd.is_invalid() {
             return None;
         }
@@ -262,17 +262,37 @@ struct PixelWatch {
     size: (u32, u32),
     grid: Vec<[u8; 3]>,
     region: Option<[i32; 4]>,
+    region_armed_at: Option<std::time::Instant>,
     result: Option<bool>,
 }
 
 impl PixelWatch {
+    fn arm(&mut self, rect: [i32; 4]) {
+        self.region = Some(match self.region {
+            Some(prev) => [
+                prev[0].min(rect[0]),
+                prev[1].min(rect[1]),
+                prev[2].max(rect[2]),
+                prev[3].max(rect[3]),
+            ],
+            None => rect,
+        });
+        self.region_armed_at = Some(std::time::Instant::now());
+    }
+
     fn update(&mut self, pixels: &[u8], width: u32, height: u32) {
         let region = self.region.take();
+        self.region_armed_at = None;
         let resized = self.size != (width, height);
         self.size = (width, height);
         let stride = width.div_ceil(4) as usize;
-        self.grid
-            .resize(stride * height.div_ceil(4) as usize, [0; 3]);
+        let needed = stride * height.div_ceil(4) as usize;
+        if resized {
+            self.grid.clear();
+            self.grid.resize(needed, [0; 3]);
+        } else if self.grid.len() != needed {
+            self.grid.resize(needed, [0; 3]);
+        }
         let [left, top, right, bottom] = region.unwrap_or_default();
         let mut count = 0usize;
         let mut changed = 0usize;
@@ -286,17 +306,37 @@ impl PixelWatch {
                     && (left..right).contains(&((4 * x) as i32))
                 {
                     count += 1;
-                    if (0..3).any(|i| rgb[i].abs_diff(cell[i]) >= 18) {
+                    // Also check a diagonal sub-pixel inside the 4x4 cell so 1px H/V/diag strokes are caught.
+                    let mut hit = (0..3).any(|i| rgb[i].abs_diff(cell[i]) >= 18);
+                    if !hit && y + 1 < height as usize && x * 4 + 1 < width as usize {
+                        let diag_idx = ((y + 1) * width as usize + x * 4 + 1) * 4;
+                        if diag_idx + 2 < pixels.len() {
+                            let drgb =
+                                [pixels[diag_idx], pixels[diag_idx + 1], pixels[diag_idx + 2]];
+                            hit = (0..3).any(|i| drgb[i].abs_diff(cell[i]) >= 18);
+                        }
+                    }
+                    if hit {
                         changed += 1;
                     }
                 }
                 *cell = rgb;
             }
         }
-        self.result = region
-            .and_then(|_| (count > 0 || resized).then_some(resized || changed * 200 >= count));
+        // A 1px Paint stroke or full-screen Ctrl+Z undo can change only a handful
+        // of sampled cells, whereas a truly dead click changes none.
+        self.result = region.and_then(|_| {
+            (count > 0 || resized)
+                .then_some(resized || changed >= 2 || (count < 600 && changed * 200 >= count))
+        });
     }
     fn unchanged(&mut self) {
+        if let Some(armed) = self.region_armed_at
+            && armed.elapsed() < std::time::Duration::from_millis(220)
+        {
+            return;
+        }
+        self.region_armed_at = None;
         self.result = self.region.take().map(|_| false);
     }
 }
@@ -316,6 +356,42 @@ fn progress_is_scoped_to_the_clicked_area() {
     assert_eq!(watch.result, Some(true));
     watch.unchanged();
     assert_eq!(watch.result, None);
+}
+
+#[test]
+fn progress_detects_thin_stroke_and_fullscreen_undo() {
+    let mut watch = PixelWatch::default();
+    let (w, h) = (512u32, 512u32); // 16,384 sampled cells (old 0.5% bar needed >= 82 cells)
+    let mut pixels = vec![255u8; (w * h * 4) as usize];
+    watch.update(&pixels, w, h);
+
+    // 0 changed cells inside watched region still reports no progress.
+    watch.region = Some([0, 0, w as i32, h as i32]);
+    watch.update(&pixels, w, h);
+    assert_eq!(watch.result, Some(false));
+
+    // A thin ink stroke / undo changing just 6 sampled cells reports real progress.
+    for i in 0..6usize {
+        let idx = ((i * 4 + 40) * w as usize + (i * 4 + 40)) * 4;
+        pixels[idx] = 0;
+        pixels[idx + 1] = 0;
+        pixels[idx + 2] = 0;
+    }
+    watch.region = Some([0, 0, w as i32, h as i32]);
+    watch.update(&pixels, w, h);
+    assert_eq!(watch.result, Some(true));
+}
+
+#[test]
+fn pixel_watch_unions_batch_regions_and_defers_immediate_unchanged() {
+    let mut watch = PixelWatch::default();
+    watch.arm([10, 20, 50, 60]);
+    watch.arm([200, 10, 300, 150]);
+    assert_eq!(watch.region, Some([10, 10, 300, 150]));
+    // Immediate DXGI timeout does not prematurely report unchanged.
+    watch.unchanged();
+    assert_eq!(watch.result, None);
+    assert_eq!(watch.region, Some([10, 10, 300, 150]));
 }
 
 /// Windows DXGI Desktop Duplication screen capture with password-box redaction
@@ -615,6 +691,7 @@ impl DxgiScreenCapture {
                 self.state = None;
                 self.force_next_frame = true;
                 return Ok(CaptureOutcome::Frame(CapturedFrame {
+                    origin: [0, 0],
                     width: 0,
                     height: 0,
                     jpeg_bytes: Bytes::new(),
@@ -784,6 +861,7 @@ impl DxgiScreenCapture {
             self.force_next_frame = false;
 
             Ok(CaptureOutcome::Frame(CapturedFrame {
+                origin: state.origin,
                 width,
                 height,
                 jpeg_bytes: Bytes::from(jpeg_bytes),
@@ -962,13 +1040,10 @@ impl ScreenSource for DxgiScreenCapture {
         let bounds =
             bounds.and_then(|rect| self.state.as_ref().map(|s| output_rect(rect, s.origin)));
         let [l, t, r, b] = bounds.unwrap_or([0, 0, w as i32, h as i32]);
-        self.watch.region = Some(
-            if l.max(0) < r.min(w as i32) && t.max(0) < b.min(h as i32) {
-                [l, t, r, b]
-            } else {
-                [0, 0, w as i32, h as i32]
-            },
-        );
+        if l.max(0) < r.min(w as i32) && t.max(0) < b.min(h as i32) {
+            self.watch
+                .arm([l.max(0), t.max(0), r.min(w as i32), b.min(h as i32)]);
+        }
     }
     fn take_progress(&mut self) -> Option<bool> {
         self.watch.result.take()
