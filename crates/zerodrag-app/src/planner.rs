@@ -2431,10 +2431,10 @@ impl MultiProviderPlanner {
                     )
                 })?
             }
-            other => {
-                let is_local_provider = is_local_target(&other, cfg.base_url.as_deref());
+            ref other => {
+                let is_local_provider = is_local_target(other, cfg.base_url.as_deref());
                 let (client, vision) = cached_openai_client(
-                    other,
+                    other.clone(),
                     cfg.api_key.as_deref(),
                     &cfg.model,
                     cfg.base_url.as_deref(),
