@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -317,6 +318,27 @@ fn build_http_client(
         .map_err(|e| ProviderError::Transport(sanitize_error(&e.to_string(), api_key)))
 }
 
+/// True for the error newer OpenAI models (including Azure deployments) return
+/// when sent `max_tokens` instead of `max_completion_tokens`.
+fn rejects_max_tokens(error_body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(error_body).is_ok_and(|body| {
+        body["error"]["code"] == "unsupported_parameter" && body["error"]["param"] == "max_tokens"
+    })
+}
+
+fn with_max_completion_tokens<T: Serialize + ?Sized>(
+    payload: &T,
+) -> Result<serde_json::Value, ProviderError> {
+    let mut value =
+        serde_json::to_value(payload).map_err(|e| ProviderError::Transport(e.to_string()))?;
+    if let Some(object) = value.as_object_mut()
+        && let Some(limit) = object.remove("max_tokens")
+    {
+        object.insert("max_completion_tokens".to_string(), limit);
+    }
+    Ok(value)
+}
+
 /// OpenAI-compatible SSE client supporting OpenAI, DeepSeek, Qwen, GLM, Kimi,
 /// OpenRouter, and local Ollama / LM Studio / vLLM endpoints.
 #[derive(Debug, Clone)]
@@ -328,6 +350,8 @@ pub struct OpenAiCompatClient {
     model: String,
     extra_headers: Vec<(String, String)>,
     read_timeout: Duration,
+    /// Set once the server rejects `max_tokens`; shared by clones.
+    use_max_completion_tokens: Arc<AtomicBool>,
 }
 
 impl OpenAiCompatClient {
@@ -364,6 +388,7 @@ impl OpenAiCompatClient {
             model: model.into(),
             extra_headers: Vec::new(),
             read_timeout,
+            use_max_completion_tokens: Arc::default(),
         })
     }
 
@@ -493,11 +518,10 @@ impl OpenAiCompatClient {
         payload
     }
 
-    async fn stream_json_request_with_usage<T: Serialize + ?Sized>(
+    async fn post_chat<T: Serialize + ?Sized>(
         &self,
         payload: &T,
-    ) -> Result<(EventStream, Arc<Mutex<Option<OpenAiUsage>>>), ProviderError> {
-        let usage = Arc::new(Mutex::new(None));
+    ) -> Result<reqwest::Response, ProviderError> {
         let headers = self.build_headers()?;
         let request = self
             .http
@@ -508,24 +532,48 @@ impl OpenAiCompatClient {
             .map_err(|e| {
                 ProviderError::Transport(sanitize_error(&e.to_string(), self.api_key.as_deref()))
             })?;
+
+        self.http.execute(request).await.map_err(|e| {
+            ProviderError::Transport(sanitize_error(&e.to_string(), self.api_key.as_deref()))
+        })
+    }
+
+    async fn stream_json_request_with_usage<T: Serialize + Sync + ?Sized>(
+        &self,
+        payload: &T,
+    ) -> Result<(EventStream, Arc<Mutex<Option<OpenAiUsage>>>), ProviderError> {
+        let usage = Arc::new(Mutex::new(None));
         let api_key = self.api_key.clone();
+        let mut renamed = self.use_max_completion_tokens.load(Ordering::Relaxed);
 
-        let response = self.http.execute(request).await.map_err(|e| {
-            ProviderError::Transport(sanitize_error(&e.to_string(), api_key.as_deref()))
-        })?;
+        let response = loop {
+            let response = if renamed {
+                self.post_chat(&with_max_completion_tokens(payload)?)
+                    .await?
+            } else {
+                self.post_chat(payload).await?
+            };
 
-        let status = response.status();
-        if !status.is_success() {
+            let status = response.status();
+            if status.is_success() {
+                break response;
+            }
             let body = response
                 .text()
                 .await
                 .unwrap_or_else(|_| String::from("<unreadable error body>"));
+            if !renamed && status == reqwest::StatusCode::BAD_REQUEST && rejects_max_tokens(&body) {
+                renamed = true;
+                self.use_max_completion_tokens
+                    .store(true, Ordering::Relaxed);
+                continue;
+            }
             return Err(ProviderError::Transport(format!(
                 "{:?} HTTP {status}: {}",
                 self.kind,
                 sanitize_error(&body, api_key.as_deref())
             )));
-        }
+        };
 
         Ok((
             Box::pin(SseEventStream::new(
@@ -537,7 +585,7 @@ impl OpenAiCompatClient {
         ))
     }
 
-    async fn stream_json_request<T: Serialize + ?Sized>(
+    async fn stream_json_request<T: Serialize + Sync + ?Sized>(
         &self,
         payload: &T,
     ) -> Result<EventStream, ProviderError> {
@@ -974,5 +1022,120 @@ mod tests {
             let p = local.build_multimodal_payload("", "hi", &[], 256, true);
             assert!(p.get("stream_options").is_none());
         }
+    }
+
+    /// Loopback server that answers one canned response per connection and
+    /// returns the JSON request bodies it received.
+    async fn mock_chat_server(
+        responses: Vec<(&'static str, &'static str)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<serde_json::Value>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for (status, body) in responses {
+                // Stop waiting if the client never sends the request, instead of hanging.
+                let accept = tokio::time::timeout(Duration::from_secs(5), listener.accept());
+                let Ok(accepted) = accept.await else {
+                    break;
+                };
+                let (mut socket, _) = accepted.unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0u8; 4096];
+                let json = loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    assert!(n > 0, "connection closed before the request body arrived");
+                    request.extend_from_slice(&buf[..n]);
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n")
+                        && let Ok(json) = serde_json::from_slice(&request[end + 4..])
+                    {
+                        break json;
+                    }
+                };
+                bodies.push(json);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+        (base_url, server)
+    }
+
+    const MAX_TOKENS_REJECTED: &str = r#"{"error":{"message":"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.","type":"invalid_request_error","param":"max_tokens","code":"unsupported_parameter"}}"#;
+    const OK_STREAM: &str =
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n";
+
+    fn mock_client(base_url: String) -> OpenAiCompatClient {
+        OpenAiCompatClient::new(ProviderKind::OpenAiCompatible, None, "my-deployment")
+            .unwrap()
+            .with_base_url(base_url)
+    }
+
+    #[tokio::test]
+    async fn retries_with_max_completion_tokens_and_remembers_it() {
+        let (base_url, server) = mock_chat_server(vec![
+            ("400 Bad Request", MAX_TOKENS_REJECTED),
+            ("200 OK", OK_STREAM),
+            ("200 OK", OK_STREAM),
+        ])
+        .await;
+        let client = mock_client(base_url);
+
+        let first = client.complete_line_with_image("sys", "hi", &[]).await;
+        assert_eq!(first.unwrap(), "ok");
+        // The app caches and clones clients, so a clone must not pay for the 400 again.
+        let second = client
+            .clone()
+            .complete_line_with_image("sys", "hi", &[])
+            .await;
+        assert_eq!(second.unwrap(), "ok");
+
+        let bodies = server.await.unwrap();
+        assert_eq!(bodies[0]["max_tokens"], 256);
+        assert!(bodies[0].get("max_completion_tokens").is_none());
+        for body in &bodies[1..] {
+            assert!(body.get("max_tokens").is_none());
+            assert_eq!(body["max_completion_tokens"], 256);
+            assert_eq!(body["messages"], bodies[0]["messages"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn does_not_retry_other_bad_requests() {
+        let (base_url, server) = mock_chat_server(vec![(
+            "400 Bad Request",
+            r#"{"error":{"message":"max_tokens is too large","param":"max_tokens","code":"invalid_value"}}"#,
+        )])
+        .await;
+
+        let err = mock_client(base_url)
+            .complete_line_with_image("sys", "hi", &[])
+            .await
+            .unwrap_err();
+
+        assert!(err.to_string().contains("max_tokens is too large"));
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn retries_only_once_when_the_rejection_repeats() {
+        let (base_url, server) = mock_chat_server(vec![
+            ("400 Bad Request", MAX_TOKENS_REJECTED),
+            ("400 Bad Request", MAX_TOKENS_REJECTED),
+        ])
+        .await;
+
+        let err = mock_client(base_url)
+            .complete_line_with_image("sys", "hi", &[])
+            .await
+            .unwrap_err();
+
+        assert!(err.to_string().contains("HTTP 400"));
+        assert_eq!(server.await.unwrap().len(), 2);
     }
 }
